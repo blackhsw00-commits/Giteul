@@ -77,6 +77,11 @@ impl Project {
             self.elements.push(Element { id, type_id: e.type_id, kind });
             new.push(id);
         }
+        let holes: Vec<Hole> = source.holes.iter().filter(|h| map.contains_key(&h.floor)).cloned().collect();
+        for h in holes {
+            let id = self.take_id();
+            self.holes.push(Hole { id, floor: map[&h.floor], min: h.min + offset, max: h.max + offset });
+        }
         new
     }
 }

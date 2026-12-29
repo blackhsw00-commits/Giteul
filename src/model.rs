@@ -157,6 +157,8 @@ pub struct Project {
     /// 평면에 문·창 태그를 표시
     #[serde(default)]
     pub tags: bool,
+    #[serde(default)]
+    pub holes: Vec<Hole>,
 }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
@@ -255,6 +257,13 @@ impl Default for ViewSettings {
 /// 평면의 문자 주석. height는 모델 좌표의 글자 높이.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Note { pub id: u64, pub level: u64, pub position: DVec2, pub text: String, pub height: f64 }
+
+/// 바닥의 직사각형 개구부
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Hole { pub id: u64, pub floor: u64, pub min: DVec2, pub max: DVec2 }
+
+/// 계단 분류에 속하는 경사로 패밀리
+pub const RAMP: &str = "Ramp";
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
@@ -439,7 +448,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false,
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -756,7 +765,9 @@ impl Project {
                 }
                 Kind::Floor { level, offset, points } => {
                     let top = self.elevation(*level) + offset;
-                    out.push(Prism::new(e.id, category, points.clone(), top - t.thickness, top));
+                    for piece in self.floor_pieces(e.id, points) {
+                        out.push(Prism::new(e.id, category, piece, top - t.thickness, top));
+                    }
                 }
                 Kind::Roof { level, offset, points, slope, gables } => {
                     let bottom = self.elevation(*level) + offset;
@@ -784,6 +795,15 @@ impl Project {
                 Kind::Stair { level, offset, start, end, turns } => {
                     let z0 = self.elevation(*level) + offset;
                     let path: Vec<DVec2> = [*start, *end].into_iter().chain(turns.iter().copied()).collect();
+                    if t.family == RAMP {
+                        // 아래는 직사각형, 위는 높은 쪽 변으로 접힌 쐐기
+                        let side = (*end - *start).normalize_or(DVec2::X).perp() * (t.width / 2.0);
+                        let (high_right, high_left) = (*end - side, *end + side);
+                        let base = vec![*start - side, high_right, high_left, *start + side];
+                        let top = vec![high_right, high_right, high_left, high_left];
+                        out.push(Prism { top: Some(top), ..Prism::new(e.id, category, base, z0, z0 + self.rise(*level)) });
+                        continue;
+                    }
                     for (poly, rise) in self.stair_parts(*level, &path, t.width) {
                         out.push(Prism::new(e.id, category, poly, z0, z0 + rise));
                     }
@@ -872,6 +892,7 @@ impl Project {
             (Category::Stair, "Stair", "Width 1200", 0.0, 1200.0),
             (Category::Railing, "Railing", "1100mm", 0.0, 0.0),
             (Category::Ceiling, "Ceiling", "30mm", 30.0, 0.0),
+            (Category::Stair, RAMP, "Width 1200", 0.0, 1200.0),
         ] {
             if !self.types.iter().any(|x| x.category == category && x.family == family) {
                 let id = self.take_id();
@@ -1073,6 +1094,8 @@ impl Project {
         self.dimensions.retain(|d| !ids.contains(&d.id));
         self.rooms.retain(|r| !ids.contains(&r.id));
         self.notes.retain(|n| !ids.contains(&n.id));
+        let elements = &self.elements;
+        self.holes.retain(|h| !ids.contains(&h.id) && elements.iter().any(|e| e.id == h.floor));
     }
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.
@@ -1080,6 +1103,10 @@ impl Project {
         let ids = &self.movable(ids)[..];
         for n in self.notes.iter_mut().filter(|n| ids.contains(&n.id)) {
             n.position = f(n.position);
+        }
+        for h in self.holes.iter_mut().filter(|h| ids.contains(&h.floor) || ids.contains(&h.id)) {
+            let (a, b) = (f(h.min), f(h.max));
+            (h.min, h.max) = (a.min(b), a.max(b));
         }
         let mirrored = (f(DVec2::X) - f(DVec2::ZERO)).perp_dot(f(DVec2::Y) - f(DVec2::ZERO)) < 0.0;
         let mut moves = Vec::new();

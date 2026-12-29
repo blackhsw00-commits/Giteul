@@ -93,3 +93,4 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - 화면 스타일(Wireframe·Hidden Line·Solid·Consistent Colors), 직교 투영, 그림자, 단면 상자는 3D 뷰 위 막대에서 바꿉니다.
 - 임시 숨기기 HH, 격리 HI, 해제 HR. 고정 PN, 해제 UP. Ctrl+C/Ctrl+V, Modify > Paste to Level.
 - 문자 TX, 문·창 태그(View > Tag All), 거리·면적 측정 ME.
+- 바닥 개구부 SO(두 모서리 클릭, 직사각형). 경사로는 Stair 도구에서 유형을 Ramp로 바꿔 시작점과 끝점을 클릭합니다.

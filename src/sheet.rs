@@ -37,7 +37,18 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
         .filter(|s| s.z0 <= z + 1200.0 && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
         .collect();
     prisms.sort_by(|a, b| a.z1.total_cmp(&b.z1));
-    let mut out: Vec<Prim> = prisms.iter().filter(|s| s.category != Category::Wall).map(|s| Prim::Polygon(s.poly.clone(), Some(1.0))).collect();
+    let cut = |id: u64| p.holes_of(id).next().is_some();
+    let mut out: Vec<Prim> = prisms.iter().filter(|s| s.category != Category::Wall).map(|s| Prim::Polygon(s.poly.clone(), Some(if cut(s.owner) { 1.0 + 1e-9 } else { 1.0 }))).collect();
+    for e in &p.elements {
+        let Kind::Floor { level: l, points, .. } = &e.kind else { continue };
+        if *l != level || !cut(e.id) {
+            continue;
+        }
+        let rings = std::iter::once(points.clone()).chain(p.holes_of(e.id).map(|h| vec![h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)]));
+        for ring in rings {
+            out.extend((0..ring.len()).map(|i| Prim::Line(ring[i], ring[(i + 1) % ring.len()], 0.25)));
+        }
+    }
     // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
     for e in &p.elements {
         if let (Some(w), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) {

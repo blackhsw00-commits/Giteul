@@ -14,6 +14,7 @@ mod roof;
 mod annotate;
 mod modify;
 mod clip;
+mod hole;
 mod sheet;
 mod view;
 
@@ -161,13 +162,14 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
             Self::Paste => tr("Paste", "붙여넣기"),
+            Self::Opening => tr("Floor Opening (SO)", "바닥 개구부 (SO)"),
             Self::Text => tr("Text (TX)", "문자 (TX)"), Self::Measure => tr("Measure (ME)", "측정 (ME)"),
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
@@ -364,7 +366,7 @@ impl App {
         }
         if let Some(c) = tool.category().filter(|c| matches!(c, Category::Wall | Category::Pad | Category::Column | Category::Stair | Category::Railing | Category::Ceiling)) {
             // 이전 버전에서 저장한 프로젝트에는 없는 유형이 있다.
-            if self.project.types_of(c).next().is_none() || (c == Category::Wall && !self.project.types_of(c).any(|t| t.family == CURTAIN)) {
+            if self.project.types_of(c).next().is_none() || (c == Category::Wall && !self.project.types_of(c).any(|t| t.family == CURTAIN)) || (c == Category::Stair && !self.project.types_of(c).any(|t| t.family == RAMP)) {
                 self.edit(Project::ensure_types);
                 self.reset_types();
             }
@@ -903,6 +905,17 @@ impl App {
                 let done = self.edit(|pr| if tool == Tool::Split { pr.split_wall(id, p) } else { pr.offset_wall(id, distance, p) });
                 self.message = done.err().unwrap_or_default();
             }
+            Tool::Opening => {
+                if let Some(a) = last {
+                    match self.edit(|pr| pr.add_hole(level, a, p)) {
+                        Ok(_) => self.message.clear(),
+                        Err(e) => self.message = e,
+                    }
+                    self.points.clear();
+                } else {
+                    self.points.push(p);
+                }
+            }
             Tool::Text => {
                 let id = self.edit(|pr| pr.add_note(level, p));
                 self.tool = Tool::Select;
@@ -1142,6 +1155,12 @@ impl App {
         if let Some(x) = self.project.sections.iter().find(|x| !self.hidden.contains(&x.id) && segment_distance(p, x.a, x.b) < tol) {
             return Some(x.id);
         }
+        if let Some(h) = self.project.holes.iter().find(|h| {
+            let c = [h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)];
+            self.project.element(h.floor).is_some_and(|e| matches!(e.kind, Kind::Floor { level: l, .. } if l == level)) && (0..4).any(|i| segment_distance(p, c[i], c[(i + 1) % 4]) < tol)
+        }) {
+            return Some(h.id);
+        }
         for e in self.project.elements.iter().rev().filter(|e| !self.hidden.contains(&e.id)) {
             match &e.kind {
                 Kind::Floor { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level && self.project.category_of(e) != Category::Ceiling && point_in_polygon(p, points) => return Some(e.id),
@@ -1286,6 +1305,7 @@ impl App {
                                 "MM" => Some(Action::SetTool(Tool::Mirror)),
                                 "MD" => Some(Action::SetTool(Tool::Select)),
                                 "TX" => Some(Action::SetTool(Tool::Text)),
+                                "SO" => Some(Action::SetTool(Tool::Opening)),
                                 "ME" => Some(Action::SetTool(Tool::Measure)),
                                 "HH" => Some(Action::Hide),
                                 "HI" => Some(Action::Isolate),
@@ -1403,7 +1423,7 @@ impl App {
             }
             if !roof {
                 let fill = if selected(e.id) { Color32::from_rgb(38, 62, 94) } else { Color32::from_gray(42) };
-                for t in triangulate(points) {
+                for t in self.project.floor_pieces(e.id, points).iter().flat_map(|piece| triangulate(piece)) {
                     painter.add(Shape::convex_polygon(t.map(at).to_vec(), fill, Stroke::NONE));
                 }
             }
@@ -1415,6 +1435,17 @@ impl App {
             } else {
                 painter.add(Shape::line(outline, stroke));
             }
+        }
+
+        for h in &self.project.holes {
+            if !self.project.element(h.floor).is_some_and(|e| matches!(e.kind, Kind::Floor { level: l, .. } if l == level)) || self.hidden.contains(&h.floor) {
+                continue;
+            }
+            let c = [h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)].map(at);
+            let stroke = Stroke::new(1.0, color(h.id));
+            painter.add(Shape::closed_line(c.to_vec(), stroke));
+            painter.line_segment([c[0], c[2]], stroke);
+            painter.line_segment([c[1], c[3]], stroke);
         }
 
         // 벽
@@ -1502,14 +1533,17 @@ impl App {
                 let (steps, _) = self.project.stair_steps(level);
                 let stroke = Stroke::new(1.0, color(e.id));
                 // 마지막 구간의 끝이 화살표 위치
-                let (dir_tip, tip) = if turns.is_empty() {
+                let ramp = self.project.ty(e.type_id).is_some_and(|t| t.family == RAMP);
+                let (dir_tip, tip) = if ramp {
+                    (dir, end)
+                } else if turns.is_empty() {
                     (dir, start + dir * (TREAD * (steps - 1) as f64))
                 } else {
                     let path: Vec<DVec2> = [start, end].into_iter().chain(turns.iter().copied()).collect();
                     ((path[path.len() - 1] - path[path.len() - 2]).normalize_or(dir), path[path.len() - 1])
                 };
                 for w in [start, end].into_iter().chain(turns.iter().copied()).collect::<Vec<_>>().windows(2) {
-                    let to = if turns.is_empty() { tip } else { w[1] };
+                    let to = if turns.is_empty() || ramp { tip } else { w[1] };
                     painter.line_segment([at(w[0]), at(to)], stroke);
                 }
                 let dir = dir_tip;
@@ -1975,7 +2009,7 @@ impl App {
             };
             match self.tab {
                 Tab::Architecture => {
-                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Ceiling, Tool::Roof, Tool::Column, Tool::Stair, Tool::Railing, Tool::Component, Tool::Grid] {
+                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Opening, Tool::Ceiling, Tool::Roof, Tool::Column, Tool::Stair, Tool::Railing, Tool::Component, Tool::Grid] {
                         tool_button(ui, t, actions);
                     }
                     if theme::tool(ui, false, tr("Level (LL)", "레벨 (LL)")).clicked() {
@@ -2031,7 +2065,7 @@ impl App {
                     for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Align, Tool::Trim, Tool::Split, Tool::Offset, Tool::Match] {
                         tool_button(ui, t, actions);
                     }
-                    for (label, a) in [(tr("Delete (DE)", "삭제 (DE)"), Action::Delete), (tr("Copy (Ctrl+C)", "복사 (Ctrl+C)"), Action::Copy), (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
+                    for (label, a) in [(tr("Delete (DE)", "삭제 (DE)"), Action::Delete), (tr("Copy to Clipboard (Ctrl+C)", "클립보드에 복사 (Ctrl+C)"), Action::Copy), (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
                         (tr("Pin (PN)", "고정 (PN)"), Action::Pin), (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin), (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide), (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate), (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide)] {
                         if theme::tool(ui, false, label).clicked() {
                             actions.push(a);
@@ -2462,6 +2496,19 @@ impl App {
                 return;
             }
         }
+        if let [id] = self.selection[..] {
+            if let Some(e) = self.project.element(id) {
+                if let Kind::Stair { level, start, end, .. } = e.kind {
+                    if self.project.ty(e.type_id).is_some_and(|t| t.family == RAMP) {
+                        let ratio = start.distance(end) / self.project.rise(level);
+                        ui.label(trf!("Slope 1 : {ratio:.1}", "경사 1 : {ratio:.1}"));
+                        if ratio < 12.0 {
+                            ui.colored_label(Color32::from_rgb(255, 159, 10), tr("Steeper than 1 : 12", "1 : 12보다 가파릅니다"));
+                        }
+                    }
+                }
+            }
+        }
         // 선택이 없으면 현재 뷰의 특성
         if let ViewId::Plan(level) = self.view {
             if let Some(mut l) = self.project.level(level).cloned() {
@@ -2581,6 +2628,8 @@ impl App {
             (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),
             (Tool::Trim, 0) => tr("Click the part of the first wall to keep", "첫 번째 벽의 남길 부분을 클릭하십시오"),
             (Tool::Trim, _) => tr("Click the part of the second wall to keep", "두 번째 벽의 남길 부분을 클릭하십시오"),
+            (Tool::Opening, 0) => tr("Click the first corner of the opening", "개구부의 첫 모서리를 클릭하십시오"),
+            (Tool::Opening, _) => tr("Click the opposite corner", "반대쪽 모서리를 클릭하십시오"),
             (Tool::Text, _) => tr("Click where to place the text", "문자를 놓을 위치를 클릭하십시오"),
             (Tool::Measure, 0 | 1) => tr("Click two or more points to measure / Esc: end", "잴 점을 차례로 클릭하십시오 / Esc: 끝내기"),
             (Tool::Measure, _) => "",

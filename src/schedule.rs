@@ -69,7 +69,8 @@ pub fn schedule(p: &Project, category: Category) -> Table {
             }
             Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } => {
                 row.push(level(*l));
-                add(&mut row, polygon_area(points).abs() / 1e6);
+                let open: f64 = p.holes_of(e.id).map(|h| (h.max - h.min).element_product()).sum();
+                add(&mut row, (polygon_area(points).abs() - open) / 1e6);
                 add(&mut row, volume(e.id));
             }
             Kind::Component { level: l, offset, .. } => row.extend([level(*l), mm(*offset)]),
@@ -80,7 +81,12 @@ pub fn schedule(p: &Project, category: Category) -> Table {
             Kind::Railing { level: l, points, .. } => row.extend([level(*l), mm(points.windows(2).map(|w| w[0].distance(w[1])).sum())]),
             Kind::Stair { level: l, .. } => {
                 let (n, riser) = p.stair_steps(*l);
-                row.extend([level(*l), n.to_string(), format!("{riser:.1}"), mm(TREAD)]);
+                if t.family == RAMP {
+                    // 경사로에는 챌판이 없다.
+                    row.extend([level(*l), "-".into(), "-".into(), "-".into()]);
+                } else {
+                    row.extend([level(*l), n.to_string(), format!("{riser:.1}"), mm(TREAD)]);
+                }
             }
         }
         rows.push((e.id, row));

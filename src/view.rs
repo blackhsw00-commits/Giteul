@@ -288,7 +288,8 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
         }
         let edge = if selected { if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] } } else { ink };
         // 벽은 구멍 때문에 조각으로 나뉘어 있으므로 외곽선을 따로 그린다.
-        let n = if s.category == Category::Wall { 0 } else { s.poly.len() };
+        let cut_floor = project.holes.iter().any(|h| h.floor == s.owner);
+        let n = if s.category == Category::Wall || cut_floor { 0 } else { s.poly.len() };
         let top = s.top_poly();
         for i in 0..n {
             let j = (i + 1) % n;
@@ -296,6 +297,24 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
             if s.rings[0] { scene.lines.extend([at(s.poly[i], s.z0), at(s.poly[j], s.z0)]); }
             if s.rings[1] { scene.lines.extend([at(top[i], s.z1), at(top[j], s.z1)]); }
             if !s.smooth_at(i) { scene.lines.extend([at(s.poly[i], s.z0), at(top[i], s.z1)]); }
+        }
+    }
+    // 개구부가 있는 바닥은 조각 이음선 대신 경계와 개구부만 긋는다.
+    for e in &project.elements {
+        let crate::model::Kind::Floor { level, offset, points } = &e.kind else { continue };
+        if hidden.contains(&e.id) || project.holes_of(e.id).next().is_none() { continue; }
+        let Some(t) = project.ty(e.type_id) else { continue };
+        let top = project.elevation(*level) + offset;
+        let edge = if selection.contains(&e.id) { [0.31, 0.65, 1.0] } else { ink };
+        let rings = std::iter::once(points.clone()).chain(project.holes_of(e.id).map(|h| vec![h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)]));
+        for ring in rings {
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                for z in [top - t.thickness, top] {
+                    scene.lines.extend([rel(a.extend(z), edge), rel(b.extend(z), edge)]);
+                }
+                scene.lines.extend([rel(a.extend(top - t.thickness), edge), rel(a.extend(top), edge)]);
+            }
         }
     }
     for e in &project.elements {
