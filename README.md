@@ -88,3 +88,4 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - 재료 색: Edit Type > Material color
 - 시트: View > New Sheet. 속성에서 Add View로 평면·입면·단면을 배치하고 끌어서 옮깁니다. Export PDF는 영문·숫자만 출력합니다.
 - DXF 밑그림: File > Import DXF. ASCII DXF의 선·폴리선·원·호를 현재 평면에 가져와 따라 그립니다(끝점 스냅). 블록은 분해(Explode)한 뒤 저장하십시오. 평면 특성에서 ×로 제거합니다.
+- Split(SL)·Offset(OF)은 곡선 벽에도 적용됩니다.

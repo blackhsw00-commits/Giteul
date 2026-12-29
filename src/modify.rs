@@ -54,23 +54,35 @@ impl Project {
         Ok(())
     }
 
-    /// 점 위치에서 벽을 둘로 나눈다.
+    fn wall_curve(&self, id: u64) -> Result<(crate::curve::Curve, crate::curve::Curve), String> {
+        let location = match self.element(id).map(|e| &e.kind) {
+            Some(Kind::Wall { a, b, bulge, .. }) => crate::curve::Curve { a: *a, b: *b, bulge: *bulge },
+            _ => return Err(tr("Click a wall", "벽을 클릭하십시오").into()),
+        };
+        // 문·창의 위치(along)는 벽 중심선을 따라 잰다.
+        let center = self.wall_shape(id).map(|w| w.curve).ok_or_else(String::new)?;
+        Ok((location, center))
+    }
+
+    /// 점 위치에서 벽을 둘로 나눈다. 곡선 벽도 지원한다.
     pub fn split_wall(&mut self, id: u64, at: DVec2) -> Result<u64, String> {
-        let (a, b) = self.straight(id)?;
-        let dir = (b - a).normalize_or_zero();
-        let s = (at - a).dot(dir);
-        if s < 100.0 || s > a.distance(b) - 100.0 {
+        let (location, center) = self.wall_curve(id)?;
+        let s = center.project(at).0;
+        if s < 100.0 || s > center.length() - 100.0 {
             return Err(tr("Too close to the end of the wall", "벽 끝에 너무 가깝습니다").into());
         }
         if self.openings(id).iter().any(|o| o.0 < s && s < o.1) {
             return Err(tr("Cannot split through a door or window", "문·창 위치에서는 나눌 수 없습니다").into());
         }
         let Some(mut wall) = self.element(id).cloned() else { return Err(String::new()) };
-        let x = a + dir * s;
+        let fraction = s / center.length();
+        let x = location.point(location.length() * fraction);
+        let sweep = 4.0 * location.bulge.atan();
+        let (first, second) = ((sweep * fraction / 4.0).tan(), (sweep * (1.0 - fraction) / 4.0).tan());
         let new = self.take_id();
         wall.id = new;
-        if let Kind::Wall { a, .. } = &mut wall.kind {
-            *a = x;
+        if let Kind::Wall { a, bulge, .. } = &mut wall.kind {
+            (*a, *bulge) = (x, second);
         }
         self.elements.push(wall);
         for e in &mut self.elements {
@@ -80,21 +92,27 @@ impl Project {
                 }
             }
         }
-        if let Some(Kind::Wall { b, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
-            *b = x;
+        if let Some(Kind::Wall { b, bulge, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
+            (*b, *bulge) = (x, first);
         }
         Ok(new)
     }
 
-    /// 벽을 `side` 쪽으로 거리만큼 띄워 복사한다.
+    /// 벽을 `side` 쪽으로 거리만큼 띄워 복사한다. 곡선 벽은 같은 중심의 호가 된다.
     pub fn offset_wall(&mut self, id: u64, distance: f64, side: DVec2) -> Result<u64, String> {
-        let (a, b) = self.straight(id)?;
-        let n = (b - a).normalize_or_zero().perp();
-        let shift = n * distance * if (side - a).dot(n) < 0.0 { -1.0 } else { 1.0 };
+        let (location, _) = self.wall_curve(id)?;
+        let s = location.project(side).0.clamp(0.0, location.length());
+        let left = (side - location.point(s)).dot(location.tangent(s).perp()) >= 0.0;
+        let signed = if left { distance } else { -distance };
+        // 호의 안쪽으로는 반지름보다 적게 띄워야 한다.
+        if location.is_arc() && signed * location.bulge.signum() > location.radius() - 100.0 {
+            return Err(tr("The distance is larger than the arc radius", "거리가 호의 반지름보다 큽니다").into());
+        }
+        let moved = location.offset(signed);
         let Some(mut wall) = self.element(id).cloned() else { return Err(String::new()) };
         wall.id = self.take_id();
         if let Kind::Wall { a, b, .. } = &mut wall.kind {
-            (*a, *b) = (*a + shift, *b + shift);
+            (*a, *b) = (moved.a, moved.b);
         }
         let new = wall.id;
         self.elements.push(wall);
@@ -119,6 +137,29 @@ mod tests {
         p.trim_corner(h, DVec2::new(1000.0, 0.0), v, DVec2::new(4000.0, 2000.0)).unwrap();
         assert_eq!(p.straight(h).unwrap().1, DVec2::new(4000.0, 0.0));
         assert_eq!(p.straight(v).unwrap().0, DVec2::new(4000.0, 0.0));
+    }
+
+    #[test]
+    fn curved_walls_split_and_offset() {
+        use crate::curve::Curve;
+        let mut p = Project::new();
+        let w = wall(&mut p, (-2000.0, 0.0), (2000.0, 0.0));
+        if let Some(Kind::Wall { bulge, .. }) = p.element_mut(w).map(|e| &mut e.kind) {
+            *bulge = 1.0; // 반원
+        }
+        let curve = |p: &Project, id| match p.element(id).unwrap().kind {
+            Kind::Wall { a, b, bulge, .. } => Curve { a, b, bulge },
+            _ => unreachable!(),
+        };
+        let outer = p.offset_wall(w, 500.0, DVec2::new(0.0, -3000.0)).unwrap();
+        assert!((curve(&p, outer).radius() - 2500.0).abs() < 1e-6);
+        assert!(curve(&p, outer).center().distance(DVec2::ZERO) < 1e-6);
+        assert!(p.offset_wall(w, 2500.0, DVec2::ZERO).is_err());
+        let new = p.split_wall(w, DVec2::new(0.0, -2000.0)).unwrap();
+        for id in [w, new] {
+            assert!((curve(&p, id).radius() - 2000.0).abs() < 1e-6);
+            assert!((curve(&p, id).length() - std::f64::consts::PI * 1000.0).abs() < 1.0);
+        }
     }
 
     #[test]
