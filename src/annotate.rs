@@ -137,7 +137,7 @@ pub fn plan_dxf(p: &Project, level: u64) -> String {
         }
         let layer = match s.category {
             Category::Wall => "A-WALL", Category::Door => "A-DOOR", Category::Window => "A-GLAZ", Category::Floor => "A-FLOR",
-            Category::Column => "A-COLS", Category::Stair => "A-STRS", Category::Railing => "A-RAIL", _ => "A-FURN",
+            Category::Column => "A-COLS", Category::Stair => "A-STRS", Category::Railing => "A-RAIL", Category::Ceiling => "A-CLNG", _ => "A-FURN",
         };
         for i in 0..s.poly.len() {
             line(&mut out, layer, s.poly[i], s.poly[(i + 1) % s.poly.len()]);

@@ -84,3 +84,5 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - Modify 탭: Array(AR), Trim to Corner(TR), Split(SL), Offset(OF). 벽 편집은 직선 벽만 지원합니다.
 - 커튼월: 벽 유형에서 Curtain Wall을 고릅니다. Edit Type에서 그리드 간격을 바꿉니다.
 - 룸 일람표: View > Schedules > Room
+- 천장(CG): 바닥처럼 경계를 그립니다. 레벨에서 2600 높이에 놓이며 속성에서 바꿉니다.
+- 재료 색: Edit Type > Material color

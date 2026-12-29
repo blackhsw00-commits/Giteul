@@ -20,16 +20,16 @@ const JOIN_TOL: f64 = 1.0;
 const UNDO_LIMIT: usize = 200;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad, Column, Stair, Railing }
+pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad, Column, Stair, Railing, Ceiling }
 
 impl Category {
-    pub const ALL: [Category; 10] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad, Category::Column, Category::Stair, Category::Railing];
+    pub const ALL: [Category; 11] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad, Category::Column, Category::Stair, Category::Railing, Category::Ceiling];
     /// 파일 내보내기에 쓰는 이름
     pub fn english(self) -> &'static str {
-        match self { Self::Wall => "Wall", Self::Door => "Door", Self::Window => "Window", Self::Floor => "Floor", Self::Roof => "Roof", Self::Pad => "Pad", Self::Component => "Component", Self::Column => "Column", Self::Stair => "Stair", Self::Railing => "Railing" }
+        match self { Self::Wall => "Wall", Self::Door => "Door", Self::Window => "Window", Self::Floor => "Floor", Self::Roof => "Roof", Self::Pad => "Pad", Self::Component => "Component", Self::Column => "Column", Self::Stair => "Stair", Self::Railing => "Railing", Self::Ceiling => "Ceiling" }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Column => tr("Column", "기둥"), Self::Stair => tr("Stair", "계단"), Self::Railing => tr("Railing", "난간"), Self::Component => tr("Furniture/Generic", "가구·일반") }
+        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Column => tr("Column", "기둥"), Self::Stair => tr("Stair", "계단"), Self::Railing => tr("Railing", "난간"), Self::Ceiling => tr("Ceiling", "천장"), Self::Component => tr("Furniture/Generic", "가구·일반") }
     }
 }
 
@@ -47,6 +47,9 @@ pub struct FamilyType {
     /// 로드한 패밀리의 id. 0이면 내장 유형.
     #[serde(default)]
     pub source: u64,
+    /// 지정하지 않으면 카테고리 기본색
+    #[serde(default)]
+    pub color: Option<[u8; 3]>,
 }
 
 /// 프로젝트 안에 저장되는 로드한 패밀리의 사본
@@ -363,7 +366,7 @@ impl Project {
             (Roof, "Basic Roof", "Flat 250mm", 250.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
-            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0 });
+            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0, color: None });
         }
         p.ensure_types();
         p
@@ -743,10 +746,11 @@ impl Project {
             (Category::Column, ROUND_COLUMN, "400 dia", 400.0, 400.0),
             (Category::Stair, "Stair", "Width 1200", 0.0, 1200.0),
             (Category::Railing, "Railing", "1100mm", 0.0, 0.0),
+            (Category::Ceiling, "Ceiling", "30mm", 30.0, 0.0),
         ] {
             if !self.types.iter().any(|x| x.category == category && x.family == family) {
                 let id = self.take_id();
-                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0 });
+                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0, color: None });
             }
         }
     }
@@ -925,8 +929,7 @@ impl Project {
             let sill = previous.iter().find(|t| t.id == id).map_or(if category == Category::Window { 900.0 } else { 0.0 }, |t| t.sill);
             self.types.push(FamilyType {
                 id, category, family: family.name.clone(), name: def.name.clone(), thickness: 0.0,
-                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid,
-            });
+                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid, color: previous.iter().find(|t| t.id == id).and_then(|t| t.color) });
             ids.push(id);
         }
         // 없어진 유형을 쓰던 객체는 첫 번째 유형으로 바꾼다.

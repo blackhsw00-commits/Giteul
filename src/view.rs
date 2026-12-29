@@ -237,6 +237,7 @@ fn base_color(c: Category) -> [f32; 3] {
         Category::Column => [0.74, 0.74, 0.76],
         Category::Stair => [0.70, 0.66, 0.58],
         Category::Railing => [0.45, 0.46, 0.50],
+        Category::Ceiling => [0.86, 0.86, 0.84],
     }
 }
 
@@ -251,9 +252,12 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
         let q = p - cam.target;
         Vertex { pos: [q.x as f32, q.y as f32, q.z as f32], color }
     };
+    // 유형에 지정한 색
+    let painted: std::collections::HashMap<u64, [f32; 3]> = project.elements.iter()
+        .filter_map(|e| project.ty(e.type_id).and_then(|t| t.color).map(|c| (e.id, c.map(|v| v as f32 / 255.0)))).collect();
     for s in project.prisms() {
         let selected = selection.contains(&s.owner);
-        let base = if selected { [0.31, 0.65, 1.0] } else { s.material.map_or(base_color(s.category), |m| m.color()) };
+        let base = if selected { [0.31, 0.65, 1.0] } else { s.material.map_or_else(|| painted.get(&s.owner).copied().unwrap_or(base_color(s.category)), |m| m.color()) };
         for (normals, tri) in s.triangles() {
             for (normal, p) in normals.into_iter().zip(tri) {
                 let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;

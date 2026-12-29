@@ -34,14 +34,14 @@ pub fn schedule(p: &Project, category: Category) -> Table {
     headers.extend(match category {
         Wall => vec![tr("Length (mm)", "길이 (mm)"), tr("Height (mm)", "높이 (mm)"), tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
         Door | Window => vec![tr("Width (mm)", "폭 (mm)"), tr("Height (mm)", "높이 (mm)"), tr("Sill (mm)", "씰 높이 (mm)")],
-        Floor | Roof | Pad => vec![tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
+        Floor | Roof | Pad | Ceiling => vec![tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
         Component => vec![tr("Height Offset (mm)", "높이 간격띄우기 (mm)")],
         Column => vec![tr("Height (mm)", "높이 (mm)"), tr("Volume (m³)", "체적 (m³)")],
         Railing => vec![tr("Length (mm)", "길이 (mm)")],
         Stair => vec![tr("Risers", "챌판 수"), tr("Riser (mm)", "챌판 높이 (mm)"), tr("Tread (mm)", "디딤판 (mm)")],
     });
     // 합계를 내는 열
-    let summed: &[usize] = match category { Wall => &[2, 4, 5], Floor | Roof | Pad => &[2, 3], Column => &[3], _ => &[] };
+    let summed: &[usize] = match category { Wall => &[2, 4, 5], Floor | Roof | Pad | Ceiling => &[2, 3], Column => &[3], _ => &[] };
     let mut sums = vec![0.0; headers.len()];
     let mut rows = Vec::new();
     for e in p.elements.iter().filter(|e| p.category_of(e) == category) {

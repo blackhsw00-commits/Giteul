@@ -158,13 +158,13 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
-            Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
+            Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
             Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Railing => tr("Railing (RL)", "난간 (RL)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
             Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"), Self::Array => tr("Array (AR)", "배열 (AR)"),
             Self::Trim => tr("Trim to Corner (TR)", "모서리 정리 (TR)"), Self::Split => tr("Split (SL)", "분할 (SL)"), Self::Offset => tr("Offset (OF)", "간격띄우기 (OF)"),
@@ -173,7 +173,7 @@ impl Tool {
     fn category(self) -> Option<Category> {
         match self {
             Self::Wall => Some(Category::Wall), Self::Door => Some(Category::Door), Self::Window => Some(Category::Window),
-            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), Self::Pad => Some(Category::Pad), Self::Column => Some(Category::Column), Self::Stair => Some(Category::Stair), Self::Railing => Some(Category::Railing), _ => None,
+            Self::Floor => Some(Category::Floor), Self::Ceiling => Some(Category::Ceiling), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), Self::Pad => Some(Category::Pad), Self::Column => Some(Category::Column), Self::Stair => Some(Category::Stair), Self::Railing => Some(Category::Railing), _ => None,
         }
     }
 }
@@ -197,7 +197,7 @@ struct App {
     path: Option<PathBuf>,
     tool: Tool,
     selection: Vec<u64>,
-    chosen: [u64; 10],
+    chosen: [u64; 11],
     tab: Tab,
     brush: Brush,
     brush_radius: f64,
@@ -262,7 +262,7 @@ impl App {
             path: None,
             tool: Tool::Select,
             selection: vec![],
-            chosen: [0; 10],
+            chosen: [0; 11],
             tab: Tab::Architecture,
             brush: Brush::Raise,
             brush_radius: 8000.0,
@@ -324,7 +324,7 @@ impl App {
                 self.reset_types();
             }
         }
-        if let Some(c) = tool.category().filter(|c| matches!(c, Category::Wall | Category::Pad | Category::Column | Category::Stair | Category::Railing)) {
+        if let Some(c) = tool.category().filter(|c| matches!(c, Category::Wall | Category::Pad | Category::Column | Category::Stair | Category::Railing | Category::Ceiling)) {
             // 이전 버전에서 저장한 프로젝트에는 없는 유형이 있다.
             if self.project.types_of(c).next().is_none() || (c == Category::Wall && !self.project.types_of(c).any(|t| t.family == CURTAIN)) {
                 self.edit(Project::ensure_types);
@@ -604,7 +604,7 @@ impl App {
             self.finish_path(level);
             return;
         }
-        if !matches!(self.tool, Tool::Floor | Tool::Roof | Tool::Pad) {
+        if !matches!(self.tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad) {
             return;
         }
         if let Err(e) = validate_boundary(&self.points) {
@@ -616,6 +616,8 @@ impl App {
         let type_id = self.chosen[tool.category().unwrap() as usize];
         let kind = match tool {
             Tool::Floor => Kind::Floor { level, offset: 0.0, points },
+            // 천장은 유형만 다른 바닥이다. 윗면 높이 2600.
+            Tool::Ceiling => Kind::Floor { level, offset: 2600.0, points },
             Tool::Pad => Kind::Pad { level, offset: 0.0, points },
             _ => Kind::Roof { level, offset: 0.0, points, slope: 0.0, gables: vec![] },
         };
@@ -682,7 +684,7 @@ impl App {
                     }
                 },
             },
-            Tool::Floor | Tool::Roof | Tool::Pad => match self.draw {
+            Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad => match self.draw {
                 DrawMode::Line => {
                     if self.points.len() >= 3 && self.points[0].distance(p) < 1.0 {
                         self.finish_sketch();
@@ -991,7 +993,8 @@ impl App {
         }
         for e in self.project.elements.iter().rev() {
             match &e.kind {
-                Kind::Floor { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level && point_in_polygon(p, points) => return Some(e.id),
+                Kind::Floor { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level && self.project.category_of(e) != Category::Ceiling && point_in_polygon(p, points) => return Some(e.id),
+                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } if *l == level && self.project.category_of(e) == Category::Ceiling && (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) => return Some(e.id),
                 Kind::Roof { level: l, points, .. } if *l == level => {
                     if (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) {
                         return Some(e.id);
@@ -1102,6 +1105,7 @@ impl App {
                                 "DR" => Some(Action::SetTool(Tool::Door)),
                                 "WN" => Some(Action::SetTool(Tool::Window)),
                                 "SB" => Some(Action::SetTool(Tool::Floor)),
+                                "CG" => Some(Action::SetTool(Tool::Ceiling)),
                                 "RF" => Some(Action::SetTool(Tool::Roof)),
                                 "BP" => Some(Action::SetTool(Tool::Pad)),
                                 "TE" => Some(Action::SetTool(Tool::Sculpt)),
@@ -1199,7 +1203,7 @@ impl App {
         // 바닥과 지붕
         for e in &self.project.elements {
             let (l, points, roof) = match &e.kind {
-                Kind::Floor { level: l, points, .. } => (*l, points, false),
+                Kind::Floor { level: l, points, .. } => (*l, points, self.project.category_of(e) == Category::Ceiling),
                 Kind::Roof { level: l, points, .. } => (*l, points, true),
                 Kind::Pad { level: l, points, .. } => (*l, points, true),
                 _ => continue,
@@ -1475,7 +1479,7 @@ impl App {
         }
 
         // 원호와 원 미리보기
-        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad) && self.draw != DrawMode::Line {
+        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad) && self.draw != DrawMode::Line {
             if let (Some(c), Some(&from)) = (cursor, self.points.last()) {
                 let preview = match (self.draw, self.arc_end) {
                     (DrawMode::Circle, _) => {
@@ -1491,7 +1495,7 @@ impl App {
         }
 
         // 그리는 중인 선과 길이
-        if !self.points.is_empty() && (self.draw == DrawMode::Line || !matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad)) {
+        if !self.points.is_empty() && (self.draw == DrawMode::Line || !matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad)) {
             let mut pts: Vec<Pos2> = self.points.iter().map(|p| at(*p)).collect();
             if matches!(self.tool, Tool::Wall) {
                 pts = vec![*pts.last().unwrap()];
@@ -1719,7 +1723,7 @@ impl App {
             };
             match self.tab {
                 Tab::Architecture => {
-                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Column, Tool::Stair, Tool::Railing, Tool::Component, Tool::Grid] {
+                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Ceiling, Tool::Roof, Tool::Column, Tool::Stair, Tool::Railing, Tool::Component, Tool::Grid] {
                         tool_button(ui, t, actions);
                     }
                     if theme::tool(ui, false, tr("Level (LL)", "레벨 (LL)")).clicked() {
@@ -1772,7 +1776,7 @@ impl App {
                     }
                 }
             }
-            if matches!(tool, Tool::Floor | Tool::Roof | Tool::Pad | Tool::Railing) || (tool == Tool::Stair && self.turned_stair) {
+            if matches!(tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::Railing) || (tool == Tool::Stair && self.turned_stair) {
                 ui.add_space(24.0);
                 if ui.add(egui::Button::new(egui::RichText::new(tr("Finish", "완료")).color(Color32::WHITE)).fill(BLUE)).clicked() {
                     actions.push(Action::Finish);
@@ -1832,6 +1836,15 @@ impl App {
             } else {
                 number(ui, tr("Thickness", "두께"), &mut t.thickness, 10.0);
             }
+            let mut custom = t.color.is_some();
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut custom, tr("Material color", "재료 색")).changed() {
+                    t.color = custom.then_some([200, 195, 185]);
+                }
+                if let Some(c) = &mut t.color {
+                    ui.color_edit_button_srgb(c);
+                }
+            });
             if ui.button(tr("Duplicate Type", "유형 복제")).clicked() {
                 let mut copy = t.clone();
                 chosen = self.edit(|p| {
@@ -1904,7 +1917,7 @@ impl App {
             ui.label(trf!("New {}", "새 {}", category.label()));
             let i = category as usize;
             self.chosen[i] = self.type_properties(ui, category, self.chosen[i]);
-            if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad) {
+            if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad) {
                 let before = self.draw;
                 ui.horizontal(|ui| {
                     ui.label(tr("Draw", "그리기"));
@@ -2195,7 +2208,7 @@ impl App {
     }
 
     fn prompt(&self) -> &'static str {
-        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad) {
+        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad) {
             match (self.draw, self.points.len(), self.arc_end) {
                 (DrawMode::Arc, 0, _) => return tr("Click the arc start point", "호의 시작점을 클릭하십시오"),
                 (DrawMode::Arc, _, None) => return tr("Click the arc end point", "호의 끝점을 클릭하십시오"),
@@ -2210,7 +2223,7 @@ impl App {
             (Tool::Wall, 0) => tr("Click the wall start point", "벽 시작점을 클릭하십시오"),
             (Tool::Wall, _) => tr("Click next point, or type a length and press Enter / Esc: end", "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기"),
             (Tool::Door | Tool::Window, _) => tr("Click on a wall / Space: flip hand / Esc: end", "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기"),
-            (Tool::Floor | Tool::Roof | Tool::Pad, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
+            (Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
             (Tool::Sculpt, _) => tr("Drag: sculpt / Right drag: orbit / Wheel: zoom / Esc: end", "드래그: 지형 편집 / 오른쪽 드래그: 회전 / 휠: 확대 / Esc: 끝내기"),
             (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
             (Tool::Section, 0) => tr("Click the section start point (view looks to the left of the line)", "단면 시작점을 클릭하십시오 (선의 왼쪽을 바라봅니다)"),
