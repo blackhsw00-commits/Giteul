@@ -54,6 +54,10 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
         if let (Some(w), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) {
             if z0 <= z + 1200.0 && z1 > z + 1.0 {
                 out.push(Prim::Polygon(w.footprint(), Some(0.75)));
+                for at in p.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
+                    let line: Vec<DVec2> = w.curve.stations().into_iter().map(|d| { let [a, b] = w.cross_section(d); a.lerp(b, at) }).collect();
+                    out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
+                }
                 for (from, to, low, _, _) in p.openings(e.id) {
                     if low <= z + 1200.0 {
                         let ([a, b], [c, d]) = (w.cross_section(from), w.cross_section(to));

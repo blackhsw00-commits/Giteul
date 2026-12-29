@@ -53,6 +53,22 @@ pub struct FamilyType {
     /// 표면 무늬. 0 없음, 1 벽돌, 2 타일, 3 나무, 4 콘크리트
     #[serde(default)]
     pub pattern: u8,
+    /// 벽의 복합 구조. 바깥에서 안쪽 순서. 비어 있으면 단일 재료.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
+}
+
+/// 복합 구조의 한 층. function: 0 구조, 1 바탕, 2 단열, 3 마감
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct Layer { pub function: u8, pub thickness: f64 }
+
+impl FamilyType {
+    /// 층 경계의 위치 (두께에 대한 비율, 0과 1 제외)
+    pub fn layer_lines(&self) -> Vec<f64> {
+        let total: f64 = self.layers.iter().map(|l| l.thickness).sum();
+        let mut at = 0.0;
+        self.layers.iter().take(self.layers.len().saturating_sub(1)).map(|l| { at += l.thickness; at / total }).collect()
+    }
 }
 
 /// 프로젝트 안에 저장되는 로드한 패밀리의 사본
@@ -506,7 +522,7 @@ impl Project {
             (Roof, "Basic Roof", "Flat 250mm", 250.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
-            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0, color: None, pattern: 0 });
+            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0, color: None, pattern: 0, layers: vec![] });
         }
         p.ensure_types();
         p
@@ -974,7 +990,7 @@ impl Project {
         ] {
             if !self.types.iter().any(|x| x.category == category && x.family == family) {
                 let id = self.take_id();
-                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0, color: None, pattern: 0 });
+                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0, color: None, pattern: 0, layers: vec![] });
             }
         }
     }
@@ -1153,7 +1169,7 @@ impl Project {
             let sill = previous.iter().find(|t| t.id == id).map_or(if category == Category::Window { 900.0 } else { 0.0 }, |t| t.sill);
             self.types.push(FamilyType {
                 id, category, family: family.name.clone(), name: def.name.clone(), thickness: 0.0,
-                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid, pattern: 0, color: previous.iter().find(|t| t.id == id).and_then(|t| t.color) });
+                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid, pattern: 0, layers: vec![], color: previous.iter().find(|t| t.id == id).and_then(|t| t.color) });
             ids.push(id);
         }
         // 없어진 유형을 쓰던 객체는 첫 번째 유형으로 바꾼다.

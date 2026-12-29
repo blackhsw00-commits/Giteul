@@ -39,14 +39,18 @@ impl App {
             return false;
         };
         let Some(points) = self.project.end_points(id) else { return false };
-        let screen = points.map(|p| cam.to_screen(rect, p));
+        let mut screen = points.map(|p| cam.to_screen(rect, p));
+        if self.project.grids.iter().any(|g| g.id == id) {
+            let inward = (screen[1] - screen[0]).normalized() * 17.0;
+            screen = [screen[0] + inward, screen[1] - inward];
+        }
         let (pointer, origin, shift) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin(), i.modifiers.shift));
         if response.drag_started_by(egui::PointerButton::Primary) {
             self.drag_end = origin.and_then(|o| (0..2).find(|&i| screen[i].distance(o) < 9.0)).map(|i| (id, i));
         }
         for (i, at) in screen.iter().enumerate() {
             let active = self.drag_end == Some((id, i));
-            painter.circle(*at + Vec2::new(0.0, if self.project.grids.iter().any(|g| g.id == id) { 17.0 * (screen[1 - i].y - at.y).signum() } else { 0.0 }), 5.0, if active { Color32::from_rgb(10, 132, 255) } else { Color32::TRANSPARENT }, Stroke::new(1.5, Color32::from_rgb(10, 132, 255)));
+            painter.circle(*at, 5.0, if active { Color32::from_rgb(10, 132, 255) } else { Color32::TRANSPARENT }, Stroke::new(1.5, Color32::from_rgb(10, 132, 255)));
         }
         let Some((held, end)) = self.drag_end.filter(|d| d.0 == id) else { return false };
         if let Some(p) = pointer {

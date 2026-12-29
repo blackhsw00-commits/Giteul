@@ -208,6 +208,7 @@ enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc,
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
 struct App {
+    chain: Option<DVec2>,
     drag_end: Option<(u64, usize)>,
     last_tool: Option<Tool>,
     previous: Vec<u64>,
@@ -327,6 +328,7 @@ impl App {
             hidden: Default::default(),
             render: None,
             drag_end: None,
+            chain: None,
             last_tool: None,
             previous: vec![],
             by_category: Default::default(),
@@ -962,7 +964,25 @@ impl App {
                 }
             }
             Tool::Dimension => match self.points.len() {
-                0 => self.points.push(p),
+                // 치수선을 놓은 뒤에는 다음 점을 클릭할 때마다 같은 줄에 치수를 잇는다.
+                1 if self.chain.is_some() => {
+                    let (a, place) = (self.points[0], self.chain.unwrap_or(p));
+                    let axis = self.project.dimensions.last().map_or(p - a, |d| { let (x, y) = d.line(); y - x }).normalize_or(DVec2::X);
+                    // 앞 치수와 같은 방향의 길이를 잰다.
+                    let b = a + axis * (p - a).dot(axis);
+                    if a.distance(b) >= 1.0 {
+                        self.edit(|pr| {
+                            let id = pr.take_id();
+                            let anchors = [pr.anchor_at(a), pr.anchor_at(p).filter(|_| p.distance(b) < 1.0)];
+                            pr.dimensions.push(Dimension { id, level, a, b, place, anchors });
+                        });
+                        self.points = vec![b];
+                    }
+                }
+                0 => {
+                    self.chain = None;
+                    self.points.push(p);
+                }
                 1 => {
                     if self.points[0].distance(p) >= 1.0 {
                         self.points.push(p);
@@ -975,7 +995,8 @@ impl App {
                         let anchors = [pr.anchor_at(a), pr.anchor_at(b)];
                         pr.dimensions.push(Dimension { id, level, a, b, place: p, anchors });
                     });
-                    self.points.clear();
+                    self.chain = Some(p);
+                    self.points = vec![b];
                 }
             },
             Tool::Room => {
@@ -1605,6 +1626,11 @@ impl App {
             }
             for side in 0..2 {
                 painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5, color(e.id))));
+            }
+            // 복합 구조의 층 경계
+            for share in self.project.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
+                let line = sections.iter().map(|c| at(c[0].lerp(c[1], share))).collect();
+                painter.add(Shape::line(line, Stroke::new(0.75, color(e.id))));
             }
             // 다른 벽과 결합되지 않은 끝에만 마감선을 그린다.
             let Kind::Wall { a: ea, b: eb, .. } = e.kind else { continue };
@@ -2318,8 +2344,13 @@ impl App {
                 number(ui, tr("Grid spacing", "그리드 간격"), &mut t.width, 200.0);
             } else if category == Category::Stair {
                 number(ui, tr("Width", "폭"), &mut t.width, 600.0);
+            } else if category == Category::Wall && !t.layers.is_empty() {
+                ui.label(trf!("Thickness: {:.0} mm", "두께: {:.0} mm", t.thickness));
             } else {
                 number(ui, tr("Thickness", "두께"), &mut t.thickness, 10.0);
+            }
+            if category == Category::Wall && t.family != model::CURTAIN {
+                layer_editor(ui, &mut t);
             }
             let mut custom = t.color.is_some();
             ui.horizontal(|ui| {
@@ -2795,6 +2826,7 @@ impl App {
             (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
             (Tool::Section, 0) => tr("Click the section start point (view looks to the left of the line)", "단면 시작점을 클릭하십시오 (선의 왼쪽을 바라봅니다)"),
             (Tool::Section, _) => tr("Click the section end point", "단면 끝점을 클릭하십시오"),
+            (Tool::Dimension, 1) if self.chain.is_some() => tr("Click more points to continue / Esc: finish", "점을 더 클릭하면 이어집니다 / Esc: 끝내기"),
             (Tool::Dimension, 0) => tr("Click the first point to measure", "첫 번째 측정점을 클릭하십시오"),
             (Tool::Dimension, 1) => tr("Click the second point", "두 번째 측정점을 클릭하십시오"),
             (Tool::Dimension, _) => tr("Click where to place the dimension line", "치수선 위치를 클릭하십시오"),
@@ -3016,6 +3048,38 @@ impl eframe::App for App {
 }
 
 const AUTOSAVE_FILE: &str = "autosave.gtl";
+
+/// 벽의 층 편집. 층이 있으면 두께는 층 두께의 합이다.
+fn layer_editor(ui: &mut egui::Ui, t: &mut model::FamilyType) {
+    let names = [tr("Structure", "구조"), tr("Substrate", "바탕"), tr("Insulation", "단열"), tr("Finish", "마감")];
+    ui.label(tr("Layers (exterior to interior)", "층 (바깥에서 안쪽)"));
+    let mut remove = None;
+    for (i, layer) in t.layers.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(("layer", i)).width(100.0).selected_text(names[(layer.function as usize).min(3)]).show_ui(ui, |ui| {
+                for (f, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut layer.function, f as u8, *name);
+                }
+            });
+            ui.add(egui::DragValue::new(&mut layer.thickness).range(1.0..=2000.0).suffix(" mm"));
+            if ui.button("×").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        t.layers.remove(i);
+    }
+    if ui.button(tr("Add Layer", "층 추가")).clicked() {
+        // 첫 층은 지금 두께의 구조층
+        let thickness = if t.layers.is_empty() { t.thickness } else { 20.0 };
+        let function = if t.layers.is_empty() { 0 } else { 3 };
+        t.layers.push(model::Layer { function, thickness });
+    }
+    if !t.layers.is_empty() {
+        t.thickness = t.layers.iter().map(|l| l.thickness).sum();
+    }
+}
 
 fn main() {
     settings::Settings::load(&output_dir());
