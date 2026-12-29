@@ -37,7 +37,30 @@ pub struct Plane { pub id: u64, pub axis: usize, pub name: String, pub expr: Str
 
 /// 여섯 면이 참조 평면에 잠긴 직육면체. 보이드는 목록에서 앞에 있는 솔리드를 파낸다.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Solid { pub name: String, pub min: [u64; 3], pub max: [u64; 3], pub void: bool, pub material: Material }
+pub struct Solid {
+    pub name: String,
+    pub min: [u64; 3],
+    pub max: [u64; 3],
+    pub void: bool,
+    pub material: Material,
+    /// 세로축 회전 형상의 단면 [반지름 비율, 높이 비율]. 비어 있으면 직육면체.
+    #[serde(default)]
+    pub profile: Vec<[f64; 2]>,
+    /// 모서리 깎기 크기(mm)와 분할 수. 분할 1은 모따기, 2 이상은 둥근 모서리.
+    #[serde(default)]
+    pub chamfer: f64,
+    #[serde(default)]
+    pub segments: u32,
+}
+
+pub fn cylinder() -> Vec<[f64; 2]> { vec![[1.0, 0.0], [1.0, 1.0]] }
+pub fn cone() -> Vec<[f64; 2]> { vec![[1.0, 0.0], [0.5, 1.0]] }
+pub fn sphere() -> Vec<[f64; 2]> {
+    (0..=16).map(|i| {
+        let a = std::f64::consts::PI * (i as f64 / 16.0 - 0.5);
+        [a.cos().max(0.0), (a.sin() + 1.0) / 2.0]
+    }).collect()
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TypeDef { pub name: String, pub values: Vec<(String, f64)> }
@@ -56,16 +79,27 @@ pub struct Family {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Block { pub min: [f64; 3], pub max: [f64; 3], pub material: Material }
+pub struct Block {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub material: Material,
+    /// 만든 솔리드 번호
+    pub solid: usize,
+    /// 보이드에 잘리면 깎기를 적용하지 않는다.
+    pub chamfer: f64,
+    pub segments: u32,
+    pub round: bool,
+}
 
 impl Block {
     #[cfg(test)]
     pub fn volume(&self) -> f64 { (0..3).map(|i| self.max[i] - self.min[i]).product() }
     /// 직육면체에서 cut을 뺀 나머지 (최대 6조각)
     fn subtract(&self, cut: &Block) -> Vec<Block> {
-        if (0..3).any(|i| cut.max[i] <= self.min[i] || cut.min[i] >= self.max[i]) { return vec![*self]; }
+        // 곡면 형상은 보이드로 자르지 않는다.
+        if self.round || (0..3).any(|i| cut.max[i] <= self.min[i] || cut.min[i] >= self.max[i]) { return vec![*self]; }
         let mut out = Vec::new();
-        let mut rest = *self;
+        let mut rest = Block { chamfer: 0.0, ..*self };
         for i in 0..3 {
             if cut.min[i] > rest.min[i] {
                 let mut piece = rest;
@@ -182,9 +216,9 @@ impl Family {
     pub fn blocks(&self, ty: Option<&TypeDef>) -> Result<Vec<Block>, String> {
         let pos = self.plane_positions(ty)?;
         let mut out: Vec<Block> = Vec::new();
-        for s in &self.solids {
+        for (index, s) in self.solids.iter().enumerate() {
             let get = |id: u64| pos.get(&id).copied().ok_or_else(|| format!("{}: 참조 평면 없음", s.name));
-            let mut b = Block { min: [0.0; 3], max: [0.0; 3], material: s.material };
+            let mut b = Block { min: [0.0; 3], max: [0.0; 3], material: s.material, solid: index, chamfer: s.chamfer, segments: s.segments, round: !s.void && s.profile.len() > 1 };
             for i in 0..3 {
                 let (a, c) = (get(s.min[i])?, get(s.max[i])?);
                 b.min[i] = a.min(c);
@@ -212,7 +246,7 @@ impl Family {
     }
 
     pub fn add_solid(&mut self, name: &str, x: (u64, u64), y: (u64, u64), z: (u64, u64), void: bool, material: Material) {
-        self.solids.push(Solid { name: name.into(), min: [x.0, y.0, z.0], max: [x.1, y.1, z.1], void, material });
+        self.solids.push(Solid { name: name.into(), min: [x.0, y.0, z.0], max: [x.1, y.1, z.1], void, material, profile: vec![], chamfer: 0.0, segments: 1 });
     }
 
     /// 사용 중인 평면은 지우지 않는다.

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod curve;
 mod editor;
 mod family;
 mod model;
 mod view;
 
+use curve::Curve;
 use editor::Editor;
 use family::{Family, FamilyCategory};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -101,8 +103,7 @@ fn sample_project() -> Project {
     let pts = [DVec2::new(-4000.0, -3000.0), DVec2::new(-4000.0, 3000.0), DVec2::new(4000.0, 3000.0), DVec2::new(4000.0, -3000.0)];
     let walls: Vec<u64> = (0..4).map(|i| p.add(wall, Kind::Wall {
         a: pts[i], b: pts[(i + 1) % 4], location: LocationLine::Center, base: l1, base_offset: 0.0,
-        top: WallTop::Level { level: l2, offset: 0.0 },
-    })).collect();
+        top: WallTop::Level { level: l2, offset: 0.0 }, bulge: 0.0 })).collect();
     p.add(door, Kind::Opening { host: walls[3], along: 2500.0, sill: 0.0, flip: true, hand: false });
     for (host, along) in [(walls[3], 6000.0), (walls[1], 2000.0), (walls[1], 6000.0), (walls[2], 3000.0)] {
         p.add(window, Kind::Opening { host, along, sill: 900.0, flip: false, hand: false });
@@ -167,6 +168,10 @@ impl Tool {
     }
 }
 
+/// 벽·바닥·지붕을 그리는 방법
+#[derive(Clone, Copy, PartialEq)]
+enum DrawMode { Line, Arc, Circle }
+
 enum Action { New, Sample, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
@@ -180,6 +185,9 @@ struct App {
     selection: Vec<u64>,
     chosen: [u64; 6],
     angle: f64,
+    draw: DrawMode,
+    /// 원호를 그릴 때 정해 둔 끝점
+    arc_end: Option<DVec2>,
     editor: Option<Editor>,
     /// 편집기를 화면에 표시 중인지 (프로젝트로 돌아가도 편집 내용은 유지)
     in_editor: bool,
@@ -227,6 +235,8 @@ impl App {
             selection: vec![],
             chosen: [0; 6],
             angle: 0.0,
+            draw: DrawMode::Line,
+            arc_end: None,
             editor: None,
             in_editor: false,
             location: LocationLine::Center,
@@ -287,6 +297,7 @@ impl App {
         }
         self.tool = tool;
         self.points.clear();
+        self.arc_end = None;
         self.typed.clear();
         self.dim_edit = None;
         self.message.clear();
@@ -298,6 +309,7 @@ impl App {
         }
         self.view = v;
         self.points.clear();
+        self.arc_end = None;
         self.typed.clear();
         self.dim_edit = None;
     }
@@ -352,6 +364,7 @@ impl App {
         self.selection.clear();
         self.tool = Tool::Select;
         self.points.clear();
+        self.arc_end = None;
         self.cam2.clear();
         let level = self.project.levels.first().map_or(0, |l| l.id);
         self.tabs = vec![ViewId::Plan(level), ViewId::ThreeD];
@@ -403,6 +416,7 @@ impl App {
                     self.open_view(ViewId::ThreeD);
                 }
                 self.points.clear();
+        self.arc_end = None;
             }
             Action::Delete => {
                 let ids = std::mem::take(&mut self.selection);
@@ -436,6 +450,7 @@ impl App {
                     self.selection.clear();
                 } else {
                     self.points.clear();
+        self.arc_end = None;
                 }
                 self.typed.clear();
                 self.dim_edit = None;
@@ -483,40 +498,103 @@ impl App {
         self.selection = vec![id];
     }
 
+    fn add_wall(&mut self, level: u64, curve: Curve) {
+        let type_id = self.chosen[Category::Wall as usize];
+        let elevation = self.project.level(level).map_or(0.0, |l| l.elevation);
+        let above = self.project.levels.iter().find(|l| l.elevation > elevation + 1.0).map(|l| l.id);
+        let top = match (self.wall_height, above) {
+            (None, Some(l)) => WallTop::Level { level: l, offset: 0.0 },
+            (h, _) => WallTop::Unconnected(h.unwrap_or(3000.0)),
+        };
+        let location = self.location;
+        self.edit(|pr| pr.add(type_id, Kind::Wall { a: curve.a, b: curve.b, location, base: level, base_offset: 0.0, top, bulge: curve.bulge }));
+    }
+
     /// 평면에서 점 하나를 확정했을 때
     fn click_point(&mut self, level: u64, p: DVec2) {
         self.typed.clear();
         let last = self.points.last().copied();
         match self.tool {
-            Tool::Wall => {
-                if let Some(a) = last {
-                    if a.distance(p) < 10.0 {
-                        return;
+            Tool::Wall => match self.draw {
+                DrawMode::Line => {
+                    if let Some(a) = last {
+                        if a.distance(p) < 10.0 {
+                            return;
+                        }
+                        self.add_wall(level, Curve { a, b: p, bulge: 0.0 });
+                        // 시작점으로 돌아오면 연속 그리기를 끝낸다.
+                        if self.points.first().is_some_and(|f| f.distance(p) < 1.0) {
+                            self.points.clear();
+                            return;
+                        }
                     }
-                    let type_id = self.chosen[Category::Wall as usize];
-                    let elevation = self.project.level(level).map_or(0.0, |l| l.elevation);
-                    let above = self.project.levels.iter().find(|l| l.elevation > elevation + 1.0).map(|l| l.id);
-                    let top = match (self.wall_height, above) {
-                        (None, Some(l)) => WallTop::Level { level: l, offset: 0.0 },
-                        (h, _) => WallTop::Unconnected(h.unwrap_or(3000.0)),
-                    };
-                    let location = self.location;
-                    self.edit(|pr| pr.add(type_id, Kind::Wall { a, b: p, location, base: level, base_offset: 0.0, top }));
-                    // 시작점으로 돌아오면 연속 그리기를 끝낸다.
-                    if self.points.first().is_some_and(|f| f.distance(p) < 1.0) {
-                        self.points.clear();
-                        return;
-                    }
-                }
-                self.points.push(p);
-            }
-            Tool::Floor | Tool::Roof => {
-                if self.points.len() >= 3 && self.points[0].distance(p) < 1.0 {
-                    self.finish_sketch();
-                } else if last.is_none_or(|a| a.distance(p) >= 10.0) {
                     self.points.push(p);
                 }
-            }
+                DrawMode::Arc => match (last, self.arc_end) {
+                    (None, _) => self.points.push(p),
+                    (Some(a), None) => {
+                        if a.distance(p) >= 10.0 {
+                            self.arc_end = Some(p);
+                        }
+                    }
+                    (Some(a), Some(end)) => {
+                        self.add_wall(level, Curve::through(a, end, p));
+                        self.arc_end = None;
+                        self.points = vec![end];
+                    }
+                },
+                DrawMode::Circle => match last {
+                    None => self.points.push(p),
+                    Some(c) => {
+                        let r = c.distance(p);
+                        if r >= 100.0 {
+                            let d = DVec2::new(r, 0.0);
+                            self.add_wall(level, Curve { a: c - d, b: c + d, bulge: 1.0 });
+                            self.add_wall(level, Curve { a: c + d, b: c - d, bulge: 1.0 });
+                            self.points.clear();
+                        }
+                    }
+                },
+            },
+            Tool::Floor | Tool::Roof => match self.draw {
+                DrawMode::Line => {
+                    if self.points.len() >= 3 && self.points[0].distance(p) < 1.0 {
+                        self.finish_sketch();
+                    } else if last.is_none_or(|a| a.distance(p) >= 10.0) {
+                        self.points.push(p);
+                    }
+                }
+                DrawMode::Arc => match (last, self.arc_end) {
+                    (None, _) => self.points.push(p),
+                    (Some(a), None) => {
+                        if a.distance(p) >= 10.0 {
+                            self.arc_end = Some(p);
+                        }
+                    }
+                    (Some(a), Some(end)) => {
+                        self.arc_end = None;
+                        let mut arc = Curve::through(a, end, p).points();
+                        arc.remove(0);
+                        let closed = end.distance(self.points[0]) < 1.0;
+                        if closed {
+                            arc.pop();
+                        }
+                        self.points.extend(arc);
+                        if closed {
+                            self.finish_sketch();
+                        }
+                    }
+                },
+                DrawMode::Circle => match last {
+                    None => self.points.push(p),
+                    Some(c) => {
+                        if c.distance(p) >= 100.0 {
+                            self.points = curve::circle(c, c.distance(p));
+                            self.finish_sketch();
+                        }
+                    }
+                },
+            },
             Tool::Component => {
                 let type_id = self.chosen[Category::Component as usize];
                 let angle = self.angle;
@@ -527,6 +605,7 @@ impl App {
                     if a.distance(p) >= 10.0 {
                         self.edit(|pr| pr.add_grid(a, p));
                         self.points.clear();
+        self.arc_end = None;
                     }
                 } else {
                     self.points.push(p);
@@ -589,9 +668,10 @@ impl App {
         let mut mids = Vec::new();
         for e in &self.project.elements {
             match &e.kind {
-                Kind::Wall { a, b, base, .. } if *base == level => {
+                Kind::Wall { a, b, base, bulge, .. } if *base == level => {
+                    let c = Curve { a: *a, b: *b, bulge: *bulge };
                     ends.extend([*a, *b]);
-                    mids.push((*a + *b) / 2.0);
+                    mids.push(c.point(c.length() / 2.0));
                 }
                 Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
                 Kind::Component { level: l, position, .. } if *l == level => ends.push(*position),
@@ -640,8 +720,8 @@ impl App {
             if let Kind::Opening { host, along, .. } = e.kind {
                 if self.visible_wall(host, elevation) {
                     let (Some(s), Some(t)) = (self.project.wall_shape(host), self.project.ty(e.type_id)) else { continue };
-                    let c = s.a + s.dir * along;
-                    if segment_distance(p, c - s.dir * t.width / 2.0, c + s.dir * t.width / 2.0) <= s.half + tol {
+                    let (at, distance) = s.curve.project(p);
+                    if (at - along).abs() <= t.width / 2.0 && distance <= s.half + tol {
                         return Some(e.id);
                     }
                 }
@@ -656,7 +736,7 @@ impl App {
         for e in &self.project.elements {
             if matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation) {
                 if let Some(s) = self.project.wall_shape(e.id) {
-                    if point_in_polygon(p, &s.footprint()) || segment_distance(p, s.a, s.a + s.dir * s.length) < tol {
+                    if point_in_polygon(p, &s.footprint()) || s.curve.project(p).1 < tol {
                         return Some(e.id);
                     }
                 }
@@ -691,11 +771,11 @@ impl App {
         let (id, s) = self.project.elements.iter()
             .filter(|e| matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation))
             .filter_map(|e| Some((e.id, self.project.wall_shape(e.id)?)))
-            .filter(|(_, s)| segment_distance(p, s.a, s.a + s.dir * s.length) <= s.half + tol)
-            .min_by(|a, b| segment_distance(p, a.1.a, a.1.a + a.1.dir * a.1.length).total_cmp(&segment_distance(p, b.1.a, b.1.a + b.1.dir * b.1.length)))?;
-        let along = ((p - s.a).dot(s.dir) / 50.0).round() * 50.0;
+            .filter(|(_, s)| s.curve.project(p).1 <= s.half + tol)
+            .min_by(|a, b| a.1.curve.project(p).1.total_cmp(&b.1.curve.project(p).1))?;
+        let along = (s.curve.project(p).0 / 50.0).round() * 50.0;
         let along = self.project.fit_opening(id, along, width, 0)?;
-        Some((id, along, (p - s.a).dot(s.normal()) < 0.0))
+        Some((id, along, (p - s.point(along)).dot(s.normal(along)) < 0.0))
     }
 
     // ------------------------------------------------------------ 키보드
@@ -872,31 +952,33 @@ impl App {
             }
             let Some(s) = self.project.wall_shape(e.id) else { continue };
             let fill = if selected(e.id) { Color32::from_rgb(52, 96, 150) } else { Color32::from_gray(96) };
-            let pts: Vec<Pos2> = s.footprint().into_iter().map(at).collect();
-            painter.add(Shape::convex_polygon(pts, fill, Stroke::NONE));
+            let sections: Vec<[DVec2; 2]> = s.curve.stations().into_iter().map(|d| s.cross_section(d)).collect();
+            for w in sections.windows(2) {
+                painter.add(Shape::convex_polygon(vec![at(w[0][1]), at(w[1][1]), at(w[1][0]), at(w[0][0])], fill, Stroke::NONE));
+            }
             for side in 0..2 {
-                painter.line_segment([at(s.start[side]), at(s.end[side])], Stroke::new(1.5, color(e.id)));
+                painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5, color(e.id))));
             }
             // 다른 벽과 결합되지 않은 끝에만 마감선을 그린다.
-            if (s.start[0] - s.start[1]).dot(s.dir).abs() < 1e-6 {
-                let joint = self.project.elements.iter().any(|o| o.id != e.id && matches!((&o.kind, &e.kind), (Kind::Wall { a, b, .. }, Kind::Wall { a: ea, .. }) if segment_distance(*ea, *a, *b) < 1.0));
-                if !joint {
-                    painter.line_segment([at(s.start[0]), at(s.start[1])], Stroke::new(1.5, color(e.id)));
-                }
-            }
-            if (s.end[0] - s.end[1]).dot(s.dir).abs() < 1e-6 {
-                let joint = self.project.elements.iter().any(|o| o.id != e.id && matches!((&o.kind, &e.kind), (Kind::Wall { a, b, .. }, Kind::Wall { b: eb, .. }) if segment_distance(*eb, *a, *b) < 1.0));
-                if !joint {
-                    painter.line_segment([at(s.end[0]), at(s.end[1])], Stroke::new(1.5, color(e.id)));
+            let Kind::Wall { a: ea, b: eb, .. } = e.kind else { continue };
+            for (cap, joint, distance) in [(s.start, ea, 0.0), (s.end, eb, s.length)] {
+                let square = (cap[0] - cap[1]).dot(s.tangent(distance)).abs() < 1e-3;
+                let joined = self.project.elements.iter().any(|o| match o.kind {
+                    Kind::Wall { a, b, bulge, .. } => o.id != e.id && Curve { a, b, bulge }.project(joint).1 < 1.0,
+                    _ => false,
+                });
+                if square && !joined {
+                    painter.line_segment([at(cap[0]), at(cap[1])], Stroke::new(1.5, color(e.id)));
                 }
             }
         }
 
         // 문과 창
         let draw_opening = |painter: &egui::Painter, s: &WallShape, along: f64, width: f64, door: bool, flip: bool, hand: bool, c: Color32| {
-            let n = s.normal() * s.half;
-            let l = s.a + s.dir * (along - width / 2.0);
-            let r = s.a + s.dir * (along + width / 2.0);
+            let normal = s.normal(along);
+            let n = normal * s.half;
+            let l = s.point(along) - s.tangent(along) * (width / 2.0);
+            let r = s.point(along) + s.tangent(along) * (width / 2.0);
             painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], CANVAS, Stroke::NONE));
             let thin = Stroke::new(1.2, c);
             painter.line_segment([at(l - n), at(l + n)], thin);
@@ -906,7 +988,7 @@ impl App {
                 let (hinge, other) = if hand { (r, l) } else { (l, r) };
                 let h = hinge + n * side;
                 let closed = other + n * side - h;
-                let open = s.normal() * side * width;
+                let open = normal * side * width;
                 painter.line_segment([at(h), at(h + open)], Stroke::new(2.0, c));
                 let turn = closed.angle_to(open);
                 let arc: Vec<Pos2> = (0..=16).map(|i| at(h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed))).collect();
@@ -973,11 +1055,11 @@ impl App {
                             if window { hits.all(|b| b) } else { hits.any(|b| b) }
                         };
                         let mut found: Vec<u64> = self.project.elements.iter().filter(|e| match &e.kind {
-                            Kind::Wall { a, b, .. } => self.visible_wall(e.id, elevation) && inside(&[*a, *b, (*a + *b) / 2.0]),
+                            Kind::Wall { a, b, bulge, .. } => self.visible_wall(e.id, elevation) && inside(&Curve { a: *a, b: *b, bulge: *bulge }.points()),
                             Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } => *l == level && inside(points),
                             Kind::Component { level: l, position, .. } => *l == level && inside(&[*position]),
                             Kind::Opening { host, along, .. } => self.visible_wall(*host, elevation)
-                                && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.a + s.dir * *along])),
+                                && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.point(*along)])),
                         }).map(|e| e.id).collect();
                         found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
                         self.selection = found;
@@ -1007,7 +1089,7 @@ impl App {
                         let (width, sill, door) = self.project.ty(type_id).map_or((900.0, 0.0, true), |t| (t.width, t.sill, t.category == Category::Door));
                         if let Some(s) = self.project.wall_shape(host) {
                             draw_opening(&painter, &s, along, width, door, flip, self.hand, BLUE);
-                            painter.text(at(s.a + s.dir * along) - Vec2::new(0.0, 16.0), Align2::CENTER_BOTTOM, format!("{along:.0}"), FontId::proportional(13.0), BLUE);
+                            painter.text(at(s.point(along)) - Vec2::new(0.0, 16.0), Align2::CENTER_BOTTOM, format!("{along:.0}"), FontId::proportional(13.0), BLUE);
                         }
                         if response.clicked() {
                             let hand = self.hand;
@@ -1055,8 +1137,24 @@ impl App {
             }
         }
 
+        // 원호와 원 미리보기
+        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) && self.draw != DrawMode::Line {
+            if let (Some(c), Some(&from)) = (cursor, self.points.last()) {
+                let preview = match (self.draw, self.arc_end) {
+                    (DrawMode::Circle, _) => {
+                        let mut ring = curve::circle(from, from.distance(c));
+                        ring.push(ring[0]);
+                        ring
+                    }
+                    (_, Some(end)) => Curve::through(from, end, c).points(),
+                    _ => vec![from, c],
+                };
+                painter.add(Shape::line(preview.into_iter().map(at).collect(), Stroke::new(1.5, BLUE)));
+            }
+        }
+
         // 그리는 중인 선과 길이
-        if !self.points.is_empty() {
+        if !self.points.is_empty() && (self.draw == DrawMode::Line || !matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof)) {
             let mut pts: Vec<Pos2> = self.points.iter().map(|p| at(*p)).collect();
             if matches!(self.tool, Tool::Wall) {
                 pts = vec![*pts.last().unwrap()];
@@ -1082,10 +1180,11 @@ impl App {
         let id = self.selection[0];
         let Some(e) = self.project.element(id) else { return };
         let (from, to, value, offset) = match e.kind {
-            Kind::Wall { a, b, .. } => (a, b, a.distance(b), self.project.ty(e.type_id).map_or(100.0, |t| t.thickness)),
+            Kind::Wall { a, b, bulge, .. } if bulge == 0.0 => (a, b, a.distance(b), self.project.ty(e.type_id).map_or(100.0, |t| t.thickness)),
             Kind::Opening { host, along, .. } => {
                 let Some(s) = self.project.wall_shape(host) else { return };
-                (s.a, s.a + s.dir * along, along, s.half)
+                if s.curve.is_arc() { return }
+                (s.curve.a, s.point(along), along, s.half)
             }
             _ => return,
         };
@@ -1326,6 +1425,19 @@ impl App {
             ui.label(format!("새 {}", category.label()));
             let i = category as usize;
             self.chosen[i] = self.type_properties(ui, category, self.chosen[i]);
+            if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) {
+                let before = self.draw;
+                ui.horizontal(|ui| {
+                    ui.label("그리기");
+                    for (mode, label) in [(DrawMode::Line, "직선"), (DrawMode::Arc, "호"), (DrawMode::Circle, "원")] {
+                        ui.selectable_value(&mut self.draw, mode, label);
+                    }
+                });
+                if self.draw != before {
+                    self.points.clear();
+                    self.arc_end = None;
+                }
+            }
             if self.tool == Tool::Wall {
                 egui::ComboBox::from_id_salt("location").selected_text(self.location.label()).show_ui(ui, |ui| {
                     for l in LocationLine::ALL {
@@ -1389,7 +1501,7 @@ impl App {
                 });
             };
             match &mut e.kind {
-                Kind::Wall { a, b, location, base, base_offset, top } => {
+                Kind::Wall { a, b, location, base, base_offset, top, bulge: _ } => {
                     egui::ComboBox::from_id_salt("location").selected_text(location.label()).show_ui(ui, |ui| {
                         for l in LocationLine::ALL {
                             ui.selectable_value(location, l, l.label());
@@ -1503,6 +1615,16 @@ impl App {
     }
 
     fn prompt(&self) -> &'static str {
+        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) {
+            match (self.draw, self.points.len(), self.arc_end) {
+                (DrawMode::Arc, 0, _) => return "호의 시작점을 클릭하십시오",
+                (DrawMode::Arc, _, None) => return "호의 끝점을 클릭하십시오",
+                (DrawMode::Arc, _, Some(_)) => return "호가 지나는 점을 클릭하십시오",
+                (DrawMode::Circle, 0, _) => return "원의 중심을 클릭하십시오",
+                (DrawMode::Circle, _, _) => return "반지름 위치를 클릭하거나 반지름 입력 후 Enter",
+                _ => {}
+            }
+        }
         match (self.tool, self.points.len()) {
             (Tool::Select, _) => "클릭: 선택 / 드래그: 영역 선택 / 휠: 확대·축소 / 오른쪽 드래그: 이동",
             (Tool::Wall, 0) => "벽 시작점을 클릭하십시오",

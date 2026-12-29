@@ -246,18 +246,22 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
     for s in project.prisms() {
         let selected = selection.contains(&s.owner);
         let base = if selected { [0.31, 0.65, 1.0] } else { s.material.map_or(base_color(s.category), |m| m.color()) };
-        for (normal, tri) in s.triangles() {
-            let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
-            let color = base.map(|c| (c * k).min(1.0));
-            scene.triangles.extend(tri.map(|p| rel(p, color)));
+        for (normals, tri) in s.triangles() {
+            for (normal, p) in normals.into_iter().zip(tri) {
+                let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
+                scene.triangles.push(rel(p, base.map(|c| (c * k).min(1.0))));
+            }
         }
         let edge = if selected { [0.75, 0.9, 1.0] } else { [0.08, 0.08, 0.09] };
         // 벽은 구멍 때문에 조각으로 나뉘어 있으므로 외곽선을 따로 그린다.
         let n = if s.category == Category::Wall { 0 } else { s.poly.len() };
+        let top = s.top_poly();
         for i in 0..n {
-            let (a, b) = (s.poly[i], s.poly[(i + 1) % n]);
+            let j = (i + 1) % n;
             let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
-            scene.lines.extend([at(a, s.z0), at(b, s.z0), at(a, s.z1), at(b, s.z1), at(a, s.z0), at(a, s.z1)]);
+            if s.rings[0] { scene.lines.extend([at(s.poly[i], s.z0), at(s.poly[j], s.z0)]); }
+            if s.rings[1] { scene.lines.extend([at(top[i], s.z1), at(top[j], s.z1)]); }
+            if !s.smooth_at(i) { scene.lines.extend([at(s.poly[i], s.z0), at(top[i], s.z1)]); }
         }
     }
     for e in &project.elements {
@@ -265,19 +269,30 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
         let edge = if selection.contains(&e.id) { [0.75, 0.9, 1.0] } else { [0.08, 0.08, 0.09] };
         let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
         let f = w.footprint();
-        for i in 0..4 {
-            let (a, b) = (f[i], f[(i + 1) % 4]);
-            scene.lines.extend([at(a, z0), at(b, z0), at(a, z1), at(b, z1), at(a, z0), at(a, z1)]);
+        for i in 0..f.len() {
+            let (a, b) = (f[i], f[(i + 1) % f.len()]);
+            scene.lines.extend([at(a, z0), at(b, z0), at(a, z1), at(b, z1)]);
+        }
+        for c in w.start.into_iter().chain(w.end) {
+            scene.lines.extend([at(c, z0), at(c, z1)]);
         }
         for (from, to, low, high, _) in project.openings(e.id) {
-            let n = w.normal() * w.half;
-            let (p, q) = (w.a + w.dir * from, w.a + w.dir * to);
-            for side in [n, -n] {
-                let (p, q) = (p + side, q + side);
-                scene.lines.extend([at(p, low), at(q, low), at(p, high), at(q, high), at(p, low), at(p, high), at(q, low), at(q, high)]);
+            let mut stations = vec![from];
+            stations.extend(w.curve.stations().into_iter().filter(|s| *s > from && *s < to));
+            stations.push(to);
+            for side in 0..2 {
+                for pair in stations.windows(2) {
+                    let (p, q) = (w.cross_section(pair[0])[side], w.cross_section(pair[1])[side]);
+                    scene.lines.extend([at(p, low), at(q, low), at(p, high), at(q, high)]);
+                }
+                for s in [from, to] {
+                    let p = w.cross_section(s)[side];
+                    scene.lines.extend([at(p, low), at(p, high)]);
+                }
             }
-            for (c, z) in [(p, low), (p, high), (q, low), (q, high)] {
-                scene.lines.extend([at(c + n, z), at(c - n, z)]);
+            for s in [from, to] {
+                let [l, r] = w.cross_section(s);
+                scene.lines.extend([at(l, low), at(r, low), at(l, high), at(r, high)]);
             }
         }
     }

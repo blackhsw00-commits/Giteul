@@ -1,6 +1,7 @@
 //! 데이터 구조와 형상 계산. 화면과 분리되어 있어 GitHub에서 자동 테스트한다.
 //! 길이 단위는 mm, 높이 축은 Z.
 
+use crate::curve::Curve;
 use crate::family::{Family, FamilyCategory, Material};
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,12 @@ pub enum WallTop { Unconnected(f64), Level { level: u64, offset: f64 } }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum Kind {
-    Wall { a: DVec2, b: DVec2, location: LocationLine, base: u64, base_offset: f64, top: WallTop },
+    Wall {
+        a: DVec2, b: DVec2, location: LocationLine, base: u64, base_offset: f64, top: WallTop,
+        /// 0이면 직선 벽. 원호는 tan(중심각/4).
+        #[serde(default)]
+        bulge: f64,
+    },
     /// 문·창. along은 호스트 벽 시작점에서 개구부 중심까지의 거리.
     Opening { host: u64, along: f64, sill: f64, flip: bool, hand: bool },
     Floor { level: u64, offset: f64, points: Vec<DVec2> },
@@ -91,29 +97,81 @@ pub struct Project {
     pub families: Vec<LoadedFamily>,
 }
 
-/// 위·아래 높이가 있는 볼록 다각형 기둥. 모든 3D 형상은 이것으로 만든다.
+/// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
-pub struct Prism { pub owner: u64, pub category: Category, pub poly: Vec<DVec2>, pub z0: f64, pub z1: f64, pub material: Option<Material> }
+pub struct Prism {
+    pub owner: u64,
+    pub category: Category,
+    pub poly: Vec<DVec2>,
+    pub z0: f64,
+    pub z1: f64,
+    pub material: Option<Material>,
+    /// 윗면 다각형이 아랫면과 다를 때 (원뿔, 회전 형상)
+    pub top: Option<Vec<DVec2>>,
+    /// 옆면별 곡면 법선 [p0 아래, p1 아래, p1 위, p0 위]. 없으면 각도로 판단한다.
+    pub normals: Option<Vec<Option<[DVec3; 4]>>>,
+    /// 아래·위 윤곽선을 그릴지
+    pub rings: [bool; 2],
+    /// 그리지 않는 옆면 (이웃 조각과 맞닿은 면)
+    pub hidden: Vec<usize>,
+}
+
+/// 인접한 옆면의 각도가 이보다 작으면 곡면으로 보고 부드럽게 칠한다.
+const SMOOTH_COS: f64 = 0.866;
 
 impl Prism {
-    pub fn volume(&self) -> f64 { polygon_area(&self.poly).abs() * (self.z1 - self.z0) }
-    /// 삼각형 목록 (꼭짓점 3개씩, 바깥을 향한 법선).
-    pub fn triangles(&self) -> Vec<(DVec3, [DVec3; 3])> {
+    pub fn new(owner: u64, category: Category, poly: Vec<DVec2>, z0: f64, z1: f64) -> Self {
+        Prism { owner, category, poly, z0, z1, material: None, top: None, normals: None, rings: [true, true], hidden: vec![] }
+    }
+    pub fn top_poly(&self) -> &[DVec2] { self.top.as_deref().unwrap_or(&self.poly) }
+    pub fn volume(&self) -> f64 {
+        let mid: Vec<DVec2> = self.poly.iter().zip(self.top_poly()).map(|(a, b)| (*a + *b) / 2.0).collect();
+        (polygon_area(&self.poly).abs() + 4.0 * polygon_area(&mid).abs() + polygon_area(self.top_poly()).abs()) / 6.0 * (self.z1 - self.z0)
+    }
+    fn face_normal(&self, i: usize) -> DVec3 {
+        let j = (i + 1) % self.poly.len();
+        let top = self.top_poly();
+        let at = |p: DVec2, z: f64| DVec3::new(p.x, p.y, z);
+        let (p, q, r, s) = (at(self.poly[i], self.z0), at(self.poly[j], self.z0), at(top[j], self.z1), at(top[i], self.z1));
+        let n = (r - p).cross(s - q).normalize_or_zero();
+        if polygon_area(&self.poly) > 0.0 { n } else { -n }
+    }
+    /// 꼭짓점 i의 모서리가 곡면의 일부인지
+    pub fn smooth_at(&self, i: usize) -> bool {
+        let n = self.poly.len();
+        let previous = (i + n - 1) % n;
+        match &self.normals {
+            Some(list) => list[i].is_some() && list[previous].is_some(),
+            None => self.face_normal(previous).dot(self.face_normal(i)) > SMOOTH_COS,
+        }
+    }
+    /// 삼각형 목록 (꼭짓점별 법선, 꼭짓점).
+    pub fn triangles(&self) -> Vec<([DVec3; 3], [DVec3; 3])> {
         let mut out = Vec::new();
-        let ccw = polygon_area(&self.poly) > 0.0;
         let at = |p: DVec2, z: f64| DVec3::new(p.x, p.y, z);
         for t in triangulate(&self.poly) {
-            out.push((DVec3::Z, [at(t[0], self.z1), at(t[1], self.z1), at(t[2], self.z1)]));
-            out.push((DVec3::NEG_Z, [at(t[0], self.z0), at(t[2], self.z0), at(t[1], self.z0)]));
+            out.push(([DVec3::NEG_Z; 3], [at(t[0], self.z0), at(t[2], self.z0), at(t[1], self.z0)]));
+        }
+        for t in triangulate(self.top_poly()) {
+            out.push(([DVec3::Z; 3], [at(t[0], self.z1), at(t[1], self.z1), at(t[2], self.z1)]));
         }
         let n = self.poly.len();
+        let top = self.top_poly();
+        let faces: Vec<DVec3> = (0..n).map(|i| self.face_normal(i)).collect();
         for i in 0..n {
-            let (p, q) = (self.poly[i], self.poly[(i + 1) % n]);
-            let d = (q - p).normalize_or_zero();
-            let side = if ccw { DVec2::new(d.y, -d.x) } else { DVec2::new(-d.y, d.x) };
-            let normal = DVec3::new(side.x, side.y, 0.0);
-            out.push((normal, [at(p, self.z0), at(q, self.z0), at(q, self.z1)]));
-            out.push((normal, [at(p, self.z0), at(q, self.z1), at(p, self.z1)]));
+            if self.hidden.contains(&i) { continue; }
+            let j = (i + 1) % n;
+            let corners = [at(self.poly[i], self.z0), at(self.poly[j], self.z0), at(top[j], self.z1), at(top[i], self.z1)];
+            let normals = match self.normals.as_ref().and_then(|l| l[i]) {
+                Some(v) => v,
+                None => {
+                    let blend = |other: DVec3| if self.normals.is_none() && other.dot(faces[i]) > SMOOTH_COS { (other + faces[i]).normalize() } else { faces[i] };
+                    let (start, end) = (blend(faces[(i + n - 1) % n]), blend(faces[j]));
+                    [start, end, end, start]
+                }
+            };
+            out.push(([normals[0], normals[1], normals[2]], [corners[0], corners[1], corners[2]]));
+            out.push(([normals[0], normals[2], normals[3]], [corners[0], corners[2], corners[3]]));
         }
         out
     }
@@ -192,8 +250,7 @@ fn line_intersection(p: DVec2, r: DVec2, q: DVec2, s: DVec2) -> Option<DVec2> {
 /// 결합까지 반영한 벽의 평면 형상.
 #[derive(Debug, Clone, Copy)]
 pub struct WallShape {
-    pub a: DVec2,
-    pub dir: DVec2,
+    pub curve: Curve,
     pub length: f64,
     pub half: f64,
     /// [왼쪽, 오른쪽] 끝점
@@ -202,12 +259,20 @@ pub struct WallShape {
 }
 
 impl WallShape {
-    pub fn normal(&self) -> DVec2 { self.dir.perp() }
-    pub fn footprint(&self) -> Vec<DVec2> { vec![self.start[1], self.end[1], self.end[0], self.start[0]] }
-    /// 시작점에서 s만큼 떨어진 위치의 [왼쪽, 오른쪽]
-    fn cross_section(&self, s: f64) -> [DVec2; 2] {
-        let c = self.a + self.dir * s;
-        [c + self.normal() * self.half, c - self.normal() * self.half]
+    pub fn point(&self, s: f64) -> DVec2 { self.curve.point(s) }
+    pub fn tangent(&self, s: f64) -> DVec2 { self.curve.tangent(s) }
+    pub fn normal(&self, s: f64) -> DVec2 { self.tangent(s).perp() }
+    /// 시작점에서 s만큼 떨어진 위치의 [왼쪽, 오른쪽]. 양 끝은 결합을 반영한다.
+    pub fn cross_section(&self, s: f64) -> [DVec2; 2] {
+        if s <= 0.5 { return self.start; }
+        if s >= self.length - 0.5 { return self.end; }
+        let (c, n) = (self.point(s), self.normal(s) * self.half);
+        [c + n, c - n]
+    }
+    /// 평면 외곽선
+    pub fn footprint(&self) -> Vec<DVec2> {
+        let sections: Vec<[DVec2; 2]> = self.curve.stations().into_iter().map(|s| self.cross_section(s)).collect();
+        sections.iter().map(|c| c[1]).chain(sections.iter().rev().map(|c| c[0])).collect()
     }
 }
 
@@ -284,11 +349,10 @@ impl Project {
     }
 
     /// 결합 전의 중심선과 반두께
-    fn centerline(&self, e: &Element) -> Option<(DVec2, DVec2, f64)> {
-        let Kind::Wall { a, b, location, .. } = e.kind else { return None };
+    fn centerline(&self, e: &Element) -> Option<(Curve, f64)> {
+        let Kind::Wall { a, b, location, bulge, .. } = e.kind else { return None };
         let t = self.ty(e.type_id)?.thickness;
-        let shift = (b - a).normalize_or_zero().perp() * location.center_shift(t);
-        Some((a + shift, b + shift, t / 2.0))
+        Some((Curve { a, b, bulge }.offset(location.center_shift(t)), t / 2.0))
     }
 
     /// 벽 끝 결합: 끝점이 하나의 벽과 만나면 모서리를 비스듬히 맞추고(L),
@@ -296,34 +360,36 @@ impl Project {
     pub fn wall_shape(&self, id: u64) -> Option<WallShape> {
         let e = self.element(id)?;
         let Kind::Wall { a: la, b: lb, base, .. } = e.kind else { return None };
-        let (a, b, half) = self.centerline(e)?;
-        let length = a.distance(b);
-        if length < 1.0 { return None; }
-        let dir = (b - a) / length;
-        let n = dir.perp();
-        let mut shape = WallShape { a, dir, length, half, start: [a + n * half, a - n * half], end: [b + n * half, b - n * half] };
+        let (curve, half) = self.centerline(e)?;
+        let (a, b) = (curve.a, curve.b);
+        let length = curve.length();
+        if a.distance(b) < 1.0 { return None; }
+        let (n0, n1) = (curve.tangent(0.0).perp() * half, curve.tangent(length).perp() * half);
+        let mut shape = WallShape { curve, length, half, start: [a + n0, a - n0], end: [b + n1, b - n1] };
+        // 원호 벽은 끝점의 접선 방향으로 결합한다.
+        let away = |c: &Curve, at_start: bool| if at_start { c.tangent(0.0) } else { -c.tangent(c.length()) };
 
         for (is_end, joint) in [(false, la), (true, lb)] {
             // 이 끝에서 벽이 뻗어 나가는 방향
-            let out = if is_end { -dir } else { dir };
+            let out = away(&curve, !is_end);
             let endpoint = if is_end { b } else { a };
             let corner = |side: f64| endpoint + out.perp() * half * side;
             let mut meets = Vec::new();
             let mut tee = None;
             for o in &self.elements {
-                let Kind::Wall { a: oa, b: ob, base: obase, .. } = o.kind else { continue };
+                let Kind::Wall { a: oa, b: ob, base: obase, bulge: obulge, .. } = o.kind else { continue };
                 if o.id == id || obase != base { continue; }
                 if oa.distance(joint) < JOIN_TOL { meets.push((o, true)); }
                 else if ob.distance(joint) < JOIN_TOL { meets.push((o, false)); }
-                else if segment_distance(joint, oa, ob) < JOIN_TOL { tee = Some(o); }
+                else if (Curve { a: oa, b: ob, bulge: obulge }).project(joint).1 < JOIN_TOL { tee = Some(o); }
             }
             // result[0] = out 기준 왼쪽, result[1] = 오른쪽
             let mut result = None;
             if meets.len() == 1 {
                 let (o, at_start) = meets[0];
-                if let Some((oa, ob, ohalf)) = self.centerline(o) {
-                    let odir = if at_start { (ob - oa).normalize_or_zero() } else { (oa - ob).normalize_or_zero() };
-                    let oend = if at_start { oa } else { ob };
+                if let Some((other, ohalf)) = self.centerline(o) {
+                    let odir = away(&other, at_start);
+                    let oend = if at_start { other.a } else { other.b };
                     let ocorner = |side: f64| oend + odir.perp() * ohalf * side;
                     // 내 왼쪽 면은 상대의 오른쪽 면과, 오른쪽 면은 상대의 왼쪽 면과 만난다.
                     let l = line_intersection(corner(1.0), out, ocorner(-1.0), odir);
@@ -335,11 +401,12 @@ impl Project {
                 }
             } else if meets.is_empty() {
                 if let Some(o) = tee {
-                    if let Some((oa, ob, ohalf)) = self.centerline(o) {
-                        let odir = (ob - oa).normalize_or_zero();
+                    if let Some((other, ohalf)) = self.centerline(o) {
+                        let at = other.project(endpoint).0.clamp(0.0, other.length());
+                        let odir = other.tangent(at);
                         let mut on = odir.perp();
                         if on.dot(out) < 0.0 { on = -on; }
-                        let face = oa + on * ohalf;
+                        let face = other.point(at) + on * ohalf;
                         let l = line_intersection(corner(1.0), out, face, odir);
                         let r = line_intersection(corner(-1.0), out, face, odir);
                         if let (Some(l), Some(r)) = (l, r) { result = Some([l, r]); }
@@ -386,20 +453,37 @@ impl Project {
             match &e.kind {
                 Kind::Wall { .. } => {
                     let (Some(s), Some((z0, z1))) = (self.wall_shape(e.id), self.wall_z(e.id)) else { continue };
-                    let mut push = |from: [DVec2; 2], to: [DVec2; 2], lo: f64, hi: f64| {
-                        if hi - lo > 0.5 { out.push(Prism { owner: e.id, category, poly: vec![from[1], to[1], to[0], from[0]], z0: lo, z1: hi, material: None }); }
-                    };
-                    let mut prev = s.start;
-                    let mut prev_s = 0.0;
-                    for (from, to, low, high, _) in self.openings(e.id) {
-                        let (left, right) = (s.cross_section(from), s.cross_section(to));
-                        if from - prev_s > 0.5 { push(prev, left, z0, z1); }
-                        push(left, right, z0, low);
-                        push(left, right, high, z1);
-                        prev = right;
-                        prev_s = to;
+                    let openings = self.openings(e.id);
+                    let mut cuts = s.curve.stations();
+                    cuts.extend(openings.iter().flat_map(|o| [o.0.clamp(0.0, s.length), o.1.clamp(0.0, s.length)]));
+                    cuts.sort_by(f64::total_cmp);
+                    cuts.dedup_by(|a, b| (*a - *b).abs() <= 0.5);
+                    for w in cuts.windows(2) {
+                        let (from, to) = (s.cross_section(w[0]), s.cross_section(w[1]));
+                        let normals = s.curve.is_arc().then(|| {
+                            let n = |at: f64| { let n = s.normal(at); DVec3::new(n.x, n.y, 0.0) };
+                            let (a, b) = (n(w[0]), n(w[1]));
+                            vec![Some([-a, -b, -b, -a]), None, Some([b, a, a, b]), None]
+                        });
+                        let mut push = |lo: f64, hi: f64| {
+                            if hi - lo > 0.5 {
+                                // 곡선 벽 내부의 이음면은 그리지 않는다.
+                                let mut hidden = Vec::new();
+                                let inner = |d: f64| d > 0.5 && d < s.length - 0.5 && !openings.iter().any(|o| (o.0 - d).abs() <= 0.5 || (o.1 - d).abs() <= 0.5);
+                                if normals.is_some() && inner(w[1]) { hidden.push(1); }
+                                if normals.is_some() && inner(w[0]) { hidden.push(3); }
+                                out.push(Prism { normals: normals.clone(), hidden, ..Prism::new(e.id, category, vec![from[1], to[1], to[0], from[0]], lo, hi) });
+                            }
+                        };
+                        let middle = (w[0] + w[1]) / 2.0;
+                        match openings.iter().find(|o| o.0 < middle && middle < o.1) {
+                            Some(&(_, _, low, high, _)) => {
+                                push(z0, low);
+                                push(high, z1);
+                            }
+                            None => push(z0, z1),
+                        }
                     }
-                    if s.length - prev_s > 0.5 { push(prev, s.end, z0, z1); }
                 }
                 Kind::Opening { host, along, sill, flip, .. } => {
                     let (Some(s), Some((z0, _))) = (self.wall_shape(*host), self.wall_z(*host)) else { continue };
@@ -407,22 +491,21 @@ impl Project {
                     let side = if *flip { -1.0 } else { 1.0 };
                     if t.source != 0 {
                         // 로드한 문·창 패밀리: X는 벽 방향, Y는 벽 두께 방향
-                        let origin = s.a + s.dir * *along;
-                        out.extend(self.family_prisms(e.id, t, origin, s.dir, s.normal() * -side, z0 + sill));
+                        out.extend(self.family_prisms(e.id, t, s.point(*along), s.tangent(*along), s.normal(*along) * -side, z0 + sill));
                         continue;
                     }
                     let (depth, offset) = if category == Category::Door { (40.0, (s.half - 20.0) * side) } else { (24.0, 0.0) };
-                    let c = s.a + s.dir * *along + s.normal() * offset;
-                    let (h, d) = (s.dir * (t.width / 2.0 - 1.0), s.normal() * (depth / 2.0));
-                    out.push(Prism { owner: e.id, category, poly: vec![c - h - d, c + h - d, c + h + d, c - h + d], z0: z0 + sill, z1: z0 + sill + t.height - 1.0, material: None });
+                    let c = s.point(*along) + s.normal(*along) * offset;
+                    let (h, d) = (s.tangent(*along) * (t.width / 2.0 - 1.0), s.normal(*along) * (depth / 2.0));
+                    out.push(Prism::new(e.id, category, vec![c - h - d, c + h - d, c + h + d, c - h + d], z0 + sill, z0 + sill + t.height - 1.0));
                 }
                 Kind::Floor { level, offset, points } => {
                     let top = self.elevation(*level) + offset;
-                    out.push(Prism { owner: e.id, category, poly: points.clone(), z0: top - t.thickness, z1: top, material: None });
+                    out.push(Prism::new(e.id, category, points.clone(), top - t.thickness, top));
                 }
                 Kind::Roof { level, offset, points } => {
                     let bottom = self.elevation(*level) + offset;
-                    out.push(Prism { owner: e.id, category, poly: points.clone(), z0: bottom, z1: bottom + t.thickness, material: None });
+                    out.push(Prism::new(e.id, category, points.clone(), bottom, bottom + t.thickness));
                 }
                 Kind::Component { level, offset, position, angle } => {
                     let dir = DVec2::from_angle(*angle);
@@ -437,11 +520,105 @@ impl Project {
         let Some(loaded) = self.families.iter().find(|f| f.id == t.source) else { return vec![] };
         let def = loaded.family.types.iter().find(|d| d.name == t.name);
         let at = |px: f64, py: f64| origin + x * px + y * py;
-        loaded.family.blocks(def).unwrap_or_default().into_iter().map(|b| Prism {
-            owner, category: t.category, material: Some(b.material),
-            poly: vec![at(b.min[0], b.min[1]), at(b.max[0], b.min[1]), at(b.max[0], b.max[1]), at(b.min[0], b.max[1])],
-            z0: z + b.min[2], z1: z + b.max[2],
-        }).collect()
+        let mut out = Vec::new();
+        for b in loaded.family.blocks(def).unwrap_or_default() {
+            let base = |poly| Prism { material: Some(b.material), ..Prism::new(owner, t.category, poly, z + b.min[2], z + b.max[2]) };
+            let size = [0, 1, 2].map(|i| b.max[i] - b.min[i]);
+            let chamfer = b.chamfer.min(size[0].min(size[1]).min(size[2]) / 2.0 - 0.5).max(0.0);
+            let segments = b.segments.clamp(1, 12) as usize;
+            // 아래 모서리의 (안쪽으로 들어간 거리, 바닥에서의 높이, 연직 각도)
+            let bevel: Vec<(f64, f64, f64)> = (0..=segments).map(|k| {
+                let a = std::f64::consts::FRAC_PI_2 * k as f64 / segments as f64;
+                (chamfer * (1.0 - a.sin()), chamfer * (1.0 - a.cos()), a)
+            }).collect();
+            match loaded.family.solids.get(b.solid).filter(|s| !s.profile.is_empty()) {
+                None if chamfer < 0.5 => out.push(base(vec![at(b.min[0], b.min[1]), at(b.max[0], b.min[1]), at(b.max[0], b.max[1]), at(b.min[0], b.max[1])])),
+                None => {
+                    let corners = [
+                        (b.max[0] - chamfer, b.max[1] - chamfer), (b.min[0] + chamfer, b.max[1] - chamfer),
+                        (b.min[0] + chamfer, b.min[1] + chamfer), (b.max[0] - chamfer, b.min[1] + chamfer),
+                    ];
+                    // 평면 모서리의 각도
+                    let turns: Vec<(usize, f64)> = (0..4).flat_map(|c| (0..=segments).map(move |k| (c, std::f64::consts::FRAC_PI_2 * (c as f64 + k as f64 / segments as f64)))).collect();
+                    let ring = |inset: f64| turns.iter().map(|&(c, a)| {
+                        let r = (chamfer - inset).max(0.05);
+                        at(corners[c].0 + r * a.cos(), corners[c].1 + r * a.sin())
+                    }).collect::<Vec<_>>();
+                    let mut levels: Vec<(f64, f64, f64)> = bevel.clone();
+                    levels.extend(bevel.iter().rev().map(|&(d, h, a)| (d, size[2] - h, std::f64::consts::PI - a)));
+                    let count = levels.len() - 1;
+                    for (k, w) in levels.windows(2).enumerate() {
+                        let (p, q) = (w[0], w[1]);
+                        if q.1 - p.1 < 0.05 { continue; }
+                        let normal = |i: usize, tilt: f64| {
+                            let a = turns[i % turns.len()].1;
+                            let v = x * a.cos() + y * a.sin();
+                            DVec3::new(v.x * tilt.sin(), v.y * tilt.sin(), -tilt.cos())
+                        };
+                        let normals = (segments > 1).then(|| (0..turns.len()).map(|i| Some([normal(i, p.2), normal(i + 1, p.2), normal(i + 1, q.2), normal(i, q.2)])).collect());
+                        // 둥근 모서리는 평평한 면과 만나는 곳에만 선을 그린다.
+                        let line = |level: usize| segments == 1 || level == segments || level == segments + 1;
+                        out.push(Prism {
+                            z0: z + b.min[2] + p.1,
+                            z1: z + b.min[2] + q.1,
+                            top: Some(ring(q.0)),
+                            normals,
+                            rings: [line(k) && k > 0 || segments == 1, line(k + 1) && k + 1 < count || segments == 1],
+                            ..base(ring(p.0))
+                        });
+                    }
+                }
+                Some(solid) => {
+                    let center = DVec2::new(b.min[0] + b.max[0], b.min[1] + b.max[1]) / 2.0;
+                    let radius = DVec2::new(b.max[0] - b.min[0], b.max[1] - b.min[1]) / 2.0;
+                    let height = b.max[2] - b.min[2];
+                    let mut profile = solid.profile.clone();
+                    if chamfer >= 0.5 {
+                        // 위·아래 테두리를 깎은 점으로 바꾼다.
+                        let shrink = |ratio: f64, inset: f64| (ratio - inset / radius.x.max(0.5)).max(0.0);
+                        let (first, last) = (profile[0], profile[profile.len() - 1]);
+                        let mut list: Vec<[f64; 2]> = bevel.iter().map(|&(d, h, _)| [shrink(first[0], d), first[1] + h / height]).collect();
+                        list.extend_from_slice(&profile[1..profile.len() - 1]);
+                        list.extend(bevel.iter().rev().map(|&(d, h, _)| [shrink(last[0], d), last[1] - h / height]));
+                        profile = list;
+                    }
+                    const AROUND: usize = 40;
+                    // 프로파일 구간의 바깥 방향 (반지름, 높이)
+                    let slope = |k: usize| DVec2::new((profile[k + 1][1] - profile[k][1]) * height, -(profile[k + 1][0] - profile[k][0]) * radius.x).normalize_or_zero();
+                    for k in 0..profile.len().saturating_sub(1) {
+                        let (p, q) = (profile[k], profile[k + 1]);
+                        if (q[1] - p[1]) * height < 0.5 { continue; }
+                        let ring = |ratio: f64| (0..AROUND).map(|i| {
+                            let a = DVec2::from_angle(std::f64::consts::TAU * i as f64 / AROUND as f64);
+                            let v = center + a * radius * ratio.max(0.001);
+                            at(v.x, v.y)
+                        }).collect::<Vec<_>>();
+                        let joined = |other: usize| {
+                            let (a, b) = (slope(k), slope(other));
+                            if a.dot(b) > SMOOTH_COS { (a + b).normalize() } else { a }
+                        };
+                        let low = if k > 0 { joined(k - 1) } else { slope(k) };
+                        let high = if k + 2 < profile.len() { joined(k + 1) } else { slope(k) };
+                        let normal = |i: usize, n: DVec2| {
+                            let a = DVec2::from_angle(std::f64::consts::TAU * i as f64 / AROUND as f64);
+                            let v = x * a.x + y * a.y;
+                            DVec3::new(v.x * n.x, v.y * n.x, n.y)
+                        };
+                        let normals = (0..AROUND).map(|i| Some([normal(i, low), normal(i + 1, low), normal(i + 1, high), normal(i, high)])).collect();
+                        let sharp = |k: usize| k == 0 || k + 1 == profile.len() || slope(k - 1).dot(slope(k)) <= SMOOTH_COS;
+                        out.push(Prism {
+                            z0: z + b.min[2] + p[1] * height,
+                            z1: z + b.min[2] + q[1] * height,
+                            top: Some(ring(q[0])),
+                            normals: Some(normals),
+                            rings: [sharp(k) && p[0] > 0.01, sharp(k + 1) && q[0] > 0.01],
+                            ..base(ring(p[0]))
+                        });
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// 패밀리를 프로젝트에 로드한다. 같은 이름이 있으면 덮어쓰고 배치된 객체를 갱신한다.
@@ -492,15 +669,19 @@ impl Project {
             if let Kind::Opening { host, along, .. } = e.kind {
                 if ids.contains(&e.id) && !ids.contains(&host) {
                     if let (Some(s), Some(t)) = (self.wall_shape(host), self.ty(e.type_id)) {
-                        let moved = f(s.a + s.dir * along);
-                        if let Some(n) = self.fit_opening(host, (moved - s.a).dot(s.dir), t.width, e.id) { moves.push((e.id, n)); }
+                        let moved = f(s.point(along));
+                        if let Some(n) = self.fit_opening(host, s.curve.project(moved).0, t.width, e.id) { moves.push((e.id, n)); }
                     }
                 }
             }
         }
         for e in &mut self.elements {
             match &mut e.kind {
-                Kind::Wall { a, b, .. } if ids.contains(&e.id) => { *a = f(*a); *b = f(*b); }
+                Kind::Wall { a, b, bulge, .. } if ids.contains(&e.id) => {
+                    *a = f(*a);
+                    *b = f(*b);
+                    if mirrored { *bulge = -*bulge; }
+                }
                 Kind::Floor { points, .. } | Kind::Roof { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
                 // 대칭하면 벽의 왼쪽과 오른쪽이 바뀌므로 방향도 뒤집는다.
                 Kind::Opening { host, flip, .. } if mirrored && ids.contains(host) => *flip = !*flip,
@@ -541,8 +722,9 @@ impl Project {
     /// 벽 길이를 바꾼다(시작점 고정). 끝점에 이어진 벽도 따라간다.
     pub fn set_wall_length(&mut self, id: u64, length: f64) {
         let Some(e) = self.element(id) else { return };
-        let Kind::Wall { a, b, .. } = e.kind else { return };
-        if length < 10.0 { return; }
+        let Kind::Wall { a, b, bulge, .. } = e.kind else { return };
+        // 원호 벽은 길이로 수정하지 않는다.
+        if length < 10.0 || bulge != 0.0 { return; }
         let new_b = a + (b - a).normalize_or_zero() * length;
         for e in &mut self.elements {
             if let Kind::Wall { a, b: wb, .. } = &mut e.kind {
@@ -614,7 +796,7 @@ mod tests {
     fn wall(p: &mut Project, a: DVec2, b: DVec2) -> u64 {
         let t = type_id(p, Category::Wall);
         let (base, top) = (p.levels[0].id, p.levels[1].id);
-        p.add(t, Kind::Wall { a, b, location: LocationLine::Center, base, base_offset: 0.0, top: WallTop::Level { level: top, offset: 0.0 } })
+        p.add(t, Kind::Wall { a, b, location: LocationLine::Center, base, base_offset: 0.0, top: WallTop::Level { level: top, offset: 0.0 }, bulge: 0.0 })
     }
     fn volume(p: &Project, owner: u64) -> f64 { p.prisms().iter().filter(|s| s.owner == owner).map(Prism::volume).sum() }
 
@@ -750,5 +932,52 @@ mod tests {
         newer.save(&path).unwrap();
         assert!(Project::load(&path).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn arc_wall_with_window_and_round_solid() {
+        let mut p = Project::new();
+        let (wall, window) = (type_id(&p, Category::Wall), type_id(&p, Category::Window));
+        let base = p.levels[0].id;
+        let id = p.add(wall, Kind::Wall { a: v(-3000.0, 0.0), b: v(3000.0, 0.0), location: LocationLine::Center, base, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 1.0 });
+        let s = p.wall_shape(id).unwrap();
+        assert!((s.length - std::f64::consts::PI * 3000.0).abs() < 1.0);
+        let full: f64 = p.prisms().iter().map(|x| x.volume()).sum();
+        let expected = s.length * s.half * 2.0 * 3000.0;
+        assert!((full - expected).abs() < expected * 0.01, "{full} {expected}");
+        p.add(window, Kind::Opening { host: id, along: s.length / 2.0, sill: 900.0, flip: false, hand: false });
+        let cut: f64 = p.prisms().iter().filter(|x| x.category == Category::Wall).map(|x| x.volume()).sum();
+        let t = p.types_of(Category::Window).next().unwrap();
+        let hole = t.width * t.height * s.half * 2.0;
+        // 분할점이 늘면 다각형 근사 면적이 조금 달라지므로 여유를 둔다.
+        assert!((full - cut - hole).abs() < hole * 0.1, "{}", (full - cut) / hole);
+
+        let mut family = Family::template(FamilyCategory::Component);
+        for solid in &mut family.solids { solid.profile = crate::family::cylinder(); }
+        let first = p.load_family(&family).unwrap();
+        let c = p.add(first, Kind::Component { level: base, offset: 0.0, position: v(0.0, 0.0), angle: 0.0 });
+        let round: Vec<Prism> = p.prisms().into_iter().filter(|x| x.owner == c).collect();
+        assert!(round.iter().all(|x| x.poly.len() > 4 && x.smooth_at(0)));
+    }
+
+    #[test]
+    fn chamfer_removes_edges() {
+        let mut p = Project::new();
+        let mut family = Family::template(FamilyCategory::Component);
+        family.solids.truncate(1);
+        let mut volume = |family: &Family| {
+            let ty = p.load_family(family).unwrap();
+            let base = p.levels[0].id;
+            let id = p.add(ty, Kind::Component { level: base, offset: 0.0, position: v(0.0, 0.0), angle: 0.0 });
+            let total: f64 = p.prisms().iter().filter(|x| x.owner == id).map(|x| x.volume()).sum();
+            p.delete(&[id]);
+            total
+        };
+        let sharp = volume(&family);
+        (family.solids[0].chamfer, family.solids[0].segments) = (15.0, 1);
+        let flat = volume(&family);
+        family.solids[0].segments = 6;
+        let round = volume(&family);
+        assert!(flat < round && round < sharp && flat > sharp * 0.9, "{flat} {round} {sharp}");
     }
 }

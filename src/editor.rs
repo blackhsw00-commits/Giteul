@@ -15,6 +15,41 @@ const AXES: [&str; 3] = ["좌우 (X)", "앞뒤 (Y)", "높이 (Z)"];
 
 pub enum Outcome { None, Close, Load(Family) }
 
+/// 곡면 예시: 원판 상판, 원기둥 기둥, 원뿔대 받침
+fn round_table() -> Family {
+    let mut f = Family::template(FamilyCategory::Component);
+    f.name = "원형 탁자".into();
+    let top = f.solids[0].clone();
+    let foot = f.planes.iter().find(|p| p.name == "바닥").map(|p| p.id);
+    let under = top.min[2];
+    let inner = |axis: usize| {
+        let mut ids = f.solids.iter().skip(1).flat_map(|s| [s.min[axis], s.max[axis]]).collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    let (x, y) = (inner(0), inner(1));
+    f.solids = vec![Solid { name: "상판".into(), profile: cylinder(), ..top.clone() }];
+    if let Some(foot) = foot {
+        // 상판 면과 안쪽 평면에 잠가 기둥과 받침을 만든다.
+        if x.len() >= 3 && y.len() >= 3 {
+            f.add_symmetric(0, "다리");
+            f.add_symmetric(1, "다리");
+            let pair = |f: &Family, axis: usize| {
+                let mut list = f.planes.iter().filter(|p| p.axis == axis && p.expr.ends_with("다리/2")).map(|p| p.id);
+                (list.next().unwrap_or_default(), list.next().unwrap_or_default())
+            };
+            let (px, py) = (pair(&f, 0), pair(&f, 1));
+            f.add_solid("기둥", px, py, (foot, under), false, Material::Metal);
+            if let Some(s) = f.solids.last_mut() { s.profile = cylinder(); }
+            let height = f.add_plane(2, "받침 위", "40");
+            f.add_solid("받침", (top.min[0], top.max[0]), (top.min[1], top.max[1]), (foot, height), false, Material::Metal);
+            if let Some(s) = f.solids.last_mut() { s.profile = cone(); }
+        }
+    }
+    f
+}
+
 pub struct Editor {
     family: Family,
     saved: Family,
@@ -85,6 +120,10 @@ impl Editor {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("패밀리 편집기");
                 ui.menu_button("새 패밀리", |ui| {
+                    if ui.button("원형 탁자").clicked() {
+                        ui.close();
+                        if self.confirm_discard() { self.replace(round_table(), None); }
+                    }
                     for c in FamilyCategory::ALL {
                         if ui.button(c.label()).clicked() {
                             ui.close();
@@ -273,6 +312,47 @@ impl Editor {
                         });
                         if ui.small_button("×").clicked() { delete = Some(i); }
                     });
+                    if !s.void {
+                        let shapes = [("직육면체", Vec::new()), ("원기둥", cylinder()), ("원뿔대", cone()), ("구", sphere())];
+                        let current = if s.profile.is_empty() { "직육면체" } else { shapes.iter().find(|x| x.1 == s.profile).map_or("회전", |x| x.0) };
+                        ui.horizontal(|ui| {
+                            ui.label("형태");
+                            egui::ComboBox::from_id_salt("shape").selected_text(current).show_ui(ui, |ui| {
+                                for (label, profile) in shapes {
+                                    ui.selectable_value(&mut s.profile, profile, label);
+                                }
+                            });
+                        });
+                        if !s.profile.is_empty() {
+                            ui.collapsing("회전 단면 (반지름 %, 높이 %)", |ui| {
+                                for point in &mut s.profile {
+                                    ui.horizontal(|ui| {
+                                        for v in point.iter_mut() {
+                                            let mut percent = *v * 100.0;
+                                            if ui.add(egui::DragValue::new(&mut percent).range(0.0..=100.0)).changed() { *v = percent / 100.0; }
+                                        }
+                                    });
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("점 추가").clicked() {
+                                        let n = s.profile.len();
+                                        let (a, b) = (s.profile[n - 2], s.profile[n - 1]);
+                                        s.profile.insert(n - 1, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                                    }
+                                    if s.profile.len() > 2 && ui.button("점 삭제").clicked() { s.profile.remove(s.profile.len() - 2); }
+                                });
+                            });
+                        }
+                    }
+                    if !s.void {
+                        ui.horizontal(|ui| {
+                            ui.label("챔퍼");
+                            ui.add(egui::DragValue::new(&mut s.chamfer).range(0.0..=5000.0).suffix(" mm"));
+                            ui.label("세그먼트");
+                            let mut segments = s.segments.max(1);
+                            if ui.add(egui::DragValue::new(&mut segments).range(1..=12).speed(0.1)).changed() { s.segments = segments; }
+                        });
+                    }
                     for axis in 0..3 {
                         ui.horizontal(|ui| {
                             ui.label(["X", "Y", "Z"][axis]);
