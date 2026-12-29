@@ -244,13 +244,13 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
     };
     for s in project.prisms() {
         let selected = selection.contains(&s.owner);
-        let base = if selected { [0.25, 0.55, 0.95] } else { base_color(s.category) };
+        let base = if selected { [0.31, 0.65, 1.0] } else { base_color(s.category) };
         for (normal, tri) in s.triangles() {
             let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
             let color = base.map(|c| (c * k).min(1.0));
             scene.triangles.extend(tri.map(|p| rel(p, color)));
         }
-        let edge = if selected { [0.05, 0.2, 0.6] } else { [0.18, 0.18, 0.18] };
+        let edge = if selected { [0.75, 0.9, 1.0] } else { [0.08, 0.08, 0.09] };
         // 벽은 구멍 때문에 조각으로 나뉘어 있으므로 외곽선을 따로 그린다.
         let n = if s.category == Category::Wall { 0 } else { s.poly.len() };
         for i in 0..n {
@@ -261,7 +261,7 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
     }
     for e in &project.elements {
         let (Some(w), Some((z0, z1))) = (project.wall_shape(e.id), project.wall_z(e.id)) else { continue };
-        let edge = if selection.contains(&e.id) { [0.05, 0.2, 0.6] } else { [0.18, 0.18, 0.18] };
+        let edge = if selection.contains(&e.id) { [0.75, 0.9, 1.0] } else { [0.08, 0.08, 0.09] };
         let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
         let f = w.footprint();
         for i in 0..4 {
@@ -281,7 +281,7 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
         }
     }
     // 레벨 1 높이의 바닥 격자
-    let ground = [0.36, 0.38, 0.40];
+    let ground = [0.30, 0.32, 0.35];
     let z = project.levels.first().map_or(0.0, |l| l.elevation) - 1.0;
     if !cam.ortho {
         for i in -20..=20 {

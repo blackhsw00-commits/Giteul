@@ -17,8 +17,10 @@ const WARMUP_SECS: f64 = 1.0;
 const MEASURE_SECS: f64 = 4.0;
 const CUT_HEIGHT: f64 = 1200.0;
 const ELEVATIONS: [&str; 4] = ["남쪽 입면", "동쪽 입면", "북쪽 입면", "서쪽 입면"];
-const BLUE: Color32 = Color32::from_rgb(20, 100, 220);
-const INK: Color32 = Color32::from_rgb(30, 30, 30);
+// 다크 모드 색상
+const BLUE: Color32 = Color32::from_rgb(80, 165, 255);
+const INK: Color32 = Color32::from_rgb(222, 224, 228);
+const CANVAS: Color32 = Color32::from_rgb(30, 31, 34);
 
 // ---------------------------------------------------------------- 점검과 report.txt
 
@@ -199,7 +201,7 @@ impl App {
             fonts.families.entry(family).or_default().insert(0, "nanum".into());
         }
         cc.egui_ctx.set_fonts(fonts);
-        cc.egui_ctx.set_theme(egui::Theme::Light);
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         if let Some(state) = &cc.wgpu_render_state {
             view::init_gpu(state);
         }
@@ -725,7 +727,7 @@ impl App {
     fn plan_view(&mut self, ui: &mut egui::Ui, level: u64) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        painter.rect_filled(rect, 0.0, CANVAS);
         let Some(elevation) = self.project.level(level).map(|l| l.elevation) else { return };
         let mut cam = *self.cam2.entry(level).or_insert(Camera2D { center: DVec2::ZERO, scale: 0.06 });
         if self.need_fit {
@@ -753,7 +755,7 @@ impl App {
         // 배경 격자
         let step = if cam.scale > 0.02 { 1000.0 } else { 10000.0 };
         let (lo, hi) = (cam.to_world(rect, rect.left_bottom()), cam.to_world(rect, rect.right_top()));
-        let faint = Stroke::new(1.0, Color32::from_gray(232));
+        let faint = Stroke::new(1.0, Color32::from_gray(44));
         let mut x = (lo.x / step).floor() * step;
         while x <= hi.x {
             painter.line_segment([at(DVec2::new(x, lo.y)), at(DVec2::new(x, hi.y))], faint);
@@ -779,7 +781,7 @@ impl App {
                 continue;
             }
             if !roof {
-                let fill = if selected(e.id) { Color32::from_rgb(205, 225, 252) } else { Color32::from_gray(238) };
+                let fill = if selected(e.id) { Color32::from_rgb(38, 62, 94) } else { Color32::from_gray(42) };
                 for t in triangulate(points) {
                     painter.add(Shape::convex_polygon(t.map(at).to_vec(), fill, Stroke::NONE));
                 }
@@ -800,7 +802,7 @@ impl App {
                 continue;
             }
             let Some(s) = self.project.wall_shape(e.id) else { continue };
-            let fill = if selected(e.id) { Color32::from_rgb(170, 200, 245) } else { Color32::from_gray(190) };
+            let fill = if selected(e.id) { Color32::from_rgb(52, 96, 150) } else { Color32::from_gray(96) };
             let pts: Vec<Pos2> = s.footprint().into_iter().map(at).collect();
             painter.add(Shape::convex_polygon(pts, fill, Stroke::NONE));
             for side in 0..2 {
@@ -826,7 +828,7 @@ impl App {
             let n = s.normal() * s.half;
             let l = s.a + s.dir * (along - width / 2.0);
             let r = s.a + s.dir * (along + width / 2.0);
-            painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], Color32::WHITE, Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], CANVAS, Stroke::NONE));
             let thin = Stroke::new(1.2, c);
             painter.line_segment([at(l - n), at(l + n)], thin);
             painter.line_segment([at(r - n), at(r + n)], thin);
@@ -859,11 +861,11 @@ impl App {
 
         // 그리드
         for g in &self.project.grids {
-            let stroke = Stroke::new(1.0, if selected(g.id) { BLUE } else { Color32::from_rgb(120, 120, 140) });
+            let stroke = Stroke::new(1.0, if selected(g.id) { BLUE } else { Color32::from_rgb(140, 142, 165) });
             painter.extend(Shape::dashed_line(&[at(g.a), at(g.b)], stroke, 14.0, 6.0));
             for end in [g.a, g.b] {
                 let c = at(end);
-                painter.circle(c, 11.0, Color32::WHITE, stroke);
+                painter.circle(c, 11.0, CANVAS, stroke);
                 painter.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(13.0), INK);
             }
         }
@@ -880,7 +882,7 @@ impl App {
                 if let (Some(start), Some(now)) = (self.box_start, pointer) {
                     let window = now.x >= start.x;
                     let area = Rect::from_two_pos(start, now);
-                    let c = if window { BLUE } else { Color32::from_rgb(30, 150, 60) };
+                    let c = if window { BLUE } else { Color32::from_rgb(70, 200, 110) };
                     painter.rect_stroke(area, 0.0, Stroke::new(1.0, c), egui::StrokeKind::Middle);
                     if response.drag_stopped() {
                         // 왼쪽->오른쪽: 완전히 포함, 오른쪽->왼쪽: 걸치면 선택
@@ -1031,7 +1033,7 @@ impl App {
                 }
             }
             None => {
-                painter.rect_filled(area, 3.0, Color32::from_rgb(235, 243, 255));
+                painter.rect_filled(area, 3.0, Color32::from_rgb(24, 40, 62));
                 painter.text(area.center(), Align2::CENTER_CENTER, format!("{value:.0}"), FontId::proportional(14.0), BLUE);
                 if ui.interact(area, egui::Id::unique("tempdim"), Sense::click()).clicked() {
                     self.dim_edit = Some(format!("{value:.0}"));
@@ -1047,7 +1049,7 @@ impl App {
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return;
         }
-        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(236, 240, 245));
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 45));
         let prisms = self.project.prisms();
         let mut cam = match elevation_view {
             Some(i) => self.elev[i],
@@ -1086,7 +1088,7 @@ impl App {
             for l in &self.project.levels {
                 let p = cam.target.with_z(l.elevation);
                 if let Some(s) = cam.project(rect, p) {
-                    let stroke = Stroke::new(1.0, Color32::from_rgb(90, 90, 120));
+                    let stroke = Stroke::new(1.0, Color32::from_rgb(150, 152, 185));
                     painter.extend(Shape::dashed_line(&[Pos2::new(rect.left() + 10.0, s.y), Pos2::new(rect.right() - 110.0, s.y)], stroke, 12.0, 6.0));
                     painter.text(Pos2::new(rect.right() - 105.0, s.y), Align2::LEFT_CENTER, format!("{}  {:.0}", l.name, l.elevation), FontId::proportional(13.0), INK);
                 }
