@@ -3,9 +3,11 @@
 mod curve;
 mod editor;
 mod family;
+mod i18n;
 mod model;
 mod view;
 
+use crate::i18n::{tr, trf};
 use curve::Curve;
 use editor::Editor;
 use family::{Family, FamilyCategory};
@@ -22,7 +24,7 @@ const FONT: &[u8] = include_bytes!("../assets/NanumGothic-Regular.ttf");
 const WARMUP_SECS: f64 = 1.0;
 const MEASURE_SECS: f64 = 4.0;
 const CUT_HEIGHT: f64 = 1200.0;
-const ELEVATIONS: [&str; 4] = ["남쪽 입면", "동쪽 입면", "북쪽 입면", "서쪽 입면"];
+fn elevation_names() -> [&'static str; 4] { [tr("South", "남쪽 입면"), tr("East", "동쪽 입면"), tr("North", "북쪽 입면"), tr("West", "서쪽 입면")] }
 // 다크 모드 색상
 const BLUE: Color32 = Color32::from_rgb(80, 165, 255);
 const INK: Color32 = Color32::from_rgb(222, 224, 228);
@@ -61,12 +63,12 @@ fn output_dir() -> PathBuf {
 
 fn build_report(info: &[String], checks: &[Check]) -> String {
     let passed = checks.iter().filter(|c| c.result.is_ok()).count();
-    let mut out = format!("기틀(Giteul) {VERSION} 점검 결과\n");
-    out += &format!("통과 {} / 실패 {}\n\n", passed, checks.len() - passed);
+    let mut out = trf!("Giteul {VERSION} self-check\n", "기틀(Giteul) {VERSION} 점검 결과\n");
+    out += &trf!("Passed {} / Failed {}\n\n", "통과 {} / 실패 {}\n\n", passed, checks.len() - passed);
     for c in checks {
         out += &match &c.result {
-            Ok(m) => format!("[통과] {}: {}\n", c.name, m),
-            Err(m) => format!("[실패] {}: {}\n", c.name, m),
+            Ok(m) => trf!("[PASS] {}: {}\n", "[통과] {}: {}\n", c.name, m),
+            Err(m) => trf!("[FAIL] {}: {}\n", "[실패] {}: {}\n", c.name, m),
         };
     }
     out += "\n";
@@ -85,18 +87,18 @@ fn write_report(dir: &Path, text: &str) -> Result<PathBuf, String> {
 }
 
 fn system_line() -> String {
-    format!("운영체제: {} {}", std::env::consts::OS, std::env::consts::ARCH)
+    trf!("OS: {} {}", "운영체제: {} {}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn write_failure(message: String) {
-    let text = build_report(&[system_line()], &[Check { name: "실행", result: Err(message) }]);
+    let text = build_report(&[system_line()], &[Check { name: tr("Run", "실행"), result: Err(message) }]);
     let _ = write_report(&output_dir(), &text);
 }
 
 /// 점검용이자 처음 살펴볼 수 있는 예제 주택
 fn sample_project() -> Project {
     let mut p = Project::new();
-    p.name = "예제 주택".into();
+    p.name = "Sample House".into();
     let (l1, l2) = (p.levels[0].id, p.levels[1].id);
     let ty = |p: &Project, c| p.types_of(c).next().unwrap().id;
     let (wall, door, window, floor, roof) = (ty(&p, Category::Wall), ty(&p, Category::Door), ty(&p, Category::Window), ty(&p, Category::Floor), ty(&p, Category::Roof));
@@ -128,18 +130,18 @@ fn model_checks() -> Vec<Check> {
     let mut with_family = Project::new();
     let family = with_family.load_family(&Family::template(FamilyCategory::Window));
     vec![
-        Check { name: "패밀리(.gfa) 로드", result: family.map(|_| format!("유형 {}개", with_family.types.iter().filter(|t| t.source != 0).count())) },
+        Check { name: tr("Family (.gfa) load", "패밀리(.gfa) 로드"), result: family.map(|_| trf!("{} types", "유형 {}개", with_family.types.iter().filter(|t| t.source != 0).count())) },
         Check {
-            name: "프로젝트 파일(.gtl)",
+            name: tr("Project file (.gtl)", "프로젝트 파일(.gtl)"),
             result: match file {
-                Ok(loaded) if loaded == p => Ok("저장 후 다시 연 내용이 같음".into()),
-                Ok(_) => Err("다시 연 내용이 다름".into()),
+                Ok(loaded) if loaded == p => Ok(tr("Reopened file matches", "저장 후 다시 연 내용이 같음").into()),
+                Ok(_) => Err(tr("Reopened file differs", "다시 연 내용이 다름").into()),
                 Err(e) => Err(e),
             },
         },
         Check {
-            name: "벽 결합과 문·창 구멍",
-            result: if (volume - expected).abs() < 1000.0 { Ok("부피 일치".into()) } else { Err(format!("부피 {volume:.0}, 기준 {expected:.0}")) },
+            name: tr("Wall joins and openings", "벽 결합과 문·창 구멍"),
+            result: if (volume - expected).abs() < 1000.0 { Ok(tr("Volume matches", "부피 일치").into()) } else { Err(trf!("Volume {volume:.0}, expected {expected:.0}", "부피 {volume:.0}, 기준 {expected:.0}")) },
         },
     ]
 }
@@ -155,9 +157,9 @@ enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Grid, Move, Copy
 impl Tool {
     fn label(self) -> &'static str {
         match self {
-            Self::Select => "선택 (MD)", Self::Wall => "벽 (WA)", Self::Door => "문 (DR)", Self::Window => "창 (WN)",
-            Self::Floor => "바닥 (SB)", Self::Roof => "지붕 (RF)", Self::Component => "구성요소 (CM)", Self::Grid => "그리드 (GR)",
-            Self::Move => "이동 (MV)", Self::Copy => "복사 (CO)", Self::Rotate => "회전 (RO)", Self::Mirror => "대칭 (MM)",
+            Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
+            Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"),
+            Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"),
         }
     }
     fn category(self) -> Option<Category> {
@@ -276,7 +278,7 @@ impl App {
     fn set_tool(&mut self, tool: Tool) {
         if tool == Tool::Component {
             if self.project.types_of(Category::Component).next().is_none() {
-                self.message = "먼저 '패밀리 로드' 또는 패밀리 편집기의 '프로젝트에 로드'를 사용하십시오".into();
+                self.message = tr("Use 'Load Family' or 'Load into Project' first", "먼저 '패밀리 로드' 또는 패밀리 편집기의 '프로젝트에 로드'를 사용하십시오").into();
                 return;
             }
             if self.project.ty(self.chosen[Category::Component as usize]).is_none() {
@@ -284,7 +286,7 @@ impl App {
             }
         }
         if matches!(tool, Tool::Move | Tool::Copy | Tool::Rotate | Tool::Mirror) && self.selection.is_empty() {
-            self.message = "먼저 객체를 선택하십시오".into();
+            self.message = tr("Select an element first", "먼저 객체를 선택하십시오").into();
             return;
         }
         if tool != Tool::Select && !matches!(self.view, ViewId::Plan(_)) {
@@ -324,8 +326,8 @@ impl App {
             return true;
         }
         let answer = rfd::MessageDialog::new()
-            .set_title("기틀")
-            .set_description("변경 내용을 저장하시겠습니까?")
+            .set_title(tr("Giteul", "기틀"))
+            .set_description(tr("Save changes?", "변경 내용을 저장하시겠습니까?"))
             .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show();
         match answer {
@@ -338,19 +340,19 @@ impl App {
     fn save(&mut self, choose: bool) -> bool {
         let path = match (&self.path, choose) {
             (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new().add_filter("기틀 프로젝트", &["gtl"]).set_file_name("새 프로젝트.gtl").save_file(),
+            _ => rfd::FileDialog::new().add_filter(tr("Giteul Project", "기틀 프로젝트"), &["gtl"]).set_file_name("New Project.gtl").save_file(),
         };
         let Some(path) = path else { return false };
         let path = path.with_extension("gtl");
         match self.project.save(&path) {
             Ok(()) => {
                 self.saved = self.project.clone();
-                self.message = format!("저장: {}", path.display());
+                self.message = trf!("Saved: {}", "저장: {}", path.display());
                 self.path = Some(path);
                 true
             }
             Err(e) => {
-                self.message = format!("저장 실패: {e}");
+                self.message = trf!("Save failed: {e}", "저장 실패: {e}");
                 false
             }
         }
@@ -387,11 +389,11 @@ impl App {
             }
             Action::Open => {
                 if self.confirm_discard() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("기틀 프로젝트", &["gtl"]).pick_file() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter(tr("Giteul Project", "기틀 프로젝트"), &["gtl"]).pick_file() {
                         match Project::load(&path) {
                             Ok(p) if !p.levels.is_empty() => self.replace_project(p, Some(path)),
-                            Ok(_) => self.message = "레벨이 없는 파일입니다".into(),
-                            Err(e) => self.message = format!("열기 실패: {e}"),
+                            Ok(_) => self.message = tr("The file has no levels", "레벨이 없는 파일입니다").into(),
+                            Err(e) => self.message = trf!("Open failed: {e}", "열기 실패: {e}"),
                         }
                     }
                 }
@@ -425,7 +427,7 @@ impl App {
             Action::SetTool(t) => self.set_tool(t),
             Action::AddLevel => {
                 let top = self.project.levels.iter().map(|l| l.elevation).fold(0.0, f64::max);
-                let name = format!("{}층", self.project.levels.len() + 1);
+                let name = format!("Level {}", self.project.levels.len() + 1);
                 let id = self.edit(|p| p.add_level(&name, top + 3000.0));
                 self.open_view(ViewId::Plan(id));
             }
@@ -437,10 +439,10 @@ impl App {
                 self.in_editor = true;
             }
             Action::LoadFamily => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("기틀 패밀리", &["gfa"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter(tr("Giteul Family", "기틀 패밀리"), &["gfa"]).pick_file() {
                     match Family::load(&path) {
                         Ok(f) => self.load_family(&f),
-                        Err(e) => self.message = format!("열기 실패: {e}"),
+                        Err(e) => self.message = trf!("Open failed: {e}", "열기 실패: {e}"),
                     }
                 }
             }
@@ -470,7 +472,7 @@ impl App {
                     Category::Window => Tool::Window,
                     _ => Tool::Component,
                 });
-                self.message = format!("'{}' 로드됨", f.name);
+                self.message = trf!("'{}' loaded", "'{}' 로드됨", f.name);
             }
             Err(e) => self.message = e,
         }
@@ -691,7 +693,7 @@ impl App {
             }
         }
         ends.extend(self.points.iter().copied());
-        for (list, name) in [(ends, "끝점"), (mids, "중간점")] {
+        for (list, name) in [(ends, tr("Endpoint", "끝점")), (mids, tr("Midpoint", "중간점"))] {
             if let Some(p) = list.into_iter().filter(|p| p.distance(raw) < tol).min_by(|a, b| a.distance(raw).total_cmp(&b.distance(raw))) {
                 return (p, name);
             }
@@ -706,7 +708,7 @@ impl App {
                 let length = (d.dot(dir) / step).round() * step;
                 // 45도가 아니면 좌표에 소수점이 남지 않도록 정리한다.
                 let p = from + dir * length;
-                return (DVec2::new((p.x * 1000.0).round() / 1000.0, (p.y * 1000.0).round() / 1000.0), "직교");
+                return (DVec2::new((p.x * 1000.0).round() / 1000.0, (p.y * 1000.0).round() / 1000.0), tr("Ortho", "직교"));
             }
         }
         ((raw / step).round() * step, "")
@@ -1301,58 +1303,69 @@ impl App {
             }
         };
         ui.horizontal_wrapped(|ui| {
-            ui.strong("파일");
-            for (label, a) in [("새로", Action::New), ("열기", Action::Open), ("저장", Action::Save), ("다른 이름", Action::SaveAs), ("예제", Action::Sample)] {
+            ui.strong(tr("File", "파일"));
+            for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open", "열기"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As", "다른 이름"), Action::SaveAs), (tr("Sample", "예제"), Action::Sample)] {
                 if ui.button(label).clicked() {
                     actions.push(a);
                 }
             }
-            if ui.button("되돌리기").clicked() {
+            if ui.button(tr("Undo", "되돌리기")).clicked() {
                 actions.push(Action::Undo);
             }
-            if ui.button("다시 실행").clicked() {
+            if ui.button(tr("Redo", "다시 실행")).clicked() {
                 actions.push(Action::Redo);
             }
             ui.separator();
-            ui.strong("뷰");
+            ui.strong(tr("View", "뷰"));
             if ui.button("3D").clicked() {
                 actions.push(Action::OpenView(ViewId::ThreeD));
             }
-            if ui.button("전체 보기 (ZF)").clicked() {
+            if ui.button(tr("Zoom Fit (ZF)", "전체 보기 (ZF)")).clicked() {
                 actions.push(Action::Fit);
+            }
+            ui.separator();
+            let mut korean = i18n::korean();
+            egui::ComboBox::from_id_salt("language").selected_text(if korean { "한국어" } else { "English" }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut korean, false, "English");
+                ui.selectable_value(&mut korean, true, "한국어");
+            });
+            if korean != i18n::korean() {
+                i18n::set_korean(korean);
+                // 다음 실행에도 유지한다.
+                let _ = std::fs::write(output_dir().join(LANGUAGE_FILE), if korean { "ko" } else { "en" });
             }
         });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.strong("건축");
+            ui.strong(tr("Architecture", "건축"));
             for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Component, Tool::Grid] {
                 tool_button(ui, t, actions);
             }
-            if ui.button("레벨 (LL)").clicked() {
+            if ui.button(tr("Level (LL)", "레벨 (LL)")).clicked() {
                 actions.push(Action::AddLevel);
             }
             ui.separator();
-            ui.strong("패밀리");
-            if ui.button("패밀리 편집기").clicked() {
+            ui.strong(tr("Family", "패밀리"));
+            if ui.button(tr("Family Editor", "패밀리 편집기")).clicked() {
                 actions.push(Action::EditFamily);
             }
-            if ui.button("패밀리 로드").clicked() {
+            if ui.button(tr("Load Family", "패밀리 로드")).clicked() {
                 actions.push(Action::LoadFamily);
             }
             ui.separator();
-            ui.strong("수정");
+            ui.strong(tr("Modify", "수정"));
             for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror] {
                 tool_button(ui, t, actions);
             }
-            if ui.button("삭제 (DE)").clicked() {
+            if ui.button(tr("Delete (DE)", "삭제 (DE)")).clicked() {
                 actions.push(Action::Delete);
             }
             if matches!(tool, Tool::Floor | Tool::Roof) {
                 ui.separator();
-                if ui.button("✔ 완료").clicked() {
+                if ui.button(tr("✔ Finish", "✔ 완료")).clicked() {
                     actions.push(Action::Finish);
                 }
-                if ui.button("✖ 취소").clicked() {
+                if ui.button(tr("✖ Cancel", "✖ 취소")).clicked() {
                     actions.push(Action::SetTool(Tool::Select));
                 }
             }
@@ -1372,9 +1385,9 @@ impl App {
                 }
             });
         let Some(mut t) = self.project.ty(chosen).cloned() else { return chosen };
-        ui.collapsing("유형 편집", |ui| {
+        ui.collapsing(tr("Edit Type", "유형 편집"), |ui| {
             ui.horizontal(|ui| {
-                ui.label("이름");
+                ui.label(tr("Name", "이름"));
                 ui.text_edit_singleline(&mut t.name);
             });
             let number = |ui: &mut egui::Ui, label: &str, v: &mut f64, lo: f64| {
@@ -1384,21 +1397,21 @@ impl App {
                 });
             };
             if t.source != 0 {
-                ui.label(format!("폭 {:.0} / 높이 {:.0}", t.width, t.height));
+                ui.label(trf!("Width {:.0} / Height {:.0}", "폭 {:.0} / 높이 {:.0}", t.width, t.height));
                 if category != Category::Component {
-                    number(ui, "기본 씰 높이", &mut t.sill, 0.0);
+                    number(ui, tr("Default sill height", "기본 씰 높이"), &mut t.sill, 0.0);
                 }
-                ui.label("형상과 치수는 패밀리 편집기에서 수정");
+                ui.label(tr("Edit geometry in the Family Editor", "형상과 치수는 패밀리 편집기에서 수정"));
                 return;
             }
             if matches!(category, Category::Door | Category::Window) {
-                number(ui, "폭", &mut t.width, 100.0);
-                number(ui, "높이", &mut t.height, 100.0);
-                number(ui, "기본 씰 높이", &mut t.sill, 0.0);
+                number(ui, tr("Width", "폭"), &mut t.width, 100.0);
+                number(ui, tr("Height", "높이"), &mut t.height, 100.0);
+                number(ui, tr("Default sill height", "기본 씰 높이"), &mut t.sill, 0.0);
             } else {
-                number(ui, "두께", &mut t.thickness, 10.0);
+                number(ui, tr("Thickness", "두께"), &mut t.thickness, 10.0);
             }
-            if ui.button("유형 복제").clicked() {
+            if ui.button(tr("Duplicate Type", "유형 복제")).clicked() {
                 let mut copy = t.clone();
                 chosen = self.edit(|p| {
                     copy.id = p.take_id();
@@ -1420,16 +1433,16 @@ impl App {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
-        ui.heading("특성");
+        ui.heading(tr("Properties", "특성"));
         if let Some(category) = self.tool.category() {
-            ui.label(format!("새 {}", category.label()));
+            ui.label(trf!("New {}", "새 {}", category.label()));
             let i = category as usize;
             self.chosen[i] = self.type_properties(ui, category, self.chosen[i]);
             if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) {
                 let before = self.draw;
                 ui.horizontal(|ui| {
-                    ui.label("그리기");
-                    for (mode, label) in [(DrawMode::Line, "직선"), (DrawMode::Arc, "호"), (DrawMode::Circle, "원")] {
+                    ui.label(tr("Draw", "그리기"));
+                    for (mode, label) in [(DrawMode::Line, tr("Line", "직선")), (DrawMode::Arc, tr("Arc", "호")), (DrawMode::Circle, tr("Circle", "원"))] {
                         ui.selectable_value(&mut self.draw, mode, label);
                     }
                 });
@@ -1445,7 +1458,7 @@ impl App {
                     }
                 });
                 let mut fixed = self.wall_height.is_some();
-                if ui.checkbox(&mut fixed, "높이 직접 지정 (해제: 위 레벨까지)").changed() {
+                if ui.checkbox(&mut fixed, tr("Set height (off: up to next level)", "높이 직접 지정 (해제: 위 레벨까지)")).changed() {
                     self.wall_height = fixed.then_some(3000.0);
                 }
                 if let Some(h) = &mut self.wall_height {
@@ -1455,14 +1468,14 @@ impl App {
             return;
         }
         if self.selection.len() > 1 {
-            ui.label(format!("{}개 선택", self.selection.len()));
+            ui.label(trf!("{} selected", "{}개 선택", self.selection.len()));
             return;
         }
         if let Some(&id) = self.selection.first() {
             if let Some(mut grid) = self.project.grids.iter().find(|g| g.id == id).cloned() {
-                ui.label("그리드");
+                ui.label(tr("Grid", "그리드"));
                 ui.horizontal(|ui| {
-                    ui.label("이름");
+                    ui.label(tr("Name", "이름"));
                     ui.text_edit_singleline(&mut grid.name);
                 });
                 self.edit(|p| {
@@ -1481,7 +1494,7 @@ impl App {
             e = latest;
             e.type_id = type_id;
             ui.separator();
-            ui.label("인스턴스 특성");
+            ui.label(tr("Instance properties", "인스턴스 특성"));
             let levels = self.project.levels.clone();
             let level_combo = |ui: &mut egui::Ui, label: &str, value: &mut u64| {
                 ui.horizontal(|ui| {
@@ -1507,10 +1520,10 @@ impl App {
                             ui.selectable_value(location, l, l.label());
                         }
                     });
-                    level_combo(ui, "베이스 구속", base);
-                    number(ui, "베이스 간격띄우기", base_offset);
+                    level_combo(ui, tr("Base Constraint", "베이스 구속"), base);
+                    number(ui, tr("Base Offset", "베이스 간격띄우기"), base_offset);
                     let mut connected = matches!(top, WallTop::Level { .. });
-                    if ui.checkbox(&mut connected, "상단을 레벨에 구속").changed() {
+                    if ui.checkbox(&mut connected, tr("Top constrained to level", "상단을 레벨에 구속")).changed() {
                         *top = if connected {
                             WallTop::Level { level: levels.last().map_or(*base, |l| l.id), offset: 0.0 }
                         } else {
@@ -1519,23 +1532,23 @@ impl App {
                     }
                     match top {
                         WallTop::Level { level, offset } => {
-                            level_combo(ui, "상단 구속", level);
-                            number(ui, "상단 간격띄우기", offset);
+                            level_combo(ui, tr("Top Constraint", "상단 구속"), level);
+                            number(ui, tr("Top Offset", "상단 간격띄우기"), offset);
                         }
-                        WallTop::Unconnected(h) => number(ui, "높이", h),
+                        WallTop::Unconnected(h) => number(ui, tr("Height", "높이"), h),
                     }
-                    ui.label(format!("길이: {:.0} mm", a.distance(*b)));
+                    ui.label(trf!("Length: {:.0} mm", "길이: {:.0} mm", a.distance(*b)));
                 }
                 Kind::Opening { sill, flip, hand, .. } => {
-                    number(ui, "씰 높이", sill);
-                    ui.checkbox(flip, "안팎 반전 (Space)");
-                    ui.checkbox(hand, "좌우 반전");
+                    number(ui, tr("Sill Height", "씰 높이"), sill);
+                    ui.checkbox(flip, tr("Flip facing (Space)", "안팎 반전 (Space)"));
+                    ui.checkbox(hand, tr("Flip hand", "좌우 반전"));
                 }
                 Kind::Component { level, offset, position: _, angle } => {
-                    level_combo(ui, "레벨", level);
-                    number(ui, "높이 간격띄우기", offset);
+                    level_combo(ui, tr("Level", "레벨"), level);
+                    number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
                     ui.horizontal(|ui| {
-                        ui.label("회전");
+                        ui.label(tr("Revolve", "회전"));
                         let mut degrees = angle.to_degrees();
                         if ui.add(egui::DragValue::new(&mut degrees).suffix("°").update_while_editing(false)).changed() {
                             *angle = degrees.to_radians();
@@ -1543,9 +1556,9 @@ impl App {
                     });
                 }
                 Kind::Floor { level, offset, points } | Kind::Roof { level, offset, points } => {
-                    level_combo(ui, "레벨", level);
-                    number(ui, "높이 간격띄우기", offset);
-                    ui.label(format!("면적: {:.2} m²", polygon_area(points).abs() / 1e6));
+                    level_combo(ui, tr("Level", "레벨"), level);
+                    number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
+                    ui.label(trf!("Area: {:.2} m²", "면적: {:.2} m²", polygon_area(points).abs() / 1e6));
                 }
             }
             self.edit(|p| {
@@ -1558,13 +1571,13 @@ impl App {
         // 선택이 없으면 현재 뷰의 특성
         if let ViewId::Plan(level) = self.view {
             if let Some(mut l) = self.project.level(level).cloned() {
-                ui.label("평면 뷰의 레벨");
+                ui.label(tr("Level of this plan view", "평면 뷰의 레벨"));
                 ui.horizontal(|ui| {
-                    ui.label("이름");
+                    ui.label(tr("Name", "이름"));
                     ui.text_edit_singleline(&mut l.name);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("입면도");
+                    ui.label(tr("Elevation", "입면도"));
                     ui.add(egui::DragValue::new(&mut l.elevation).speed(10.0).suffix(" mm").update_while_editing(false));
                 });
                 self.edit(|p| {
@@ -1579,31 +1592,31 @@ impl App {
 
     fn view_name(&self, v: ViewId) -> String {
         match v {
-            ViewId::Plan(l) => format!("평면: {}", self.project.level(l).map_or("?", |l| &l.name)),
+            ViewId::Plan(l) => trf!("Plan: {}", "평면: {}", self.project.level(l).map_or("?", |l| &l.name)),
             ViewId::ThreeD => "3D".into(),
-            ViewId::Elevation(i) => ELEVATIONS[i].into(),
+            ViewId::Elevation(i) => elevation_names()[i].into(),
         }
     }
 
     fn browser(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        ui.heading("프로젝트 탐색기");
+        ui.heading(tr("Project Browser", "프로젝트 탐색기"));
         let mut item = |ui: &mut egui::Ui, v: ViewId, name: String| {
             if ui.selectable_label(self.view == v, name).clicked() {
                 actions.push(Action::OpenView(v));
             }
         };
-        ui.collapsing("평면도", |ui| {
+        ui.collapsing(tr("Floor Plans", "평면도"), |ui| {
             for l in &self.project.levels {
                 item(ui, ViewId::Plan(l.id), l.name.clone());
             }
         });
-        egui::CollapsingHeader::new("3D 뷰").default_open(true).show(ui, |ui| item(ui, ViewId::ThreeD, "3D".into()));
-        egui::CollapsingHeader::new("입면도").default_open(true).show(ui, |ui| {
-            for (i, name) in ELEVATIONS.iter().enumerate() {
+        egui::CollapsingHeader::new(tr("3D Views", "3D 뷰")).default_open(true).show(ui, |ui| item(ui, ViewId::ThreeD, "3D".into()));
+        egui::CollapsingHeader::new(tr("Elevation", "입면도")).default_open(true).show(ui, |ui| {
+            for (i, name) in elevation_names().iter().enumerate() {
                 item(ui, ViewId::Elevation(i), name.to_string());
             }
         });
-        ui.collapsing("패밀리", |ui| {
+        ui.collapsing(tr("Family", "패밀리"), |ui| {
             for c in Category::ALL {
                 ui.collapsing(c.label(), |ui| {
                     for t in self.project.types_of(c) {
@@ -1617,28 +1630,28 @@ impl App {
     fn prompt(&self) -> &'static str {
         if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) {
             match (self.draw, self.points.len(), self.arc_end) {
-                (DrawMode::Arc, 0, _) => return "호의 시작점을 클릭하십시오",
-                (DrawMode::Arc, _, None) => return "호의 끝점을 클릭하십시오",
-                (DrawMode::Arc, _, Some(_)) => return "호가 지나는 점을 클릭하십시오",
-                (DrawMode::Circle, 0, _) => return "원의 중심을 클릭하십시오",
-                (DrawMode::Circle, _, _) => return "반지름 위치를 클릭하거나 반지름 입력 후 Enter",
+                (DrawMode::Arc, 0, _) => return tr("Click the arc start point", "호의 시작점을 클릭하십시오"),
+                (DrawMode::Arc, _, None) => return tr("Click the arc end point", "호의 끝점을 클릭하십시오"),
+                (DrawMode::Arc, _, Some(_)) => return tr("Click a point on the arc", "호가 지나는 점을 클릭하십시오"),
+                (DrawMode::Circle, 0, _) => return tr("Click the circle center", "원의 중심을 클릭하십시오"),
+                (DrawMode::Circle, _, _) => return tr("Click the radius, or type it and press Enter", "반지름 위치를 클릭하거나 반지름 입력 후 Enter"),
                 _ => {}
             }
         }
         match (self.tool, self.points.len()) {
-            (Tool::Select, _) => "클릭: 선택 / 드래그: 영역 선택 / 휠: 확대·축소 / 오른쪽 드래그: 이동",
-            (Tool::Wall, 0) => "벽 시작점을 클릭하십시오",
-            (Tool::Wall, _) => "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기",
-            (Tool::Door | Tool::Window, _) => "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기",
-            (Tool::Floor | Tool::Roof, _) => "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료",
-            (Tool::Grid, _) => "그리드의 두 점을 클릭하십시오",
-            (Tool::Component, _) => "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기",
-            (Tool::Move | Tool::Copy, 0) => "기준점을 클릭하십시오",
-            (Tool::Move | Tool::Copy, _) => "목적점 클릭 또는 거리 입력 후 Enter",
-            (Tool::Rotate, 0) => "회전 중심을 클릭하십시오",
-            (Tool::Rotate, 1) => "기준 방향을 클릭하십시오",
-            (Tool::Rotate, _) => "목표 방향을 클릭하십시오",
-            (Tool::Mirror, _) => "대칭축의 두 점을 클릭하십시오",
+            (Tool::Select, _) => tr("Click: select / Drag: box select / Wheel: zoom / Right drag: pan", "클릭: 선택 / 드래그: 영역 선택 / 휠: 확대·축소 / 오른쪽 드래그: 이동"),
+            (Tool::Wall, 0) => tr("Click the wall start point", "벽 시작점을 클릭하십시오"),
+            (Tool::Wall, _) => tr("Click next point, or type a length and press Enter / Esc: end", "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기"),
+            (Tool::Door | Tool::Window, _) => tr("Click on a wall / Space: flip hand / Esc: end", "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기"),
+            (Tool::Floor | Tool::Roof, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
+            (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
+            (Tool::Component, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
+            (Tool::Move | Tool::Copy, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
+            (Tool::Move | Tool::Copy, _) => tr("Click the target, or type a distance and press Enter", "목적점 클릭 또는 거리 입력 후 Enter"),
+            (Tool::Rotate, 0) => tr("Click the rotation center", "회전 중심을 클릭하십시오"),
+            (Tool::Rotate, 1) => tr("Click the reference direction", "기준 방향을 클릭하십시오"),
+            (Tool::Rotate, _) => tr("Click the target direction", "목표 방향을 클릭하십시오"),
+            (Tool::Mirror, _) => tr("Click two points of the mirror axis", "대칭축의 두 점을 클릭하십시오"),
         }
     }
 
@@ -1671,27 +1684,27 @@ impl App {
         let gpu = match frame.wgpu_render_state() {
             Some(state) => {
                 let a = state.adapter.get_info();
-                info.push(format!("GPU 종류: {:?}", a.device_type));
-                info.push(format!("드라이버: {} {}", a.driver, a.driver_info));
+                info.push(trf!("GPU type: {:?}", "GPU 종류: {:?}", a.device_type));
+                info.push(trf!("Driver: {} {}", "드라이버: {} {}", a.driver, a.driver_info));
                 Ok(format!("{} ({:?})", a.name, a.backend))
             }
-            None => Err("GPU 정보를 읽지 못함".into()),
+            None => Err(tr("Could not read GPU info", "GPU 정보를 읽지 못함").into()),
         };
         let size = ctx.content_rect().size();
-        info.push(format!("창 크기: {:.0} x {:.0}, 배율 {:.2}", size.x, size.y, ctx.pixels_per_point()));
+        info.push(trf!("Window: {:.0} x {:.0}, scale {:.2}", "창 크기: {:.0} x {:.0}, 배율 {:.2}", size.x, size.y, ctx.pixels_per_point()));
         let mut checks = vec![
             Check { name: "GPU", result: gpu },
             Check {
-                name: "화면 속도",
-                result: if fps >= 20.0 { Ok(format!("{fps:.0} FPS")) } else { Err(format!("{fps:.0} FPS (기준 20)")) },
+                name: tr("Frame rate", "화면 속도"),
+                result: if fps >= 20.0 { Ok(format!("{fps:.0} FPS")) } else { Err(trf!("{fps:.0} FPS (minimum 20)", "{fps:.0} FPS (기준 20)")) },
             },
         ];
         checks.extend(model_checks());
         let text = build_report(&info, &checks);
         let passed = checks.iter().filter(|c| c.result.is_ok()).count();
         self.message = match write_report(&output_dir(), &text) {
-            Ok(path) => format!("점검 통과 {} / 실패 {} - {}", passed, checks.len() - passed, path.display()),
-            Err(e) => format!("report.txt 저장 실패: {e}"),
+            Ok(path) => trf!("Self-check passed {} / failed {} - {}", "점검 통과 {} / 실패 {} - {}", passed, checks.len() - passed, path.display()),
+            Err(e) => trf!("Could not write report.txt: {e}", "report.txt 저장 실패: {e}"),
         };
     }
 }
@@ -1710,8 +1723,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
-        let title = format!(
-            "기틀 {VERSION} - {}{}",
+        let title = trf!("Giteul {VERSION} - {}{}", "기틀 {VERSION} - {}{}",
             self.path.as_ref().and_then(|p| p.file_name()).map_or(self.project.name.clone(), |n| n.to_string_lossy().into_owned()),
             if self.dirty() { " *" } else { "" }
         );
@@ -1783,17 +1795,20 @@ impl eframe::App for App {
     }
 }
 
+const LANGUAGE_FILE: &str = "language.txt";
+
 fn main() {
-    std::panic::set_hook(Box::new(|p| write_failure(format!("프로그램 오류: {p}"))));
+    i18n::set_korean(std::fs::read_to_string(output_dir().join(LANGUAGE_FILE)).is_ok_and(|t| t.trim() == "ko"));
+    std::panic::set_hook(Box::new(|p| write_failure(trf!("Program error: {p}", "프로그램 오류: {p}"))));
     let auto_exit = std::env::args().any(|a| a == "--auto-exit");
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("기틀 (Giteul)").with_inner_size([1280.0, 800.0]),
+        viewport: egui::ViewportBuilder::default().with_title(tr("Giteul", "기틀 (Giteul)")).with_inner_size([1280.0, 800.0]),
         depth_buffer: 32,
         multisampling: 0,
         ..Default::default()
     };
     if let Err(e) = eframe::run_native("Giteul", options, Box::new(move |cc| Ok(Box::new(App::new(cc, auto_exit))))) {
-        write_failure(format!("창을 열지 못함: {e}"));
+        write_failure(trf!("Could not open the window: {e}", "창을 열지 못함: {e}"));
         std::process::exit(1);
     }
 }
@@ -1812,6 +1827,6 @@ mod tests {
     #[test]
     fn report_counts() {
         let text = build_report(&[], &[Check { name: "a", result: Ok("1".into()) }, Check { name: "b", result: Err("2".into()) }]);
-        assert!(text.contains("통과 1 / 실패 1"));
+        assert!(text.contains("Passed 1 / Failed 1"));
     }
 }

@@ -1,6 +1,7 @@
 //! 데이터 구조와 형상 계산. 화면과 분리되어 있어 GitHub에서 자동 테스트한다.
 //! 길이 단위는 mm, 높이 축은 Z.
 
+use crate::i18n::{tr};
 use crate::curve::Curve;
 use crate::family::{Family, FamilyCategory, Material};
 use glam::{DVec2, DVec3};
@@ -17,7 +18,7 @@ pub enum Category { Wall, Door, Window, Floor, Roof, Component }
 impl Category {
     pub const ALL: [Category; 6] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component];
     pub fn label(self) -> &'static str {
-        match self { Self::Wall => "벽", Self::Door => "문", Self::Window => "창", Self::Floor => "바닥", Self::Roof => "지붕", Self::Component => "가구·일반" }
+        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Component => tr("Furniture/Generic", "가구·일반") }
     }
 }
 
@@ -53,7 +54,7 @@ pub enum LocationLine { Center, Exterior, Interior }
 impl LocationLine {
     pub const ALL: [LocationLine; 3] = [LocationLine::Center, LocationLine::Exterior, LocationLine::Interior];
     pub fn label(self) -> &'static str {
-        match self { Self::Center => "벽 중심선", Self::Exterior => "마감면: 외부", Self::Interior => "마감면: 내부" }
+        match self { Self::Center => tr("Wall Centerline", "벽 중심선"), Self::Exterior => tr("Finish Face: Exterior", "마감면: 외부"), Self::Interior => tr("Finish Face: Interior", "마감면: 내부") }
     }
     /// 위치선에서 벽 중심선까지의 거리 (그리는 방향의 왼쪽이 +, 왼쪽이 외부).
     fn center_shift(self, thickness: f64) -> f64 {
@@ -205,12 +206,12 @@ fn segments_cross(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
 
 /// 스케치 경계선이 바닥·지붕을 만들 수 있는 모양인지 확인한다.
 pub fn validate_boundary(p: &[DVec2]) -> Result<(), String> {
-    if p.len() < 3 { return Err("경계선은 점이 3개 이상이어야 합니다".into()); }
-    if polygon_area(p).abs() < 10_000.0 { return Err("면적이 너무 작습니다".into()); }
+    if p.len() < 3 { return Err(tr("A boundary needs at least 3 points", "경계선은 점이 3개 이상이어야 합니다").into()); }
+    if polygon_area(p).abs() < 10_000.0 { return Err(tr("Area is too small", "면적이 너무 작습니다").into()); }
     let n = p.len();
     for i in 0..n {
         for j in i + 1..n {
-            if segments_cross(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]) { return Err("경계선이 서로 교차합니다".into()); }
+            if segments_cross(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]) { return Err(tr("Boundary lines intersect", "경계선이 서로 교차합니다").into()); }
         }
     }
     Ok(())
@@ -279,22 +280,22 @@ impl WallShape {
 impl Project {
     pub fn new() -> Self {
         let mut p = Project {
-            format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "새 프로젝트".into(),
+            format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
             next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![],
         };
-        p.add_level("1층", 0.0);
-        p.add_level("2층", 3000.0);
+        p.add_level("Level 1", 0.0);
+        p.add_level("Level 2", 3000.0);
         use Category::*;
         for (cat, family, name, t, w, h, s) in [
-            (Wall, "기본 벽", "일반 200mm", 200.0, 0.0, 0.0, 0.0),
-            (Wall, "기본 벽", "일반 100mm", 100.0, 0.0, 0.0, 0.0),
-            (Wall, "기본 벽", "외벽 300mm", 300.0, 0.0, 0.0, 0.0),
-            (Door, "외여닫이문", "900 x 2100", 0.0, 900.0, 2100.0, 0.0),
-            (Door, "외여닫이문", "800 x 2100", 0.0, 800.0, 2100.0, 0.0),
-            (Window, "고정창", "1200 x 1200", 0.0, 1200.0, 1200.0, 900.0),
-            (Window, "고정창", "600 x 600", 0.0, 600.0, 600.0, 1500.0),
-            (Floor, "바닥", "일반 150mm", 150.0, 0.0, 0.0, 0.0),
-            (Roof, "기본 지붕", "평지붕 250mm", 250.0, 0.0, 0.0, 0.0),
+            (Wall, "Basic Wall", "Generic 200mm", 200.0, 0.0, 0.0, 0.0),
+            (Wall, "Basic Wall", "Generic 100mm", 100.0, 0.0, 0.0, 0.0),
+            (Wall, "Basic Wall", "Exterior 300mm", 300.0, 0.0, 0.0, 0.0),
+            (Door, "Single Flush Door", "900 x 2100", 0.0, 900.0, 2100.0, 0.0),
+            (Door, "Single Flush Door", "800 x 2100", 0.0, 800.0, 2100.0, 0.0),
+            (Window, "Fixed Window", "1200 x 1200", 0.0, 1200.0, 1200.0, 900.0),
+            (Window, "Fixed Window", "600 x 600", 0.0, 600.0, 600.0, 1500.0),
+            (Floor, "Floor", "Generic 150mm", 150.0, 0.0, 0.0, 0.0),
+            (Roof, "Basic Roof", "Flat 250mm", 250.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
             p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0 });
@@ -628,7 +629,7 @@ impl Project {
         let category = match family.category { FamilyCategory::Component => Category::Component, FamilyCategory::Door => Category::Door, FamilyCategory::Window => Category::Window };
         let old = self.families.iter().position(|f| f.family.name == family.name);
         if let Some(i) = old {
-            if self.families[i].family.category != family.category { return Err("같은 이름의 다른 분류 패밀리가 있습니다. 이름을 바꾸십시오".into()); }
+            if self.families[i].family.category != family.category { return Err(tr("A family of another category has this name. Rename it", "같은 이름의 다른 분류 패밀리가 있습니다. 이름을 바꾸십시오").into()); }
         }
         let fid = match old { Some(i) => self.families[i].id, None => self.take_id() };
         match old {
@@ -644,7 +645,7 @@ impl Project {
             let sill = previous.iter().find(|t| t.id == id).map_or(if category == Category::Window { 900.0 } else { 0.0 }, |t| t.sill);
             self.types.push(FamilyType {
                 id, category, family: family.name.clone(), name: def.name.clone(), thickness: 0.0,
-                width: v.get("폭").copied().unwrap_or(0.0), height: v.get("높이").copied().unwrap_or(0.0), sill, source: fid,
+                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid,
             });
             ids.push(id);
         }
@@ -745,8 +746,8 @@ impl Project {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        if value["format"] != "giteul-project" { return Err("기틀 프로젝트 파일이 아닙니다".into()); }
-        if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 { return Err("더 새로운 버전에서 저장한 파일입니다".into()); }
+        if value["format"] != "giteul-project" { return Err(tr("Not a Giteul project file", "기틀 프로젝트 파일이 아닙니다").into()); }
+        if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 { return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into()); }
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 }

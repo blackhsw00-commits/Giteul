@@ -1,5 +1,6 @@
 //! 패밀리 편집기 화면
 
+use crate::i18n::{tr, trf};
 use crate::family::*;
 use crate::model::{History, Kind, Project};
 use crate::view::{self, Camera3D};
@@ -11,16 +12,16 @@ use std::path::PathBuf;
 const PLANE: Color32 = Color32::from_rgb(90, 200, 120);
 const INK: Color32 = Color32::from_rgb(222, 224, 228);
 const CANVAS: Color32 = Color32::from_rgb(30, 31, 34);
-const AXES: [&str; 3] = ["좌우 (X)", "앞뒤 (Y)", "높이 (Z)"];
+fn axes() -> [&'static str; 3] { [tr("Left/Right (X)", "좌우 (X)"), tr("Front/Back (Y)", "앞뒤 (Y)"), tr("Height (Z)", "높이 (Z)")] }
 
 pub enum Outcome { None, Close, Load(Family) }
 
 /// 곡면 예시: 원판 상판, 원기둥 기둥, 원뿔대 받침
 fn round_table() -> Family {
     let mut f = Family::template(FamilyCategory::Component);
-    f.name = "원형 탁자".into();
+    f.name = "Round Table".into();
     let top = f.solids[0].clone();
-    let foot = f.planes.iter().find(|p| p.name == "바닥").map(|p| p.id);
+    let foot = f.planes.iter().find(|p| p.name == "Floor").map(|p| p.id);
     let under = top.min[2];
     let inner = |axis: usize| {
         let mut ids = f.solids.iter().skip(1).flat_map(|s| [s.min[axis], s.max[axis]]).collect::<Vec<_>>();
@@ -29,21 +30,21 @@ fn round_table() -> Family {
         ids
     };
     let (x, y) = (inner(0), inner(1));
-    f.solids = vec![Solid { name: "상판".into(), profile: cylinder(), ..top.clone() }];
+    f.solids = vec![Solid { name: "Top".into(), profile: cylinder(), ..top.clone() }];
     if let Some(foot) = foot {
         // 상판 면과 안쪽 평면에 잠가 기둥과 받침을 만든다.
         if x.len() >= 3 && y.len() >= 3 {
-            f.add_symmetric(0, "다리");
-            f.add_symmetric(1, "다리");
+            f.add_symmetric(0, "Leg");
+            f.add_symmetric(1, "Leg");
             let pair = |f: &Family, axis: usize| {
-                let mut list = f.planes.iter().filter(|p| p.axis == axis && p.expr.ends_with("다리/2")).map(|p| p.id);
+                let mut list = f.planes.iter().filter(|p| p.axis == axis && p.expr.ends_with("Leg/2")).map(|p| p.id);
                 (list.next().unwrap_or_default(), list.next().unwrap_or_default())
             };
             let (px, py) = (pair(&f, 0), pair(&f, 1));
-            f.add_solid("기둥", px, py, (foot, under), false, Material::Metal);
+            f.add_solid("Column", px, py, (foot, under), false, Material::Metal);
             if let Some(s) = f.solids.last_mut() { s.profile = cylinder(); }
-            let height = f.add_plane(2, "받침 위", "40");
-            f.add_solid("받침", (top.min[0], top.max[0]), (top.min[1], top.max[1]), (foot, height), false, Material::Metal);
+            let height = f.add_plane(2, "Base Top", "40");
+            f.add_solid("Base", (top.min[0], top.max[0]), (top.min[1], top.max[1]), (foot, height), false, Material::Metal);
             if let Some(s) = f.solids.last_mut() { s.profile = cone(); }
         }
     }
@@ -74,7 +75,7 @@ impl Editor {
     /// 저장하지 않은 내용이 있으면 확인한다. false면 작업을 중단한다.
     pub fn confirm_discard(&mut self) -> bool {
         if !self.dirty() { return true; }
-        match rfd::MessageDialog::new().set_title("기틀").set_description("패밀리 변경 내용을 저장하시겠습니까?").set_buttons(rfd::MessageButtons::YesNoCancel).show() {
+        match rfd::MessageDialog::new().set_title(tr("Giteul", "기틀")).set_description(tr("Save changes to the family?", "패밀리 변경 내용을 저장하시겠습니까?")).set_buttons(rfd::MessageButtons::YesNoCancel).show() {
             rfd::MessageDialogResult::Yes => self.save(),
             rfd::MessageDialogResult::No => true,
             _ => false,
@@ -82,17 +83,17 @@ impl Editor {
     }
 
     fn save(&mut self) -> bool {
-        let path = self.path.clone().or_else(|| rfd::FileDialog::new().add_filter("기틀 패밀리", &["gfa"]).set_file_name(format!("{}.gfa", self.family.name)).save_file());
+        let path = self.path.clone().or_else(|| rfd::FileDialog::new().add_filter(tr("Giteul Family", "기틀 패밀리"), &["gfa"]).set_file_name(format!("{}.gfa", self.family.name)).save_file());
         let Some(path) = path else { return false };
         let path = path.with_extension("gfa");
         match self.family.save(&path) {
             Ok(()) => {
                 self.saved = self.family.clone();
-                self.message = format!("저장: {}", path.display());
+                self.message = trf!("Saved: {}", "저장: {}", path.display());
                 self.path = Some(path);
                 true
             }
-            Err(e) => { self.message = format!("저장 실패: {e}"); false }
+            Err(e) => { self.message = trf!("Save failed: {e}", "저장 실패: {e}"); false }
         }
     }
 
@@ -118,9 +119,9 @@ impl Editor {
 
         egui::Panel::top("family_ribbon").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("패밀리 편집기");
-                ui.menu_button("새 패밀리", |ui| {
-                    if ui.button("원형 탁자").clicked() {
+                ui.strong(tr("Family Editor", "패밀리 편집기"));
+                ui.menu_button(tr("New Family", "새 패밀리"), |ui| {
+                    if ui.button(tr("Round Table", "원형 탁자")).clicked() {
                         ui.close();
                         if self.confirm_discard() { self.replace(round_table(), None); }
                     }
@@ -131,25 +132,25 @@ impl Editor {
                         }
                     }
                 });
-                if ui.button("열기").clicked() && self.confirm_discard() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("기틀 패밀리", &["gfa"]).pick_file() {
+                if ui.button(tr("Open", "열기")).clicked() && self.confirm_discard() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter(tr("Giteul Family", "기틀 패밀리"), &["gfa"]).pick_file() {
                         match Family::load(&path) {
                             Ok(f) => self.replace(f, Some(path)),
-                            Err(e) => self.message = format!("열기 실패: {e}"),
+                            Err(e) => self.message = trf!("Open failed: {e}", "열기 실패: {e}"),
                         }
                     }
                 }
-                save |= ui.button("저장").clicked();
-                undo |= ui.button("되돌리기").clicked();
-                redo |= ui.button("다시 실행").clicked();
+                save |= ui.button(tr("Save", "저장")).clicked();
+                undo |= ui.button(tr("Undo", "되돌리기")).clicked();
+                redo |= ui.button(tr("Redo", "다시 실행")).clicked();
                 ui.separator();
-                if ui.button("프로젝트에 로드").clicked() {
+                if ui.button(tr("Load into Project", "프로젝트에 로드")).clicked() {
                     match self.family.validate() {
                         Ok(()) => outcome = Outcome::Load(self.family.clone()),
                         Err(e) => self.message = e,
                     }
                 }
-                if ui.button("편집기 닫기").clicked() && self.confirm_discard() {
+                if ui.button(tr("Close Editor", "편집기 닫기")).clicked() && self.confirm_discard() {
                     outcome = Outcome::Close;
                 }
             });
@@ -185,26 +186,26 @@ impl Editor {
 
     fn side(&mut self, ui: &mut egui::Ui, f: &mut Family) {
         ui.horizontal(|ui| {
-            ui.label("이름");
+            ui.label(tr("Name", "이름"));
             ui.text_edit_singleline(&mut f.name);
         });
-        ui.label(format!("분류: {}", f.category.label()));
+        ui.label(trf!("Category: {}", "분류: {}", f.category.label()));
 
         ui.separator();
-        ui.strong("유형");
+        ui.strong(tr("Type", "유형"));
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("ftype").selected_text(f.types.get(self.current).map_or("없음", |t| t.name.as_str())).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("ftype").selected_text(f.types.get(self.current).map_or(tr("None", "없음"), |t| t.name.as_str())).show_ui(ui, |ui| {
                 for (i, t) in f.types.iter().enumerate() {
                     ui.selectable_value(&mut self.current, i, &t.name);
                 }
             });
-            if ui.button("추가").clicked() {
-                let mut t = f.types.get(self.current).cloned().unwrap_or(TypeDef { name: "유형".into(), values: vec![] });
+            if ui.button(tr("Add", "추가")).clicked() {
+                let mut t = f.types.get(self.current).cloned().unwrap_or(TypeDef { name: "Type".into(), values: vec![] });
                 while f.types.iter().any(|o| o.name == t.name) { t.name += " 2"; }
                 f.types.push(t);
                 self.current = f.types.len() - 1;
             }
-            if f.types.len() > 1 && ui.button("삭제").clicked() {
+            if f.types.len() > 1 && ui.button(tr("Delete", "삭제")).clicked() {
                 f.types.remove(self.current);
                 self.current = 0;
             }
@@ -212,20 +213,20 @@ impl Editor {
         if let Some(name) = f.types.get(self.current).map(|t| t.name.clone()) {
             let mut edited = name.clone();
             ui.horizontal(|ui| {
-                ui.label("유형 이름");
+                ui.label(tr("Type name", "유형 이름"));
                 ui.text_edit_singleline(&mut edited);
             });
             if edited != name && !f.types.iter().any(|t| t.name == edited) { f.types[self.current].name = edited; }
         }
 
         ui.separator();
-        ui.strong("파라미터 (mm)");
+        ui.strong(tr("Parameters (mm)", "파라미터 (mm)"));
         let values = f.values(f.types.get(self.current)).unwrap_or_default();
         let mut remove = None;
         egui::Grid::new("params").num_columns(4).striped(true).show(ui, |ui| {
-            ui.label("이름");
-            ui.label("값");
-            ui.label("수식");
+            ui.label(tr("Name", "이름"));
+            ui.label(tr("Value", "값"));
+            ui.label(tr("Formula", "수식"));
             ui.end_row();
             for i in 0..f.params.len() {
                 let p = f.params[i].clone();
@@ -242,7 +243,7 @@ impl Editor {
                         }
                     }
                 } else {
-                    ui.label(values.get(&p.name).map_or("오류".into(), |v| format!("{v:.0}")));
+                    ui.label(values.get(&p.name).map_or(tr("Error", "오류").into(), |v| format!("{v:.0}")));
                 }
                 ui.add(egui::TextEdit::singleline(&mut f.params[i].formula).desired_width(110.0));
                 if ui.small_button("×").clicked() { remove = Some(i); }
@@ -251,20 +252,20 @@ impl Editor {
         });
         if let Some(i) = remove { f.params.remove(i); }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.new_param).hint_text("새 파라미터 이름").desired_width(150.0));
+            ui.add(egui::TextEdit::singleline(&mut self.new_param).hint_text(tr("New parameter name", "새 파라미터 이름")).desired_width(150.0));
             let name = self.new_param.trim().to_string();
             let valid = name.chars().next().is_some_and(|c| c.is_alphabetic()) && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !f.params.iter().any(|p| p.name == name);
-            if ui.add_enabled(valid, egui::Button::new("추가")).clicked() {
+            if ui.add_enabled(valid, egui::Button::new(tr("Add", "추가"))).clicked() {
                 f.params.push(Param { name, value: 100.0, formula: String::new() });
                 self.new_param.clear();
             }
         });
 
         ui.separator();
-        ui.collapsing("참조 평면", |ui| {
+        ui.collapsing(tr("Reference Planes", "참조 평면"), |ui| {
             let mut delete = None;
             for axis in 0..3 {
-                ui.label(AXES[axis]);
+                ui.label(axes()[axis]);
                 for i in 0..f.planes.len() {
                     if f.planes[i].axis != axis { continue; }
                     let used = f.plane_in_use(f.planes[i].id);
@@ -272,24 +273,24 @@ impl Editor {
                         ui.add(egui::TextEdit::singleline(&mut f.planes[i].name).desired_width(110.0));
                         ui.label("=");
                         ui.add(egui::TextEdit::singleline(&mut f.planes[i].expr).desired_width(130.0));
-                        if ui.add_enabled(!used, egui::Button::new("×").small()).on_disabled_hover_text("형상이 잠겨 있는 평면").clicked() { delete = Some(i); }
+                        if ui.add_enabled(!used, egui::Button::new("×").small()).on_disabled_hover_text(tr("A solid is locked to this plane", "형상이 잠겨 있는 평면")).clicked() { delete = Some(i); }
                     });
                 }
             }
             if let Some(i) = delete { f.planes.remove(i); }
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("axis").selected_text(AXES[self.new_plane_axis]).show_ui(ui, |ui| {
-                    for (i, a) in AXES.iter().enumerate() {
-                        ui.selectable_value(&mut self.new_plane_axis, i, *a);
+                egui::ComboBox::from_id_salt("axis").selected_text(axes()[self.new_plane_axis]).show_ui(ui, |ui| {
+                    for (i, a) in axes().into_iter().enumerate() {
+                        ui.selectable_value(&mut self.new_plane_axis, i, a);
                     }
                 });
-                if ui.button("평면 추가").clicked() {
-                    let n = format!("평면 {}", f.planes.len() + 1);
+                if ui.button(tr("Add Plane", "평면 추가")).clicked() {
+                    let n = format!("Plane {}", f.planes.len() + 1);
                     f.add_plane(self.new_plane_axis, &n, "0");
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("EQ 평면 쌍:");
+                ui.label(tr("EQ plane pair:", "EQ 평면 쌍:"));
                 for p in f.params.clone() {
                     let exists = f.planes.iter().any(|pl| pl.axis == self.new_plane_axis && pl.expr == format!("{}/2", p.name));
                     if !exists && ui.small_button(&p.name).clicked() { f.add_symmetric(self.new_plane_axis, &p.name); }
@@ -297,14 +298,14 @@ impl Editor {
             });
         });
 
-        ui.collapsing("솔리드·보이드 (면을 참조 평면에 잠금)", |ui| {
+        ui.collapsing(tr("Solids and Voids (faces locked to planes)", "솔리드·보이드 (면을 참조 평면에 잠금)"), |ui| {
             let planes = f.planes.clone();
             let mut delete = None;
             for (i, s) in f.solids.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(100.0));
-                        ui.checkbox(&mut s.void, "보이드");
+                        ui.checkbox(&mut s.void, tr("Void", "보이드"));
                         egui::ComboBox::from_id_salt("mat").selected_text(s.material.label()).show_ui(ui, |ui| {
                             for m in Material::ALL {
                                 ui.selectable_value(&mut s.material, m, m.label());
@@ -313,10 +314,10 @@ impl Editor {
                         if ui.small_button("×").clicked() { delete = Some(i); }
                     });
                     if !s.void {
-                        let shapes = [("직육면체", Vec::new()), ("원기둥", cylinder()), ("원뿔대", cone()), ("구", sphere())];
-                        let current = if s.profile.is_empty() { "직육면체" } else { shapes.iter().find(|x| x.1 == s.profile).map_or("회전", |x| x.0) };
+                        let shapes = [(tr("Box", "직육면체"), Vec::new()), (tr("Cylinder", "원기둥"), cylinder()), (tr("Cone", "원뿔대"), cone()), (tr("Sphere", "구"), sphere())];
+                        let current = if s.profile.is_empty() { tr("Box", "직육면체") } else { shapes.iter().find(|x| x.1 == s.profile).map_or(tr("Revolve", "회전"), |x| x.0) };
                         ui.horizontal(|ui| {
-                            ui.label("형태");
+                            ui.label(tr("Shape", "형태"));
                             egui::ComboBox::from_id_salt("shape").selected_text(current).show_ui(ui, |ui| {
                                 for (label, profile) in shapes {
                                     ui.selectable_value(&mut s.profile, profile, label);
@@ -324,7 +325,7 @@ impl Editor {
                             });
                         });
                         if !s.profile.is_empty() {
-                            ui.collapsing("회전 단면 (반지름 %, 높이 %)", |ui| {
+                            ui.collapsing(tr("Profile (radius %, height %)", "회전 단면 (반지름 %, 높이 %)"), |ui| {
                                 for point in &mut s.profile {
                                     ui.horizontal(|ui| {
                                         for v in point.iter_mut() {
@@ -334,21 +335,21 @@ impl Editor {
                                     });
                                 }
                                 ui.horizontal(|ui| {
-                                    if ui.button("점 추가").clicked() {
+                                    if ui.button(tr("Add point", "점 추가")).clicked() {
                                         let n = s.profile.len();
                                         let (a, b) = (s.profile[n - 2], s.profile[n - 1]);
                                         s.profile.insert(n - 1, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
                                     }
-                                    if s.profile.len() > 2 && ui.button("점 삭제").clicked() { s.profile.remove(s.profile.len() - 2); }
+                                    if s.profile.len() > 2 && ui.button(tr("Remove point", "점 삭제")).clicked() { s.profile.remove(s.profile.len() - 2); }
                                 });
                             });
                         }
                     }
                     if !s.void {
                         ui.horizontal(|ui| {
-                            ui.label("챔퍼");
+                            ui.label(tr("Chamfer", "챔퍼"));
                             ui.add(egui::DragValue::new(&mut s.chamfer).range(0.0..=5000.0).suffix(" mm"));
-                            ui.label("세그먼트");
+                            ui.label(tr("Segments", "세그먼트"));
                             let mut segments = s.segments.max(1);
                             if ui.add(egui::DragValue::new(&mut segments).range(1..=12).speed(0.1)).changed() { s.segments = segments; }
                         });
@@ -370,7 +371,7 @@ impl Editor {
                 });
             }
             if let Some(i) = delete { f.solids.remove(i); }
-            if ui.button("돌출 추가").clicked() {
+            if ui.button(tr("Add Extrusion", "돌출 추가")).clicked() {
                 let mut ends = [(0, 0); 3];
                 for (axis, end) in ends.iter_mut().enumerate() {
                     let mut ids = f.planes.iter().filter(|p| p.axis == axis).map(|p| p.id);
@@ -379,12 +380,12 @@ impl Editor {
                     match (a, b) {
                         (Some(a), Some(b)) => *end = (a, b),
                         _ => {
-                            self.message = format!("{} 방향의 참조 평면이 2개 이상 필요합니다", AXES[axis]);
+                            self.message = trf!("At least 2 reference planes are needed for {}", "{} 방향의 참조 평면이 2개 이상 필요합니다", axes()[axis]);
                             return;
                         }
                     }
                 }
-                let n = format!("돌출 {}", f.solids.len() + 1);
+                let n = format!("Extrusion {}", f.solids.len() + 1);
                 f.add_solid(&n, ends[0], ends[1], ends[2], false, Material::Wood);
             }
         });
@@ -392,7 +393,7 @@ impl Editor {
 
     fn views(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_size();
-        ui.label("3D 미리보기 (드래그: 회전, 휠: 확대)");
+        ui.label(tr("3D preview (drag: orbit, wheel: zoom)", "3D 미리보기 (드래그: 회전, 휠: 확대)"));
         let (rect, response) = ui.allocate_exact_size(Vec2::new(full.x, (full.y * 0.55).max(100.0)), Sense::click_and_drag());
         ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 45));
         let def = self.family.types.get(self.current);
@@ -416,7 +417,7 @@ impl Editor {
 
         let half = Vec2::new((full.x - 8.0) / 2.0, ui.available_height().max(80.0) - 20.0);
         ui.horizontal(|ui| {
-            for (title, h, v) in [("정면 (X-Z)", 0, 2), ("평면 (X-Y)", 0, 1)] {
+            for (title, h, v) in [(tr("Front (X-Z)", "정면 (X-Z)"), 0, 2), (tr("Plan (X-Y)", "평면 (X-Y)"), 0, 1)] {
                 ui.vertical(|ui| {
                     ui.label(title);
                     self.drawing(ui, half, h, v);
@@ -437,9 +438,9 @@ impl Editor {
             values.fold((0.0f64, 100.0f64), |(lo, hi), x| (lo.min(x), hi.max(x)))
         };
         let ((x0, x1), (y0, y1)) = (extent(h), extent(v));
-        let scale = ((rect.width() as f64 - 130.0) / (x1 - x0)).min((rect.height() as f64 - 50.0) / (y1 - y0)).max(0.001);
+        let scale = ((rect.width() as f64 - 165.0) / (x1 - x0)).min((rect.height() as f64 - 50.0) / (y1 - y0)).max(0.001);
         let at = |x: f64, y: f64| Pos2::new(
-            rect.center().x - 40.0 + ((x - (x0 + x1) / 2.0) * scale) as f32,
+            rect.center().x - 58.0 + ((x - (x0 + x1) / 2.0) * scale) as f32,
             rect.center().y + 8.0 - ((y - (y0 + y1) / 2.0) * scale) as f32,
         );
         for b in &blocks {
@@ -461,10 +462,10 @@ impl Editor {
                 painter.text(Pos2::new(x, rect.top() + 4.0 + 13.0 * top_row as f32), Align2::CENTER_TOP, format!("{value:.0}"), FontId::proportional(11.0), PLANE);
             } else {
                 let y = at(x0, value).y;
-                painter.extend(Shape::dashed_line(&[Pos2::new(rect.left() + 4.0, y), Pos2::new(rect.right() - 90.0, y)], stroke, 6.0, 4.0));
+                painter.extend(Shape::dashed_line(&[Pos2::new(rect.left() + 4.0, y), Pos2::new(rect.right() - 125.0, y)], stroke, 6.0, 4.0));
                 shift = if last_top - y < 12.0 { shift + 12.0 - (last_top - y) } else { 0.0 };
                 last_top = y;
-                painter.text(Pos2::new(rect.right() - 86.0, y - shift), Align2::LEFT_CENTER, format!("{} {value:.0}", p.name), FontId::proportional(11.0), PLANE);
+                painter.text(Pos2::new(rect.right() - 121.0, y - shift), Align2::LEFT_CENTER, format!("{} {value:.0}", p.name), FontId::proportional(11.0), PLANE);
             }
         }
     }

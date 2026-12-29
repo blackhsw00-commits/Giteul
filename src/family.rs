@@ -2,6 +2,7 @@
 //! Revit처럼 형상의 각 면을 참조 평면에 잠그고, 참조 평면 위치를 치수 레이블(수식)로 정한다.
 //! 좌표: X 폭, Y 깊이(문·창은 벽 두께 방향), Z 높이. 원점은 바닥 중심.
 
+use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,7 +14,7 @@ pub enum FamilyCategory { Component, Door, Window }
 
 impl FamilyCategory {
     pub const ALL: [FamilyCategory; 3] = [Self::Component, Self::Door, Self::Window];
-    pub fn label(self) -> &'static str { match self { Self::Component => "가구·일반", Self::Door => "문", Self::Window => "창" } }
+    pub fn label(self) -> &'static str { match self { Self::Component => tr("Furniture/Generic", "가구·일반"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창") } }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +22,7 @@ pub enum Material { Wood, Glass, Concrete, Metal, White }
 
 impl Material {
     pub const ALL: [Material; 5] = [Self::Wood, Self::Glass, Self::Concrete, Self::Metal, Self::White];
-    pub fn label(self) -> &'static str { match self { Self::Wood => "목재", Self::Glass => "유리", Self::Concrete => "콘크리트", Self::Metal => "금속", Self::White => "흰색 도장" } }
+    pub fn label(self) -> &'static str { match self { Self::Wood => tr("Wood", "목재"), Self::Glass => tr("Glass", "유리"), Self::Concrete => tr("Concrete", "콘크리트"), Self::Metal => tr("Metal", "금속"), Self::White => tr("White Paint", "흰색 도장") } }
     pub fn color(self) -> [f32; 3] {
         match self { Self::Wood => [0.62, 0.45, 0.28], Self::Glass => [0.55, 0.74, 0.88], Self::Concrete => [0.66, 0.66, 0.68], Self::Metal => [0.45, 0.48, 0.52], Self::White => [0.90, 0.89, 0.86] }
     }
@@ -141,27 +142,27 @@ impl Parser<'_> {
         while let Some(op @ ('*' | '/')) = self.peek() {
             self.i += 1;
             let r = self.factor()?;
-            if op == '/' && r == 0.0 { return Err("0으로 나눌 수 없습니다".into()); }
+            if op == '/' && r == 0.0 { return Err(tr("Division by zero", "0으로 나눌 수 없습니다").into()); }
             v = if op == '*' { v * r } else { v / r };
         }
         Ok(v)
     }
     fn factor(&mut self) -> Result<f64, String> {
         self.depth += 1;
-        if self.depth > 100 { return Err("수식이 너무 복잡합니다".into()); }
+        if self.depth > 100 { return Err(tr("Formula is too complex", "수식이 너무 복잡합니다").into()); }
         let out = match self.peek() {
             Some('-') => { self.i += 1; Ok(-self.factor()?) }
             Some('(') => {
                 self.i += 1;
                 let v = self.expr()?;
-                if self.peek() != Some(')') { return Err("괄호가 닫히지 않았습니다".into()); }
+                if self.peek() != Some(')') { return Err(tr("Unclosed parenthesis", "괄호가 닫히지 않았습니다").into()); }
                 self.i += 1;
                 Ok(v)
             }
             Some(c) if c.is_ascii_digit() || c == '.' => {
                 let start = self.i;
                 while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == '.') { self.i += 1; }
-                self.s[start..self.i].iter().collect::<String>().parse().map_err(|_| "숫자 형식 오류".to_string())
+                self.s[start..self.i].iter().collect::<String>().parse().map_err(|_| tr("Invalid number", "숫자 형식 오류").to_string())
             }
             Some(c) if c.is_alphabetic() || c == '_' => {
                 let start = self.i;
@@ -169,7 +170,7 @@ impl Parser<'_> {
                 let name: String = self.s[start..self.i].iter().collect();
                 (self.lookup)(&name)
             }
-            _ => Err("수식 오류".into()),
+            _ => Err(tr("Formula error", "수식 오류").into()),
         };
         self.depth -= 1;
         out
@@ -177,21 +178,21 @@ impl Parser<'_> {
 }
 
 pub fn evaluate(text: &str, lookup: &mut dyn FnMut(&str) -> Result<f64, String>) -> Result<f64, String> {
-    if text.len() > 200 { return Err("수식이 너무 깁니다".into()); }
+    if text.len() > 200 { return Err(tr("Formula is too long", "수식이 너무 깁니다").into()); }
     let mut p = Parser { s: text.chars().collect(), i: 0, lookup, depth: 0 };
     let v = p.expr()?;
-    if p.peek().is_some() { return Err("수식 오류".into()); }
-    if !v.is_finite() || v.abs() > 1e7 { return Err("값의 범위를 벗어났습니다".into()); }
+    if p.peek().is_some() { return Err(tr("Formula error", "수식 오류").into()); }
+    if !v.is_finite() || v.abs() > 1e7 { return Err(tr("Value out of range", "값의 범위를 벗어났습니다").into()); }
     Ok(v)
 }
 
 impl Family {
     fn resolve(&self, name: &str, ty: Option<&TypeDef>, stack: &mut Vec<String>) -> Result<f64, String> {
-        let p = self.params.iter().find(|p| p.name == name).ok_or_else(|| format!("파라미터 '{name}' 없음"))?;
+        let p = self.params.iter().find(|p| p.name == name).ok_or_else(|| trf!("Parameter '{name}' not found", "파라미터 '{name}' 없음"))?;
         if p.formula.trim().is_empty() {
             return Ok(ty.and_then(|t| t.values.iter().find(|v| v.0 == name)).map_or(p.value, |v| v.1));
         }
-        if stack.iter().any(|n| n == name) { return Err(format!("'{name}' 수식이 자기 자신을 참조합니다")); }
+        if stack.iter().any(|n| n == name) { return Err(trf!("Formula of '{name}' refers to itself", "'{name}' 수식이 자기 자신을 참조합니다")); }
         stack.push(name.to_string());
         let v = evaluate(&p.formula, &mut |n| self.resolve(n, ty, stack));
         stack.pop();
@@ -206,7 +207,7 @@ impl Family {
     pub fn plane_positions(&self, ty: Option<&TypeDef>) -> Result<HashMap<u64, f64>, String> {
         let values = self.values(ty)?;
         self.planes.iter().map(|pl| {
-            let v = evaluate(&pl.expr, &mut |n| values.get(n).copied().ok_or_else(|| format!("파라미터 '{n}' 없음")))
+            let v = evaluate(&pl.expr, &mut |n| values.get(n).copied().ok_or_else(|| trf!("Parameter '{n}' not found", "파라미터 '{n}' 없음")))
                 .map_err(|e| format!("{}: {e}", pl.name))?;
             Ok((pl.id, v))
         }).collect()
@@ -217,7 +218,7 @@ impl Family {
         let pos = self.plane_positions(ty)?;
         let mut out: Vec<Block> = Vec::new();
         for (index, s) in self.solids.iter().enumerate() {
-            let get = |id: u64| pos.get(&id).copied().ok_or_else(|| format!("{}: 참조 평면 없음", s.name));
+            let get = |id: u64| pos.get(&id).copied().ok_or_else(|| trf!("{}: reference plane missing", "{}: 참조 평면 없음", s.name));
             let mut b = Block { min: [0.0; 3], max: [0.0; 3], material: s.material, solid: index, chamfer: s.chamfer, segments: s.segments, round: !s.void && s.profile.len() > 1 };
             for i in 0..3 {
                 let (a, c) = (get(s.min[i])?, get(s.max[i])?);
@@ -262,43 +263,43 @@ impl Family {
     pub fn template(category: FamilyCategory) -> Self {
         match category {
             FamilyCategory::Component => {
-                let mut f = Self::empty("탁자", category);
-                for (n, v) in [("폭", 1200.0), ("깊이", 700.0), ("높이", 750.0), ("상판두께", 40.0), ("다리", 60.0)] { f.param(n, v); }
-                let x = f.add_symmetric(0, "폭");
-                let y = f.add_symmetric(1, "깊이");
-                let floor = f.add_plane(2, "바닥", "0");
-                let top = f.add_plane(2, "상단", "높이");
-                let under = f.add_plane(2, "상판 아래", "높이-상판두께");
-                let xl = f.add_plane(0, "왼쪽 다리 안", "-폭/2+다리");
-                let xr = f.add_plane(0, "오른쪽 다리 안", "폭/2-다리");
-                let yf = f.add_plane(1, "앞 다리 안", "-깊이/2+다리");
-                let yb = f.add_plane(1, "뒤 다리 안", "깊이/2-다리");
-                f.add_solid("상판", x, y, (under, top), false, Material::Wood);
+                let mut f = Self::empty("Table", category);
+                for (n, v) in [("Width", 1200.0), ("Depth", 700.0), ("Height", 750.0), ("TopThickness", 40.0), ("Leg", 60.0)] { f.param(n, v); }
+                let x = f.add_symmetric(0, "Width");
+                let y = f.add_symmetric(1, "Depth");
+                let floor = f.add_plane(2, "Floor", "0");
+                let top = f.add_plane(2, "Top Ref", "Height");
+                let under = f.add_plane(2, "Under Top", "Height-TopThickness");
+                let xl = f.add_plane(0, "Left Leg Inner", "-Width/2+Leg");
+                let xr = f.add_plane(0, "Right Leg Inner", "Width/2-Leg");
+                let yf = f.add_plane(1, "Front Leg Inner", "-Depth/2+Leg");
+                let yb = f.add_plane(1, "Back Leg Inner", "Depth/2-Leg");
+                f.add_solid("Top", x, y, (under, top), false, Material::Wood);
                 for (i, (lx, ly)) in [((x.0, xl), (y.0, yf)), ((xr, x.1), (y.0, yf)), ((x.0, xl), (yb, y.1)), ((xr, x.1), (yb, y.1))].into_iter().enumerate() {
-                    f.add_solid(&format!("다리 {}", i + 1), lx, ly, (floor, under), false, Material::Metal);
+                    f.add_solid(&format!("Leg {}", i + 1), lx, ly, (floor, under), false, Material::Metal);
                 }
                 f.types = vec![
-                    TypeDef { name: "1200 x 700".into(), values: vec![("폭".into(), 1200.0), ("깊이".into(), 700.0)] },
-                    TypeDef { name: "1800 x 900".into(), values: vec![("폭".into(), 1800.0), ("깊이".into(), 900.0)] },
+                    TypeDef { name: "1200 x 700".into(), values: vec![("Width".into(), 1200.0), ("Depth".into(), 700.0)] },
+                    TypeDef { name: "1800 x 900".into(), values: vec![("Width".into(), 1800.0), ("Depth".into(), 900.0)] },
                 ];
                 f
             }
             FamilyCategory::Door | FamilyCategory::Window => {
                 let door = category == FamilyCategory::Door;
-                let mut f = Self::empty(if door { "틀 문" } else { "틀 창" }, category);
-                for (n, v) in [("폭", if door { 900.0 } else { 1500.0 }), ("높이", if door { 2100.0 } else { 1200.0 }), ("틀폭", 50.0), ("틀깊이", 220.0)] { f.param(n, v); }
-                let x = f.add_symmetric(0, "폭");
-                let y = f.add_symmetric(1, "틀깊이");
-                let z0 = f.add_plane(2, "씰", "0");
-                let z1 = f.add_plane(2, "인방", "높이");
-                let ix = (f.add_plane(0, "안쪽 왼쪽", "-폭/2+틀폭"), f.add_plane(0, "안쪽 오른쪽", "폭/2-틀폭"));
-                let iz = (f.add_plane(2, "안쪽 아래", if door { "0" } else { "틀폭" }), f.add_plane(2, "안쪽 위", "높이-틀폭"));
+                let mut f = Self::empty(if door { "Framed Door" } else { "Framed Window" }, category);
+                for (n, v) in [("Width", if door { 900.0 } else { 1500.0 }), ("Height", if door { 2100.0 } else { 1200.0 }), ("FrameWidth", 50.0), ("FrameDepth", 220.0)] { f.param(n, v); }
+                let x = f.add_symmetric(0, "Width");
+                let y = f.add_symmetric(1, "FrameDepth");
+                let z0 = f.add_plane(2, "Sill", "0");
+                let z1 = f.add_plane(2, "Head", "Height");
+                let ix = (f.add_plane(0, "Inner Left", "-Width/2+FrameWidth"), f.add_plane(0, "Inner Right", "Width/2-FrameWidth"));
+                let iz = (f.add_plane(2, "Inner Bottom", if door { "0" } else { "FrameWidth" }), f.add_plane(2, "Inner Top", "Height-FrameWidth"));
                 let leaf = f.add_symmetric(1, "40");
-                f.add_solid("틀", x, y, (z0, z1), false, Material::White);
-                f.add_solid("개구부", ix, y, iz, true, Material::White);
-                f.add_solid(if door { "문짝" } else { "유리" }, ix, leaf, iz, false, if door { Material::Wood } else { Material::Glass });
+                f.add_solid("Frame", x, y, (z0, z1), false, Material::White);
+                f.add_solid("Opening Void", ix, y, iz, true, Material::White);
+                f.add_solid(if door { "Panel" } else { "Glass" }, ix, leaf, iz, false, if door { Material::Wood } else { Material::Glass });
                 let sizes: &[(f64, f64)] = if door { &[(900.0, 2100.0), (1000.0, 2300.0)] } else { &[(1500.0, 1200.0), (2400.0, 1500.0)] };
-                f.types = sizes.iter().map(|(w, h)| TypeDef { name: format!("{w:.0} x {h:.0}"), values: vec![("폭".into(), *w), ("높이".into(), *h)] }).collect();
+                f.types = sizes.iter().map(|(w, h)| TypeDef { name: format!("{w:.0} x {h:.0}"), values: vec![("Width".into(), *w), ("Height".into(), *h)] }).collect();
                 f
             }
         }
@@ -306,16 +307,16 @@ impl Family {
 
     /// 프로젝트에 로드하기 전 확인
     pub fn validate(&self) -> Result<(), String> {
-        if self.name.trim().is_empty() { return Err("패밀리 이름이 없습니다".into()); }
-        if self.types.is_empty() { return Err("유형이 하나 이상 필요합니다".into()); }
+        if self.name.trim().is_empty() { return Err(tr("Family name is empty", "패밀리 이름이 없습니다").into()); }
+        if self.types.is_empty() { return Err(tr("At least one type is required", "유형이 하나 이상 필요합니다").into()); }
         for (i, p) in self.params.iter().enumerate() {
-            if self.params[..i].iter().any(|q| q.name == p.name) { return Err(format!("파라미터 이름 중복: {}", p.name)); }
+            if self.params[..i].iter().any(|q| q.name == p.name) { return Err(trf!("Duplicate parameter name: {}", "파라미터 이름 중복: {}", p.name)); }
         }
         for t in &self.types {
-            if self.blocks(Some(t))?.is_empty() { return Err(format!("{}: 형상이 없습니다", t.name)); }
+            if self.blocks(Some(t))?.is_empty() { return Err(trf!("{}: no geometry", "{}: 형상이 없습니다", t.name)); }
             if self.category != FamilyCategory::Component {
                 let v = self.values(Some(t))?;
-                if !["폭", "높이"].iter().all(|n| v.get(*n).is_some_and(|x| *x >= 10.0)) { return Err("문·창은 '폭'과 '높이' 파라미터가 필요합니다".into()); }
+                if ![["Width", "폭"], ["Height", "높이"]].iter().all(|n| n.iter().any(|n| v.get(*n).is_some_and(|x| *x >= 10.0))) { return Err(tr("Doors and windows need 'Width' and 'Height' parameters", "문·창은 '폭'과 '높이' 파라미터가 필요합니다").into()); }
             }
         }
         Ok(())
@@ -331,10 +332,10 @@ impl Family {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        if value["format"] != "giteul-family" { return Err("기틀 패밀리 파일이 아닙니다".into()); }
-        if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 { return Err("더 새로운 버전에서 저장한 파일입니다".into()); }
+        if value["format"] != "giteul-family" { return Err(tr("Not a Giteul family file", "기틀 패밀리 파일이 아닙니다").into()); }
+        if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 { return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into()); }
         let f: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        if f.planes.iter().any(|p| p.axis > 2) { return Err("참조 평면 데이터 오류".into()); }
+        if f.planes.iter().any(|p| p.axis > 2) { return Err(tr("Invalid reference plane data", "참조 평면 데이터 오류").into()); }
         Ok(f)
     }
 }
@@ -345,19 +346,19 @@ mod tests {
 
     #[test]
     fn formulas() {
-        let mut look = |n: &str| if n == "폭" { Ok(900.0) } else { Err("없음".into()) };
-        assert_eq!(evaluate("폭*2 + 10", &mut look), Ok(1810.0));
-        assert_eq!(evaluate("-(폭 - 100)/2", &mut look), Ok(-400.0));
-        assert!(evaluate("폭/0", &mut look).is_err());
-        assert!(evaluate("폭 +", &mut look).is_err());
-        assert!(evaluate("높이", &mut look).is_err());
+        let mut look = |n: &str| if n == "Width" { Ok(900.0) } else { Err("없음".into()) };
+        assert_eq!(evaluate("Width*2 + 10", &mut look), Ok(1810.0));
+        assert_eq!(evaluate("-(Width - 100)/2", &mut look), Ok(-400.0));
+        assert!(evaluate("Width/0", &mut look).is_err());
+        assert!(evaluate("Width +", &mut look).is_err());
+        assert!(evaluate("Height", &mut look).is_err());
     }
 
     #[test]
     fn formula_cycle_is_reported() {
         let mut f = Family::template(FamilyCategory::Component);
-        f.params[0].formula = "깊이".into();
-        f.params[1].formula = "폭".into();
+        f.params[0].formula = "Depth".into();
+        f.params[1].formula = "Width".into();
         assert!(f.values(None).is_err());
     }
 
