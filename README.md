@@ -81,3 +81,4 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - 난간(RL): 경로를 클릭하고 Enter.
 - 계단: 속성에서 With landings를 고르면 꺾이는 점마다 참이 생깁니다.
 - 경사 지붕은 직각으로 꺾인 ㄱ·ㄷ·T자 경계도 지원합니다.
+- Modify 탭: Array(AR), Trim to Corner(TR), Split(SL), Offset(OF). 벽 편집은 직선 벽만 지원합니다.

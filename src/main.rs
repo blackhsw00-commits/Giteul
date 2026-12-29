@@ -11,6 +11,7 @@ mod docs;
 mod schedule;
 mod roof;
 mod annotate;
+mod modify;
 mod view;
 
 use crate::i18n::{tr, trf};
@@ -157,7 +158,7 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror }
+enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset }
 
 impl Tool {
     fn label(self) -> &'static str {
@@ -165,7 +166,8 @@ impl Tool {
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
             Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Railing => tr("Railing (RL)", "난간 (RL)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
-            Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"),
+            Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"), Self::Array => tr("Array (AR)", "배열 (AR)"),
+            Self::Trim => tr("Trim to Corner (TR)", "모서리 정리 (TR)"), Self::Split => tr("Split (SL)", "분할 (SL)"), Self::Offset => tr("Offset (OF)", "간격띄우기 (OF)"),
         }
     }
     fn category(self) -> Option<Category> {
@@ -214,6 +216,8 @@ struct App {
     in_editor: bool,
     location: LocationLine,
     wall_height: Option<f64>,
+    array_count: usize,
+    offset_distance: f64,
     /// 꺾인 계단을 그리는 중인지
     turned_stair: bool,
     points: Vec<DVec2>,
@@ -273,6 +277,8 @@ impl App {
             in_editor: false,
             location: LocationLine::Center,
             turned_stair: false,
+            array_count: 3,
+            offset_distance: 1000.0,
             wall_height: None,
             points: vec![],
             typed: String::new(),
@@ -334,7 +340,7 @@ impl App {
                 self.open_view(ViewId::ThreeD);
             }
         }
-        if matches!(tool, Tool::Move | Tool::Copy | Tool::Rotate | Tool::Mirror) && self.selection.is_empty() {
+        if matches!(tool, Tool::Move | Tool::Copy | Tool::Rotate | Tool::Mirror | Tool::Array) && self.selection.is_empty() {
             self.message = tr("Select an element first", "먼저 객체를 선택하십시오").into();
             return;
         }
@@ -792,6 +798,52 @@ impl App {
                     self.message = tr("Click inside an area enclosed by walls", "벽으로 닫힌 영역 안을 클릭하십시오").into();
                 }
             }
+            Tool::Split | Tool::Offset => {
+                let Some(id) = self.wall_at(level, p) else {
+                    self.message = tr("Click a wall", "벽을 클릭하십시오").into();
+                    return;
+                };
+                let (tool, distance) = (self.tool, self.offset_distance);
+                let done = self.edit(|pr| if tool == Tool::Split { pr.split_wall(id, p) } else { pr.offset_wall(id, distance, p) });
+                self.message = done.err().unwrap_or_default();
+            }
+            Tool::Trim => {
+                let Some(id) = self.wall_at(level, p) else {
+                    self.message = tr("Click a wall", "벽을 클릭하십시오").into();
+                    return;
+                };
+                match last.and_then(|a| self.wall_at(level, a).map(|first| (first, a))) {
+                    Some((first, a)) => {
+                        // 실패하면 아무것도 바꾸지 않는다.
+                        let mut next = self.project.clone();
+                        match next.trim_corner(first, a, id, p) {
+                            Ok(()) => {
+                                self.edit(|pr| *pr = next);
+                                self.message.clear();
+                            }
+                            Err(e) => self.message = e,
+                        }
+                        self.points.clear();
+                    }
+                    None => self.points = vec![p],
+                }
+            }
+            Tool::Array => {
+                if let Some(a) = last {
+                    let (ids, step, count) = (self.selection.clone(), p - a, self.array_count);
+                    if step.length() >= 10.0 {
+                        self.edit(|pr| {
+                            for k in 1..count {
+                                let new = pr.duplicate(&ids);
+                                pr.transform(&new, |q| q + step * k as f64);
+                            }
+                        });
+                        self.set_tool(Tool::Select);
+                    }
+                } else {
+                    self.points.push(p);
+                }
+            }
             Tool::Move | Tool::Copy => {
                 if let Some(a) = last {
                     let d = p - a;
@@ -951,6 +1003,14 @@ impl App {
         None
     }
 
+    /// 점에서 가장 가까운 벽
+    fn wall_at(&self, level: u64, p: DVec2) -> Option<u64> {
+        let elevation = self.project.level(level)?.elevation;
+        self.project.elements.iter().filter(|e| matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation))
+            .filter_map(|e| self.project.wall_shape(e.id).map(|w| (e.id, w.curve.project(p).1 - w.half)))
+            .filter(|x| x.1 < 250.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    }
+
     fn visible_wall(&self, id: u64, elevation: f64) -> bool {
         self.project.wall_z(id).is_some_and(|(z0, z1)| z0 <= elevation + CUT_HEIGHT && z1 > elevation + 1.0)
     }
@@ -1057,6 +1117,10 @@ impl App {
                                 "RO" => Some(Action::SetTool(Tool::Rotate)),
                                 "MM" => Some(Action::SetTool(Tool::Mirror)),
                                 "MD" => Some(Action::SetTool(Tool::Select)),
+                                "AR" => Some(Action::SetTool(Tool::Array)),
+                                "TR" => Some(Action::SetTool(Tool::Trim)),
+                                "SL" => Some(Action::SetTool(Tool::Split)),
+                                "OF" => Some(Action::SetTool(Tool::Offset)),
                                 "DE" => Some(Action::Delete),
                                 "LL" => Some(Action::AddLevel),
                                 "ZF" | "ZE" => Some(Action::Fit),
@@ -1696,7 +1760,7 @@ impl App {
                     }
                 }
                 Tab::Modify => {
-                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror] {
+                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Trim, Tool::Split, Tool::Offset] {
                         tool_button(ui, t, actions);
                     }
                     if theme::tool(ui, false, tr("Delete (DE)", "삭제 (DE)")).clicked() {
@@ -1813,6 +1877,20 @@ impl App {
                     self.edit(|p| p.terrain = None);
                     self.tool = Tool::Select;
                 }
+            });
+            return;
+        }
+        if self.tool == Tool::Offset {
+            ui.horizontal(|ui| {
+                ui.label(tr("Offset distance", "간격띄우기 거리"));
+                ui.add(egui::DragValue::new(&mut self.offset_distance).range(10.0..=100000.0).speed(10.0).suffix(" mm"));
+            });
+            return;
+        }
+        if self.tool == Tool::Array {
+            ui.horizontal(|ui| {
+                ui.label(tr("Total count", "전체 개수"));
+                ui.add(egui::DragValue::new(&mut self.array_count).range(2..=100));
             });
             return;
         }
@@ -2144,6 +2222,12 @@ impl App {
             (Tool::Rotate, 0) => tr("Click the rotation center", "회전 중심을 클릭하십시오"),
             (Tool::Rotate, 1) => tr("Click the reference direction", "기준 방향을 클릭하십시오"),
             (Tool::Rotate, _) => tr("Click the target direction", "목표 방향을 클릭하십시오"),
+            (Tool::Array, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
+            (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),
+            (Tool::Trim, 0) => tr("Click the part of the first wall to keep", "첫 번째 벽의 남길 부분을 클릭하십시오"),
+            (Tool::Trim, _) => tr("Click the part of the second wall to keep", "두 번째 벽의 남길 부분을 클릭하십시오"),
+            (Tool::Split, _) => tr("Click a wall where to split it", "벽에서 나눌 위치를 클릭하십시오"),
+            (Tool::Offset, _) => tr("Click a wall on the side to offset to", "벽에서 띄울 방향 쪽을 클릭하십시오"),
             (Tool::Mirror, _) => tr("Click two points of the mirror axis", "대칭축의 두 점을 클릭하십시오"),
         }
     }
