@@ -94,3 +94,10 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - 임시 숨기기 HH, 격리 HI, 해제 HR. 고정 PN, 해제 UP. Ctrl+C/Ctrl+V, Modify > Paste to Level.
 - 문자 TX, 문·창 태그(View > Tag All), 거리·면적 측정 ME.
 - 바닥 개구부 SO(두 모서리 클릭, 직사각형). 경사로는 Stair 도구에서 유형을 Ramp로 바꿔 시작점과 끝점을 클릭합니다.
+
+### 곡선 벽 Trim, 그룹, IFC, 표면 무늬
+
+- Trim to Corner(TR)는 곡선 벽에도 적용됩니다.
+- 그룹: 여러 요소 선택 후 GP, 해제는 UG. 하나를 선택하면 그룹 전체가 선택됩니다.
+- File → Export IFC…: IFC4 파일로 내보냅니다. 지형은 제외됩니다.
+- 유형 편집의 Surface pattern: 벽돌, 타일, 나무, 콘크리트. 3D의 Solid, Consistent Colors에서 표시됩니다.

@@ -30,6 +30,7 @@ impl Project {
     /// `source`의 객체를 offset만큼 옮겨 붙인다. level을 주면 그 레벨에 맞춘다.
     /// 문·창은 호스트 벽이 함께 복사될 때만 따라온다.
     pub fn paste(&mut self, source: &Project, ids: &[u64], offset: DVec2, level: Option<u64>) -> Vec<u64> {
+        let ids = &source.expand(ids)[..];
         let walls: Vec<u64> = source.elements.iter().filter(|e| ids.contains(&e.id) && matches!(e.kind, Kind::Wall { .. })).map(|e| e.id).collect();
         let chosen: Vec<&Element> = source.elements.iter().filter(|e| match e.kind {
             Kind::Opening { host, .. } => walls.contains(&host),
@@ -81,6 +82,12 @@ impl Project {
         for h in holes {
             let id = self.take_id();
             self.holes.push(Hole { id, floor: map[&h.floor], min: h.min + offset, max: h.max + offset });
+        }
+        for g in &source.groups {
+            let copied: Vec<u64> = g.iter().filter_map(|id| map.get(id).copied()).filter(|id| new.contains(id)).collect();
+            if copied.len() > 1 {
+                self.groups.push(copied);
+            }
         }
         new
     }

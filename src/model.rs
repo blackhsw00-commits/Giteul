@@ -50,6 +50,9 @@ pub struct FamilyType {
     /// 지정하지 않으면 카테고리 기본색
     #[serde(default)]
     pub color: Option<[u8; 3]>,
+    /// 표면 무늬. 0 없음, 1 벽돌, 2 타일, 3 나무, 4 콘크리트
+    #[serde(default)]
+    pub pattern: u8,
 }
 
 /// 프로젝트 안에 저장되는 로드한 패밀리의 사본
@@ -159,6 +162,8 @@ pub struct Project {
     pub tags: bool,
     #[serde(default)]
     pub holes: Vec<Hole>,
+    #[serde(default)]
+    pub groups: Vec<Vec<u64>>,
 }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
@@ -448,7 +453,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -465,7 +470,7 @@ impl Project {
             (Roof, "Basic Roof", "Flat 250mm", 250.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
-            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0, color: None });
+            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0, color: None, pattern: 0 });
         }
         p.ensure_types();
         p
@@ -896,7 +901,7 @@ impl Project {
         ] {
             if !self.types.iter().any(|x| x.category == category && x.family == family) {
                 let id = self.take_id();
-                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0, color: None });
+                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0, color: None, pattern: 0 });
             }
         }
     }
@@ -1075,7 +1080,7 @@ impl Project {
             let sill = previous.iter().find(|t| t.id == id).map_or(if category == Category::Window { 900.0 } else { 0.0 }, |t| t.sill);
             self.types.push(FamilyType {
                 id, category, family: family.name.clone(), name: def.name.clone(), thickness: 0.0,
-                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid, color: previous.iter().find(|t| t.id == id).and_then(|t| t.color) });
+                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid, pattern: 0, color: previous.iter().find(|t| t.id == id).and_then(|t| t.color) });
             ids.push(id);
         }
         // 없어진 유형을 쓰던 객체는 첫 번째 유형으로 바꾼다.
@@ -1096,6 +1101,10 @@ impl Project {
         self.notes.retain(|n| !ids.contains(&n.id));
         let elements = &self.elements;
         self.holes.retain(|h| !ids.contains(&h.id) && elements.iter().any(|e| e.id == h.floor));
+        for g in &mut self.groups {
+            g.retain(|id| elements.iter().any(|e| e.id == *id));
+        }
+        self.groups.retain(|g| g.len() > 1);
     }
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.

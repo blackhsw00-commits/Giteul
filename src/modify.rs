@@ -2,6 +2,7 @@
 
 use crate::i18n::tr;
 use crate::model::*;
+use crate::curve::Curve;
 use glam::DVec2;
 
 fn pinned() -> String { tr("The element is pinned", "고정된 객체입니다").into() }
@@ -107,26 +108,50 @@ impl Project {
         Ok(())
     }
 
-    /// 두 벽을 연장하거나 잘라 모서리를 만든다. 클릭한 쪽이 남는다.
+    /// 두 벽을 연장하거나 잘라 모서리를 만든다. 클릭한 쪽이 남는다. 곡선 벽도 지원한다.
     pub fn trim_corner(&mut self, first: u64, keep_first: DVec2, second: u64, keep_second: DVec2) -> Result<(), String> {
-        let ((a, b), (c, d)) = (self.straight(first)?, self.straight(second)?);
-        let det = (b - a).perp_dot(d - c);
-        if first == second || det.abs() < 1e-3 {
-            return Err(tr("The walls are parallel", "두 벽이 평행합니다").into());
-        }
-        let x = a + (b - a) * ((c - a).perp_dot(d - c) / det);
+        let (c1, c2) = (self.wall_curve(first)?.0, self.wall_curve(second)?.0);
+        let found = if first == second { vec![] } else { intersections(&c1, &c2) };
+        // 두 벽의 끝에서 가장 가까운 교점을 모서리로 쓴다.
+        let cost = |x: &DVec2| c1.a.distance(*x).min(c1.b.distance(*x)) + c2.a.distance(*x).min(c2.b.distance(*x));
+        let Some(x) = found.into_iter().min_by(|p, q| cost(p).total_cmp(&cost(q))) else {
+            return Err(tr("The walls do not meet", "두 벽이 만나지 않습니다").into());
+        };
         if self.movable(&[first, second]).len() < 2 {
             return Err(pinned());
         }
-        for (id, from, to, keep) in [(first, a, b, keep_first), (second, c, d, keep_second)] {
-            let dir = (to - from).normalize();
-            let (na, nb) = if (keep - x).dot(dir) < 0.0 { (from, x) } else { (x, to) };
-            if na.distance(nb) < 10.0 || (nb - na).dot(dir) <= 0.0 {
-                return Err(tr("Click the part of each wall to keep", "각 벽에서 남길 쪽을 클릭하십시오").into());
-            }
-            self.set_ends(id, na, nb);
+        let keep_error = || tr("Click the part of each wall to keep", "각 벽에서 남길 쪽을 클릭하십시오").to_string();
+        let a = trimmed(&c1, keep_first, x).ok_or_else(keep_error)?;
+        let b = trimmed(&c2, keep_second, x).ok_or_else(keep_error)?;
+        for (id, old, new) in [(first, c1, a), (second, c2, b)] {
+            if old.is_arc() { self.set_arc(id, old, new); } else { self.set_ends(id, new.a, new.b); }
         }
         Ok(())
+    }
+
+    /// 같은 원 위에서 호의 양 끝을 바꾼다. 문·창은 제자리에 두고, 벽 밖으로 나가면 지운다.
+    fn set_arc(&mut self, id: u64, old: Curve, new: Curve) {
+        let Some(before) = self.wall_shape(id).map(|w| w.curve) else { return };
+        let openings: Vec<(u64, DVec2)> = self.elements.iter().filter_map(|e| match e.kind {
+            Kind::Opening { host, along, .. } if host == id => Some((e.id, before.point(along))),
+            _ => None,
+        }).collect();
+        if let Some(Kind::Wall { a, b, bulge, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
+            (*a, *b, *bulge) = (new.a, new.b, new.bulge);
+        }
+        debug_assert!(old.is_arc());
+        let Some(after) = self.wall_shape(id).map(|w| w.curve) else { return };
+        let mut lost = Vec::new();
+        for (opening, point) in openings {
+            let (s, distance) = after.project(point);
+            let width = self.element(opening).and_then(|e| self.ty(e.type_id)).map_or(0.0, |t| t.width);
+            if distance > 1.0 || s < width / 2.0 || s > after.length() - width / 2.0 {
+                lost.push(opening);
+            } else if let Some(Kind::Opening { along, .. }) = self.element_mut(opening).map(|e| &mut e.kind) {
+                *along = s;
+            }
+        }
+        self.elements.retain(|e| !lost.contains(&e.id));
     }
 
     fn wall_curve(&self, id: u64) -> Result<(crate::curve::Curve, crate::curve::Curve), String> {
@@ -198,6 +223,62 @@ impl Project {
     }
 }
 
+/// 두 직선·원의 교점 (벽의 연장선 포함)
+fn intersections(p: &Curve, q: &Curve) -> Vec<DVec2> {
+    match (p.is_arc(), q.is_arc()) {
+        (false, false) => {
+            let (d, e) = (p.b - p.a, q.b - q.a);
+            let det = d.perp_dot(e);
+            if det.abs() < 1e-3 { vec![] } else { vec![p.a + d * ((q.a - p.a).perp_dot(e) / det)] }
+        }
+        (false, true) => line_circle(p, q),
+        (true, false) => line_circle(q, p),
+        (true, true) => {
+            let (c, d, r, t) = (p.center(), q.center(), p.radius(), q.radius());
+            let gap = c.distance(d);
+            if gap < 1e-6 || gap > r + t + 1e-6 || gap < (r - t).abs() - 1e-6 { return vec![]; }
+            let along = (r * r - t * t + gap * gap) / (2.0 * gap);
+            let high = (r * r - along * along).max(0.0).sqrt();
+            let u = (d - c) / gap;
+            vec![c + u * along + u.perp() * high, c + u * along - u.perp() * high]
+        }
+    }
+}
+
+fn line_circle(line: &Curve, arc: &Curve) -> Vec<DVec2> {
+    let u = (line.b - line.a).normalize_or_zero();
+    let foot = line.a + u * (arc.center() - line.a).dot(u);
+    let inside = arc.radius().powi(2) - foot.distance_squared(arc.center());
+    if inside < -1.0 { return vec![]; }
+    let h = inside.max(0.0).sqrt();
+    vec![foot + u * h, foot - u * h]
+}
+
+/// x에서 잘랐을 때 keep 쪽에 남는 곡선
+fn trimmed(c: &Curve, keep: DVec2, x: DVec2) -> Option<Curve> {
+    if !c.is_arc() {
+        let dir = (c.b - c.a).normalize_or_zero();
+        let (a, b) = if (keep - x).dot(dir) < 0.0 { (c.a, x) } else { (x, c.b) };
+        return (a.distance(b) >= 10.0 && (b - a).dot(dir) > 0.0).then_some(Curve { a, b, bulge: 0.0 });
+    }
+    use std::f64::consts::TAU;
+    let (center, sign) = (c.center(), c.bulge.signum());
+    let turn = |p: DVec2| ((c.a - center).angle_to(p - center) * sign).rem_euclid(TAU);
+    let sweep = 4.0 * c.bulge.abs().atan();
+    let (at, kept) = (turn(x), c.project(keep).0 / c.length() * sweep);
+    let (from, to) = if at <= sweep {
+        if kept < at { (0.0, at) } else { (at, sweep) }
+    } else if at - sweep <= TAU - at {
+        (0.0, at)
+    } else {
+        (at - TAU, sweep)
+    };
+    let new = to - from;
+    if new * c.radius() < 10.0 || new > TAU - 0.05 { return None; }
+    let point = |t: f64| center + DVec2::from_angle(t * sign).rotate(c.a - center);
+    Some(Curve { a: point(from), b: point(to), bulge: sign * (new / 4.0).tan() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,7 +300,6 @@ mod tests {
 
     #[test]
     fn curved_walls_split_and_offset() {
-        use crate::curve::Curve;
         let mut p = Project::new();
         let w = wall(&mut p, (-2000.0, 0.0), (2000.0, 0.0));
         if let Some(Kind::Wall { bulge, .. }) = p.element_mut(w).map(|e| &mut e.kind) {
@@ -262,5 +342,21 @@ mod tests {
         assert!(p.split_wall(w, DVec2::new(4000.0, 0.0)).is_err());
         let new = p.split_wall(w, DVec2::new(2000.0, 0.0)).unwrap();
         assert!(matches!(p.element(door).unwrap().kind, Kind::Opening { host, along, .. } if host == new && along == 2000.0));
+    }
+
+    #[test]
+    fn trim_curved_wall_to_a_straight_wall() {
+        let mut p = Project::new();
+        let arc = wall(&mut p, (-2000.0, 0.0), (2000.0, 0.0));
+        if let Some(Kind::Wall { bulge, .. }) = p.element_mut(arc).map(|e| &mut e.kind) {
+            *bulge = 1.0; // 아래로 볼록한 반원
+        }
+        let line = wall(&mut p, (0.0, -3000.0), (0.0, -500.0));
+        p.trim_corner(arc, DVec2::new(-2000.0, 0.0), line, DVec2::new(0.0, -2500.0)).unwrap();
+        let Kind::Wall { a, b, bulge, .. } = p.element(arc).unwrap().kind else { unreachable!() };
+        assert!(a.distance(DVec2::new(-2000.0, 0.0)) < 1e-6);
+        assert!(b.distance(DVec2::new(0.0, -2000.0)) < 1e-6);
+        assert!((Curve { a, b, bulge }.radius() - 2000.0).abs() < 1e-6);
+        assert!(p.straight(line).unwrap().1.distance(DVec2::new(0.0, -2000.0)) < 1e-6);
     }
 }

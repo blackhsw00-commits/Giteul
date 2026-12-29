@@ -131,19 +131,53 @@ impl Camera3D {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct Vertex { pos: [f32; 3], color: [f32; 3] }
+pub struct Vertex { pos: [f32; 3], color: [f32; 3], pattern: f32 }
 
 const SHADER: &str = "
 struct U { view_proj: mat4x4<f32>, gamma: vec4<f32>, lo: vec4<f32>, hi: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
-struct Out { @builtin(position) pos: vec4<f32>, @location(0) color: vec3<f32>, @location(1) world: vec3<f32> };
-@vertex fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec3<f32>) -> Out {
-    return Out(u.view_proj * vec4<f32>(pos, 1.0), color, pos);
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) color: vec3<f32>, @location(1) world: vec3<f32>, @location(2) pattern: f32 };
+@vertex fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec3<f32>, @location(2) pattern: f32) -> Out {
+    return Out(u.view_proj * vec4<f32>(pos, 1.0), color, pos, pattern);
+}
+fn hash(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453); }
+// 줄눈 폭 w 안쪽이면 1
+fn joint(x: f32, size: f32, w: f32) -> f32 { return step(fract(x / size) * size, w); }
+// uv는 mm 단위의 면 좌표
+fn surface(kind: i32, uv: vec2<f32>) -> f32 {
+    if (kind == 1) {
+        let row = floor(uv.y / 75.0);
+        let x = uv.x + (row - 2.0 * floor(row / 2.0)) * 105.0;
+        let mortar = max(joint(uv.y, 75.0, 10.0), joint(x, 210.0, 10.0));
+        return mix(0.9 + 0.14 * hash(vec2<f32>(floor(x / 210.0), row)), 1.25, mortar);
+    }
+    if (kind == 2) {
+        let mortar = max(joint(uv.x, 600.0, 8.0), joint(uv.y, 600.0, 8.0));
+        return mix(0.96 + 0.08 * hash(floor(uv / 600.0)), 0.7, mortar);
+    }
+    if (kind == 3) {
+        let row = floor(uv.y / 150.0);
+        let x = uv.x + hash(vec2<f32>(row, 1.0)) * 1800.0;
+        let seam = max(joint(uv.y, 150.0, 5.0), joint(x, 1800.0, 5.0));
+        let grain = 0.05 * sin(uv.y * 0.21 + 2.0 * sin(x * 0.006 + row));
+        return mix(0.9 + 0.18 * hash(vec2<f32>(floor(x / 1800.0), row)) + grain, 0.6, seam);
+    }
+    if (kind == 4) { return 0.93 + 0.14 * hash(floor(uv / 25.0)); }
+    return 1.0;
 }
 @fragment fn fs(i: Out) -> @location(0) vec4<f32> {
     // 단면 상자 밖은 그리지 않는다.
     if (u.lo.w > 0.5 && (any(i.world < u.lo.xyz) || any(i.world > u.hi.xyz))) { discard; }
-    return vec4<f32>(pow(i.color, vec3<f32>(u.gamma.x)), 1.0);
+    // 면의 방향을 구해 벽은 (길이, 높이), 바닥은 (X, Y)로 무늬를 입힌다.
+    let n = abs(normalize(cross(dpdx(i.world), dpdy(i.world))));
+    // 화면 좌표는 카메라 중심 기준이므로 원래 위치로 되돌려야 무늬가 움직이지 않는다.
+    let p = i.world + u.gamma.yzw;
+    var uv = p.xy;
+    if (n.z < 0.7) { uv = vec2<f32>(select(p.x, p.y, n.x > n.y), p.z); }
+    // 멀리 있는 면은 무늬를 흐리게 해 물결무늬를 막는다.
+    let pixel = max(length(dpdx(uv)), length(dpdy(uv)));
+    let shade = mix(surface(i32(round(i.pattern)), uv), 1.0, smoothstep(10.0, 45.0, pixel));
+    return vec4<f32>(pow(min(i.color * shade, vec3<f32>(1.0)), vec3<f32>(u.gamma.x)), 1.0);
 }
 ";
 
@@ -187,7 +221,7 @@ pub fn init_gpu(state: &egui_wgpu::RenderState) {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32],
                 })],
             },
             primitive: wgpu::PrimitiveState { topology, ..Default::default() },
@@ -243,7 +277,7 @@ fn base_color(c: Category) -> [f32; 3] {
     }
 }
 
-pub struct Scene { matrix: [f32; 16], clip: [f32; 8], triangles: Vec<Vertex>, lines: Vec<Vertex> }
+pub struct Scene { origin: [f32; 3], matrix: [f32; 16], clip: [f32; 8], triangles: Vec<Vertex>, lines: Vec<Vertex> }
 
 /// 현재 모델을 GPU에 보낼 꼭짓점으로 바꾼다.
 pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u64], settings: &ViewSettings, hidden: &HashSet<u64>) -> Scene {
@@ -254,15 +288,17 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
         let (lo, hi) = (lo - cam.target, hi - cam.target);
         clip = [lo.x as f32, lo.y as f32, lo.z as f32, 1.0, hi.x as f32, hi.y as f32, hi.z as f32, 0.0];
     }
-    let mut scene = Scene { matrix: m.to_cols_array().map(|v| v as f32), clip, triangles: vec![], lines: vec![] };
+    let mut scene = Scene { origin: cam.target.to_array().map(|v| v as f32), matrix: m.to_cols_array().map(|v| v as f32), clip, triangles: vec![], lines: vec![] };
     let light = DVec3::new(-0.4, -0.65, 0.65).normalize();
     let rel = |p: DVec3, color| {
         let q = p - cam.target;
-        Vertex { pos: [q.x as f32, q.y as f32, q.z as f32], color }
+        Vertex { pos: [q.x as f32, q.y as f32, q.z as f32], color, pattern: 0.0 }
     };
     // 유형에 지정한 색
     let painted: std::collections::HashMap<u64, [f32; 3]> = project.elements.iter()
         .filter_map(|e| project.ty(e.type_id).and_then(|t| t.color).map(|c| (e.id, c.map(|v| v as f32 / 255.0)))).collect();
+    let patterns: std::collections::HashMap<u64, f32> = project.elements.iter()
+        .filter_map(|e| project.ty(e.type_id).filter(|t| t.pattern > 0).map(|t| (e.id, t.pattern as f32))).collect();
     // 선과 면의 색
     let ink = if style == Style::Wireframe { [0.80, 0.80, 0.83] } else { [0.08, 0.08, 0.09] };
     let prisms: Vec<Prism> = project.prisms().into_iter().filter(|s| !hidden.contains(&s.owner)).collect();
@@ -283,7 +319,11 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
                         base.map(|c| (c * k).min(1.0))
                     }
                 };
-                scene.triangles.push(rel(p, color));
+                let mut vertex = rel(p, color);
+                if !selected && s.material.is_none() && style != Style::HiddenLine {
+                    vertex.pattern = patterns.get(&s.owner).copied().unwrap_or(0.0);
+                }
+                scene.triangles.push(vertex);
             }
         }
         let edge = if selected { if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] } } else { ink };
@@ -429,6 +469,7 @@ impl egui_wgpu::CallbackTrait for Scene {
             let mut uniform = [0f32; 20];
             uniform[..16].copy_from_slice(&self.matrix);
             uniform[16] = gpu.gamma;
+            uniform[17..20].copy_from_slice(&self.origin);
             let mut all = [0f32; 28];
             all[..20].copy_from_slice(&uniform);
             all[20..].copy_from_slice(&self.clip);

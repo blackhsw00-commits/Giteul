@@ -14,6 +14,8 @@ mod roof;
 mod annotate;
 mod modify;
 mod clip;
+mod group;
+mod ifc;
 mod hole;
 mod sheet;
 mod view;
@@ -194,7 +196,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -571,6 +573,27 @@ impl App {
             }
             Action::Unhide => self.hidden.clear(),
             Action::ToggleTags => self.edit(|p| p.tags = !p.tags),
+            Action::ExportIfc => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name("model.ifc").save_file() {
+                    self.message = match std::fs::write(&path, ifc::export(&self.project)) {
+                        Ok(()) => tr("Exported", "내보냈습니다").into(),
+                        Err(e) => e.to_string(),
+                    };
+                }
+            }
+            Action::Group => {
+                let ids = self.selection.clone();
+                if self.edit(|p| p.group(&ids)) {
+                    self.selection = self.project.expand(&ids);
+                    self.message = tr("Grouped", "그룹으로 묶었습니다").into();
+                } else {
+                    self.message = tr("Select two or more elements", "요소를 두 개 이상 선택하십시오").into();
+                }
+            }
+            Action::Ungroup => {
+                let ids = self.selection.clone();
+                self.edit(|p| p.ungroup(&ids));
+            }
             Action::Pin | Action::Unpin => {
                 let (ids, pin) = (self.selection.clone(), matches!(action, Action::Pin));
                 self.edit(|p| {
@@ -1310,6 +1333,8 @@ impl App {
                                 "HH" => Some(Action::Hide),
                                 "HI" => Some(Action::Isolate),
                                 "HR" => Some(Action::Unhide),
+                                "GP" => Some(Action::Group),
+                                "UG" => Some(Action::Ungroup),
                                 "PN" => Some(Action::Pin),
                                 "UP" => Some(Action::Unpin),
                                 "AR" => Some(Action::SetTool(Tool::Array)),
@@ -1624,22 +1649,24 @@ impl App {
                         found.extend(self.project.notes.iter().filter(|n| n.level == level && inside(&[n.position])).map(|n| n.id));
                         found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
                         found.retain(|id| !self.hidden.contains(id));
-                        self.selection = found;
+                        self.selection = self.project.expand(&found);
                         self.box_start = None;
                     }
                 }
                 if response.clicked() {
                     self.dim_edit = None;
                     let found = raw.and_then(|p| self.hit(level, p, tol));
+                    let members = found.map(|id| self.project.expand(&[id]));
                     match found {
                         Some(id) if shift || ctrl => {
-                            if let Some(i) = self.selection.iter().position(|s| *s == id) {
-                                self.selection.remove(i);
+                            let members = members.unwrap_or_default();
+                            if self.selection.contains(&id) {
+                                self.selection.retain(|s| !members.contains(s));
                             } else {
-                                self.selection.push(id);
+                                self.selection.extend(members);
                             }
                         }
-                        Some(id) => self.selection = vec![id],
+                        Some(_) => self.selection = members.unwrap_or_default(),
                         None => self.selection.clear(),
                     }
                 }
@@ -1969,7 +1996,7 @@ impl App {
         let tool = self.tool;
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
-                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
+                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
                     if ui.button(label).clicked() {
                         actions.push(a);
                         ui.close();
@@ -2066,7 +2093,7 @@ impl App {
                         tool_button(ui, t, actions);
                     }
                     for (label, a) in [(tr("Delete (DE)", "삭제 (DE)"), Action::Delete), (tr("Copy to Clipboard (Ctrl+C)", "클립보드에 복사 (Ctrl+C)"), Action::Copy), (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
-                        (tr("Pin (PN)", "고정 (PN)"), Action::Pin), (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin), (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide), (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate), (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide)] {
+                        (tr("Pin (PN)", "고정 (PN)"), Action::Pin), (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin), (tr("Group (GP)", "그룹 (GP)"), Action::Group), (tr("Ungroup (UG)", "그룹 해제 (UG)"), Action::Ungroup), (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide), (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate), (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide)] {
                         if theme::tool(ui, false, label).clicked() {
                             actions.push(a);
                         }
@@ -2150,6 +2177,12 @@ impl App {
                 }
                 if let Some(c) = &mut t.color {
                     ui.color_edit_button_srgb(c);
+                }
+            });
+            let names = [tr("None", "없음"), tr("Brick", "벽돌"), tr("Tile", "타일"), tr("Wood", "나무"), tr("Concrete", "콘크리트")];
+            egui::ComboBox::from_label(tr("Surface pattern", "표면 무늬")).selected_text(names[(t.pattern as usize).min(4)]).show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut t.pattern, i as u8, *name);
                 }
             });
             if ui.button(tr("Duplicate Type", "유형 복제")).clicked() {
