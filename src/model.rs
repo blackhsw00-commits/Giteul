@@ -4,6 +4,7 @@
 use crate::i18n::{tr};
 use crate::curve::Curve;
 use crate::family::{Family, FamilyCategory, Material};
+use crate::terrain::{self, Terrain};
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -13,12 +14,12 @@ const JOIN_TOL: f64 = 1.0;
 const UNDO_LIMIT: usize = 200;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category { Wall, Door, Window, Floor, Roof, Component }
+pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad }
 
 impl Category {
-    pub const ALL: [Category; 6] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component];
+    pub const ALL: [Category; 7] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad];
     pub fn label(self) -> &'static str {
-        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Component => tr("Furniture/Generic", "가구·일반") }
+        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Component => tr("Furniture/Generic", "가구·일반") }
     }
 }
 
@@ -77,6 +78,8 @@ pub enum Kind {
     Opening { host: u64, along: f64, sill: f64, flip: bool, hand: bool },
     Floor { level: u64, offset: f64, points: Vec<DVec2> },
     Roof { level: u64, offset: f64, points: Vec<DVec2> },
+    /// 건물 패드: 경계 안의 지형을 패드 아랫면 높이로 만든다.
+    Pad { level: u64, offset: f64, points: Vec<DVec2> },
     /// 가구 등 배치 구성요소. angle은 라디안.
     Component { level: u64, offset: f64, position: DVec2, angle: f64 },
 }
@@ -96,6 +99,8 @@ pub struct Project {
     pub elements: Vec<Element>,
     #[serde(default)]
     pub families: Vec<LoadedFamily>,
+    #[serde(default)]
+    pub terrain: Option<Terrain>,
 }
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
@@ -281,7 +286,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None,
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -296,6 +301,7 @@ impl Project {
             (Window, "Fixed Window", "600 x 600", 0.0, 600.0, 600.0, 1500.0),
             (Floor, "Floor", "Generic 150mm", 150.0, 0.0, 0.0, 0.0),
             (Roof, "Basic Roof", "Flat 250mm", 250.0, 0.0, 0.0, 0.0),
+            (Pad, "Building Pad", "Generic 300mm", 300.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
             p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0 });
@@ -508,6 +514,10 @@ impl Project {
                     let bottom = self.elevation(*level) + offset;
                     out.push(Prism::new(e.id, category, points.clone(), bottom, bottom + t.thickness));
                 }
+                Kind::Pad { level, offset, points } => {
+                    let top = self.elevation(*level) + offset;
+                    out.push(Prism::new(e.id, category, points.clone(), top - t.thickness, top));
+                }
                 Kind::Component { level, offset, position, angle } => {
                     let dir = DVec2::from_angle(*angle);
                     out.extend(self.family_prisms(e.id, t, *position, dir, dir.perp(), self.elevation(*level) + offset));
@@ -683,7 +693,7 @@ impl Project {
                     *b = f(*b);
                     if mirrored { *bulge = -*bulge; }
                 }
-                Kind::Floor { points, .. } | Kind::Roof { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
+                Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
                 // 대칭하면 벽의 왼쪽과 오른쪽이 바뀌므로 방향도 뒤집는다.
                 Kind::Opening { host, flip, .. } if mirrored && ids.contains(host) => *flip = !*flip,
                 Kind::Component { position, angle, .. } if ids.contains(&e.id) => {
@@ -733,6 +743,30 @@ impl Project {
                 if wb.distance(b) < JOIN_TOL { *wb = new_b; }
             }
         }
+    }
+
+    /// 건물 패드를 반영한 지형 높이. 패드 둘레 한 칸까지 패드 아랫면으로 맞춘다.
+    pub fn ground(&self) -> Option<std::borrow::Cow<'_, [f32]>> {
+        let terrain = self.terrain.as_ref().filter(|t| t.valid())?;
+        let mut heights = std::borrow::Cow::Borrowed(terrain.heights.as_slice());
+        for e in &self.elements {
+            let Kind::Pad { level, offset, points } = &e.kind else { continue };
+            let Some(t) = self.ty(e.type_id) else { continue };
+            let z = (self.elevation(*level) + offset - t.thickness) as f32;
+            let reach = terrain::SPACING * 1.5;
+            let (lo, hi) = points.iter().fold((DVec2::MAX, DVec2::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+            for j in 0..=terrain::CELLS {
+                for i in 0..=terrain::CELLS {
+                    let p = terrain::position(i, j);
+                    if p.x < lo.x - reach || p.y < lo.y - reach || p.x > hi.x + reach || p.y > hi.y + reach { continue; }
+                    let n = points.len();
+                    if point_in_polygon(p, points) || (0..n).any(|k| segment_distance(p, points[k], points[(k + 1) % n]) < reach) {
+                        heights.to_mut()[j * (terrain::CELLS + 1) + i] = z;
+                    }
+                }
+            }
+        }
+        Some(heights)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -980,5 +1014,20 @@ mod tests {
         family.solids[0].segments = 6;
         let round = volume(&family);
         assert!(flat < round && round < sharp && flat > sharp * 0.9, "{flat} {round} {sharp}");
+    }
+
+    #[test]
+    fn building_pad_cuts_and_fills_terrain() {
+        let mut p = Project::new();
+        p.terrain = Some(Terrain::generate(5, 6000.0));
+        let pad = type_id(&p, Category::Pad);
+        let level = p.levels[0].id;
+        p.add(pad, Kind::Pad { level, offset: 0.0, points: vec![v(-5000.0, -5000.0), v(5000.0, -5000.0), v(5000.0, 5000.0), v(-5000.0, 5000.0)] });
+        let ground = p.ground().unwrap();
+        for q in [v(0.0, 0.0), v(4999.0, 4999.0), v(-5000.0, 123.0)] {
+            assert!((Terrain::height_at(&ground, q).unwrap() + 300.0).abs() < 0.5);
+        }
+        // 원본 지형은 바뀌지 않는다.
+        assert_eq!(p.terrain, Some(Terrain::generate(5, 6000.0)));
     }
 }

@@ -5,11 +5,13 @@ mod editor;
 mod family;
 mod i18n;
 mod model;
+mod terrain;
 mod view;
 
 use crate::i18n::{tr, trf};
 use curve::Curve;
 use editor::Editor;
+use terrain::{Brush, Terrain};
 use family::{Family, FamilyCategory};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use eframe::egui_wgpu;
@@ -152,20 +154,21 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Grid, Move, Copy, Rotate, Mirror }
+enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Move, Copy, Rotate, Mirror }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
-            Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"),
+            Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
+            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"),
             Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"),
         }
     }
     fn category(self) -> Option<Category> {
         match self {
             Self::Wall => Some(Category::Wall), Self::Door => Some(Category::Door), Self::Window => Some(Category::Window),
-            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), _ => None,
+            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), Self::Pad => Some(Category::Pad), _ => None,
         }
     }
 }
@@ -174,7 +177,7 @@ impl Tool {
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, Sample, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily }
+enum Action { New, Sample, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -185,7 +188,15 @@ struct App {
     path: Option<PathBuf>,
     tool: Tool,
     selection: Vec<u64>,
-    chosen: [u64; 6],
+    chosen: [u64; 7],
+    brush: Brush,
+    brush_radius: f64,
+    /// 브러시 세기 (1~10)
+    brush_strength: f64,
+    /// 평탄화 목표 높이 (드래그를 시작한 지점)
+    flatten_target: Option<f64>,
+    seed: u64,
+    amplitude: f64,
     angle: f64,
     draw: DrawMode,
     /// 원호를 그릴 때 정해 둔 끝점
@@ -235,7 +246,13 @@ impl App {
             path: None,
             tool: Tool::Select,
             selection: vec![],
-            chosen: [0; 6],
+            chosen: [0; 7],
+            brush: Brush::Raise,
+            brush_radius: 8000.0,
+            brush_strength: 4.0,
+            flatten_target: None,
+            seed: 1,
+            amplitude: 6000.0,
             angle: 0.0,
             draw: DrawMode::Line,
             arc_end: None,
@@ -285,11 +302,28 @@ impl App {
                 self.reset_types();
             }
         }
+        if tool == Tool::Pad && self.project.types_of(Category::Pad).next().is_none() {
+            // 이전 버전에서 저장한 프로젝트에는 패드 유형이 없다.
+            self.edit(|p| {
+                let id = p.take_id();
+                p.types.push(FamilyType { id, category: Category::Pad, family: "Building Pad".into(), name: "Generic 300mm".into(), thickness: 300.0, width: 0.0, height: 0.0, sill: 0.0, source: 0 });
+            });
+            self.reset_types();
+        }
+        if tool == Tool::Sculpt {
+            if self.project.terrain.is_none() {
+                self.message = tr("Create a terrain first", "먼저 지형을 생성하십시오").into();
+                return;
+            }
+            if !matches!(self.view, ViewId::ThreeD) {
+                self.open_view(ViewId::ThreeD);
+            }
+        }
         if matches!(tool, Tool::Move | Tool::Copy | Tool::Rotate | Tool::Mirror) && self.selection.is_empty() {
             self.message = tr("Select an element first", "먼저 객체를 선택하십시오").into();
             return;
         }
-        if tool != Tool::Select && !matches!(self.view, ViewId::Plan(_)) {
+        if !matches!(tool, Tool::Select | Tool::Sculpt) && !matches!(self.view, ViewId::Plan(_)) {
             // 그리기와 수정 도구는 평면 뷰에서 작업한다.
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level));
@@ -446,6 +480,15 @@ impl App {
                     }
                 }
             }
+            Action::MakeTerrain => {
+                let terrain = Terrain::generate(self.seed, self.amplitude);
+                self.edit(|p| p.terrain = Some(terrain));
+                self.tool = Tool::Sculpt;
+                self.selection.clear();
+                self.open_view(ViewId::ThreeD);
+                self.cam3.target = glam::DVec3::ZERO;
+                self.cam3.distance = 120_000.0;
+            }
             Action::Cancel => {
                 if self.points.is_empty() {
                     self.tool = Tool::Select;
@@ -480,7 +523,7 @@ impl App {
 
     fn finish_sketch(&mut self) {
         let ViewId::Plan(level) = self.view else { return };
-        if !matches!(self.tool, Tool::Floor | Tool::Roof) {
+        if !matches!(self.tool, Tool::Floor | Tool::Roof | Tool::Pad) {
             return;
         }
         if let Err(e) = validate_boundary(&self.points) {
@@ -490,10 +533,10 @@ impl App {
         let points = std::mem::take(&mut self.points);
         let tool = self.tool;
         let type_id = self.chosen[tool.category().unwrap() as usize];
-        let kind = if tool == Tool::Floor {
-            Kind::Floor { level, offset: 0.0, points }
-        } else {
-            Kind::Roof { level, offset: 0.0, points }
+        let kind = match tool {
+            Tool::Floor => Kind::Floor { level, offset: 0.0, points },
+            Tool::Pad => Kind::Pad { level, offset: 0.0, points },
+            _ => Kind::Roof { level, offset: 0.0, points },
         };
         let id = self.edit(|p| p.add(type_id, kind));
         self.tool = Tool::Select;
@@ -558,7 +601,7 @@ impl App {
                     }
                 },
             },
-            Tool::Floor | Tool::Roof => match self.draw {
+            Tool::Floor | Tool::Roof | Tool::Pad => match self.draw {
                 DrawMode::Line => {
                     if self.points.len() >= 3 && self.points[0].distance(p) < 1.0 {
                         self.finish_sketch();
@@ -675,7 +718,7 @@ impl App {
                     ends.extend([*a, *b]);
                     mids.push(c.point(c.length() / 2.0));
                 }
-                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
+                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
                 Kind::Component { level: l, position, .. } if *l == level => ends.push(*position),
                 _ => {}
             }
@@ -749,7 +792,7 @@ impl App {
         }
         for e in self.project.elements.iter().rev() {
             match &e.kind {
-                Kind::Floor { level: l, points, .. } if *l == level && point_in_polygon(p, points) => return Some(e.id),
+                Kind::Floor { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level && point_in_polygon(p, points) => return Some(e.id),
                 Kind::Roof { level: l, points, .. } if *l == level => {
                     if (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) {
                         return Some(e.id);
@@ -853,6 +896,8 @@ impl App {
                                 "WN" => Some(Action::SetTool(Tool::Window)),
                                 "SB" => Some(Action::SetTool(Tool::Floor)),
                                 "RF" => Some(Action::SetTool(Tool::Roof)),
+                                "BP" => Some(Action::SetTool(Tool::Pad)),
+                                "TE" => Some(Action::SetTool(Tool::Sculpt)),
                                 "GR" => Some(Action::SetTool(Tool::Grid)),
                                 "CM" => Some(Action::SetTool(Tool::Component)),
                                 "MV" => Some(Action::SetTool(Tool::Move)),
@@ -918,6 +963,19 @@ impl App {
             y += step;
         }
 
+        // 지형 등고선 (1 m, 5 m마다 진하게)
+        if let Some(ground) = self.project.ground() {
+            for (interval, gray) in [(1000.0, 62), (5000.0, 96)] {
+                let stroke = Stroke::new(1.0, Color32::from_rgb(gray / 2, gray, gray / 2));
+                for [a, b] in terrain::contours(&ground, interval) {
+                    let (a, b) = (at(a), at(b));
+                    if rect.contains(a) || rect.contains(b) {
+                        painter.line_segment([a, b], stroke);
+                    }
+                }
+            }
+        }
+
         let selected = |id: u64| self.selection.contains(&id);
         let color = |id: u64| if selected(id) { BLUE } else { INK };
 
@@ -926,6 +984,7 @@ impl App {
             let (l, points, roof) = match &e.kind {
                 Kind::Floor { level: l, points, .. } => (*l, points, false),
                 Kind::Roof { level: l, points, .. } => (*l, points, true),
+                Kind::Pad { level: l, points, .. } => (*l, points, true),
                 _ => continue,
             };
             if l != level {
@@ -1058,7 +1117,7 @@ impl App {
                         };
                         let mut found: Vec<u64> = self.project.elements.iter().filter(|e| match &e.kind {
                             Kind::Wall { a, b, bulge, .. } => self.visible_wall(e.id, elevation) && inside(&Curve { a: *a, b: *b, bulge: *bulge }.points()),
-                            Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } => *l == level && inside(points),
+                            Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } => *l == level && inside(points),
                             Kind::Component { level: l, position, .. } => *l == level && inside(&[*position]),
                             Kind::Opening { host, along, .. } => self.visible_wall(*host, elevation)
                                 && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.point(*along)])),
@@ -1140,7 +1199,7 @@ impl App {
         }
 
         // 원호와 원 미리보기
-        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) && self.draw != DrawMode::Line {
+        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad) && self.draw != DrawMode::Line {
             if let (Some(c), Some(&from)) = (cursor, self.points.last()) {
                 let preview = match (self.draw, self.arc_end) {
                     (DrawMode::Circle, _) => {
@@ -1156,7 +1215,7 @@ impl App {
         }
 
         // 그리는 중인 선과 길이
-        if !self.points.is_empty() && (self.draw == DrawMode::Line || !matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof)) {
+        if !self.points.is_empty() && (self.draw == DrawMode::Line || !matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad)) {
             let mut pts: Vec<Pos2> = self.points.iter().map(|p| at(*p)).collect();
             if matches!(self.tool, Tool::Wall) {
                 pts = vec![*pts.last().unwrap()];
@@ -1258,9 +1317,39 @@ impl App {
         if response.contains_pointer() {
             cam.zoom(pinch as f64 * (scroll as f64 * 0.003).exp());
         }
+        let sculpting = self.tool == Tool::Sculpt && elevation_view.is_none();
+        let mut ring = None;
+        if sculpting {
+            let ground = pointer.filter(|p| rect.contains(*p) && response.contains_pointer()).and_then(|p| {
+                let (origin, dir) = cam.ray(rect, p);
+                Terrain::raycast(&self.project.terrain.as_ref()?.heights, origin, dir)
+            });
+            if let Some(hit) = ground {
+                ring = Some(hit.truncate());
+                if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+                    let target = *self.flatten_target.get_or_insert(hit.z);
+                    let dt = ui.input(|i| i.stable_dt.min(0.05)) as f64;
+                    // 올리기·내리기는 초당 높이 변화, 나머지는 초당 비율
+                    let amount = match self.brush {
+                        Brush::Raise | Brush::Lower => self.brush_strength * 1000.0 * dt,
+                        _ => self.brush_strength * dt,
+                    };
+                    let (mode, radius) = (self.brush, self.brush_radius);
+                    self.edit(|p| {
+                        if let Some(t) = &mut p.terrain {
+                            t.brush(mode, hit.truncate(), radius, amount, target);
+                        }
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+            if !ui.input(|i| i.pointer.primary_down()) {
+                self.flatten_target = None;
+            }
+        }
         let middle = response.dragged_by(egui::PointerButton::Middle);
         let right = response.dragged_by(egui::PointerButton::Secondary);
-        let left = response.dragged_by(egui::PointerButton::Primary);
+        let left = response.dragged_by(egui::PointerButton::Primary) && !sculpting;
         if elevation_view.is_some() {
             if middle || right || left {
                 cam.pan(delta, rect.height());
@@ -1270,11 +1359,20 @@ impl App {
         } else if middle || (left && shift) {
             cam.pan(delta, rect.height());
         }
-        if response.clicked() {
+        if response.clicked() && !sculpting {
             let found = pointer.and_then(|p| cam.pick(rect, p, &prisms));
             self.selection = found.into_iter().collect();
         }
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&self.project, &cam, rect, &self.selection)));
+        // 브러시 범위
+        if let (Some(center), Some(ground)) = (ring, self.project.ground()) {
+            let painter = ui.painter_at(rect);
+            let points: Vec<Pos2> = curve::circle(center, self.brush_radius).into_iter().chain([center + DVec2::new(self.brush_radius, 0.0)]).filter_map(|q| {
+                let z = Terrain::height_at(&ground, q).unwrap_or(0.0);
+                cam.project(rect, q.extend(z + 100.0))
+            }).collect();
+            painter.add(Shape::line(points, Stroke::new(2.0, BLUE)));
+        }
         // 입면에는 레벨 선을 표시한다.
         if elevation_view.is_some() {
             let painter = ui.painter_at(rect);
@@ -1336,6 +1434,8 @@ impl App {
             }
         });
         ui.separator();
+        // 이미 지형이 있으면 바로 덮어쓰지 않고 특성에서 다시 생성하게 한다.
+        let mut tool_button_message = false;
         ui.horizontal_wrapped(|ui| {
             ui.strong(tr("Architecture", "건축"));
             for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Component, Tool::Grid] {
@@ -1343,6 +1443,18 @@ impl App {
             }
             if ui.button(tr("Level (LL)", "레벨 (LL)")).clicked() {
                 actions.push(Action::AddLevel);
+            }
+            ui.separator();
+            ui.strong(tr("Site", "대지"));
+            if ui.button(tr("Terrain", "지형 생성")).clicked() {
+                if self.project.terrain.is_some() {
+                    tool_button_message = true;
+                } else {
+                    actions.push(Action::MakeTerrain);
+                }
+            }
+            for t in [Tool::Sculpt, Tool::Pad] {
+                tool_button(ui, t, actions);
             }
             ui.separator();
             ui.strong(tr("Family", "패밀리"));
@@ -1360,7 +1472,7 @@ impl App {
             if ui.button(tr("Delete (DE)", "삭제 (DE)")).clicked() {
                 actions.push(Action::Delete);
             }
-            if matches!(tool, Tool::Floor | Tool::Roof) {
+            if matches!(tool, Tool::Floor | Tool::Roof | Tool::Pad) {
                 ui.separator();
                 if ui.button(tr("✔ Finish", "✔ 완료")).clicked() {
                     actions.push(Action::Finish);
@@ -1370,6 +1482,9 @@ impl App {
                 }
             }
         });
+        if tool_button_message {
+            actions.push(Action::SetTool(Tool::Sculpt));
+        }
     }
 
     /// 유형 선택과 유형 특성 (같은 유형의 모든 객체에 적용)
@@ -1434,11 +1549,42 @@ impl App {
 
     fn properties(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr("Properties", "특성"));
+        if self.tool == Tool::Sculpt {
+            ui.label(tr("Terrain brush", "지형 브러시"));
+            ui.horizontal_wrapped(|ui| {
+                for (mode, label) in [(Brush::Raise, tr("Raise", "올리기")), (Brush::Lower, tr("Lower", "내리기")), (Brush::Flatten, tr("Flatten", "평탄화")), (Brush::Smooth, tr("Smooth", "부드럽게"))] {
+                    ui.selectable_value(&mut self.brush, mode, label);
+                }
+            });
+            ui.add(egui::Slider::new(&mut self.brush_radius, 2000.0..=40000.0).text(tr("Radius (mm)", "반지름 (mm)")));
+            ui.add(egui::Slider::new(&mut self.brush_strength, 1.0..=10.0).text(tr("Strength", "세기")));
+            ui.separator();
+            ui.label(tr("Generate", "자동 생성"));
+            ui.horizontal(|ui| {
+                ui.label(tr("Seed", "시드"));
+                ui.add(egui::DragValue::new(&mut self.seed));
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr("Height range", "높낮이"));
+                ui.add(egui::DragValue::new(&mut self.amplitude).range(0.0..=50000.0).speed(100.0).suffix(" mm"));
+            });
+            ui.horizontal(|ui| {
+                if ui.button(tr("Regenerate", "다시 생성")).clicked() {
+                    let terrain = Terrain::generate(self.seed, self.amplitude);
+                    self.edit(|p| p.terrain = Some(terrain));
+                }
+                if ui.button(tr("Delete terrain", "지형 삭제")).clicked() {
+                    self.edit(|p| p.terrain = None);
+                    self.tool = Tool::Select;
+                }
+            });
+            return;
+        }
         if let Some(category) = self.tool.category() {
             ui.label(trf!("New {}", "새 {}", category.label()));
             let i = category as usize;
             self.chosen[i] = self.type_properties(ui, category, self.chosen[i]);
-            if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) {
+            if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad) {
                 let before = self.draw;
                 ui.horizontal(|ui| {
                     ui.label(tr("Draw", "그리기"));
@@ -1555,7 +1701,7 @@ impl App {
                         }
                     });
                 }
-                Kind::Floor { level, offset, points } | Kind::Roof { level, offset, points } => {
+                Kind::Floor { level, offset, points } | Kind::Roof { level, offset, points } | Kind::Pad { level, offset, points } => {
                     level_combo(ui, tr("Level", "레벨"), level);
                     number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
                     ui.label(trf!("Area: {:.2} m²", "면적: {:.2} m²", polygon_area(points).abs() / 1e6));
@@ -1628,7 +1774,7 @@ impl App {
     }
 
     fn prompt(&self) -> &'static str {
-        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof) {
+        if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Roof | Tool::Pad) {
             match (self.draw, self.points.len(), self.arc_end) {
                 (DrawMode::Arc, 0, _) => return tr("Click the arc start point", "호의 시작점을 클릭하십시오"),
                 (DrawMode::Arc, _, None) => return tr("Click the arc end point", "호의 끝점을 클릭하십시오"),
@@ -1643,7 +1789,8 @@ impl App {
             (Tool::Wall, 0) => tr("Click the wall start point", "벽 시작점을 클릭하십시오"),
             (Tool::Wall, _) => tr("Click next point, or type a length and press Enter / Esc: end", "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기"),
             (Tool::Door | Tool::Window, _) => tr("Click on a wall / Space: flip hand / Esc: end", "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기"),
-            (Tool::Floor | Tool::Roof, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
+            (Tool::Floor | Tool::Roof | Tool::Pad, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
+            (Tool::Sculpt, _) => tr("Drag: sculpt / Right drag: orbit / Wheel: zoom / Esc: end", "드래그: 지형 편집 / 오른쪽 드래그: 회전 / 휠: 확대 / Esc: 끝내기"),
             (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
             (Tool::Component, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
             (Tool::Move | Tool::Copy, 0) => tr("Click the base point", "기준점을 클릭하십시오"),

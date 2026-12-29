@@ -1,6 +1,7 @@
 //! 평면 뷰 좌표 변환, 3D·입면 카메라와 GPU 그리기.
 
 use crate::model::{Category, Project, Prism};
+use crate::terrain::{self, CHUNK, CHUNKS};
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{DMat4, DVec2, DVec3, DVec4};
@@ -84,13 +85,14 @@ impl Camera3D {
         self.target = (lo + hi) / 2.0;
         self.distance = ((hi - lo).length() * 1.6).max(2000.0);
     }
+    pub fn eye(&self) -> DVec3 { self.target + self.back() * self.distance }
     /// 화면 좌표 -> 월드 좌표
     pub fn project(&self, r: Rect, p: DVec3) -> Option<Pos2> {
         let c = self.matrix((r.width() / r.height()) as f64) * (p - self.target).extend(1.0);
         if c.w <= 0.0 { return None; }
         Some(Pos2::new(r.center().x + (c.x / c.w) as f32 * r.width() / 2.0, r.center().y - (c.y / c.w) as f32 * r.height() / 2.0))
     }
-    fn ray(&self, r: Rect, p: Pos2) -> (DVec3, DVec3) {
+    pub fn ray(&self, r: Rect, p: Pos2) -> (DVec3, DVec3) {
         let inv = self.matrix((r.width() / r.height()) as f64).inverse();
         let x = ((p.x - r.center().x) / (r.width() / 2.0)) as f64;
         let y = ((r.center().y - p.y) / (r.height() / 2.0)) as f64;
@@ -155,7 +157,7 @@ struct Gpu {
 
 /// 일부 그래픽 환경에서 MSAA를 켜면 창이 표시되지 않아 사용하지 않는다.
 pub const SAMPLES: u16 = 1;
-const BUFFER_BYTES: u64 = 16 * 1024 * 1024;
+const BUFFER_BYTES: u64 = 32 * 1024 * 1024;
 
 pub fn init_gpu(state: &egui_wgpu::RenderState) {
     let device = &state.device;
@@ -229,6 +231,7 @@ fn base_color(c: Category) -> [f32; 3] {
         Category::Floor => [0.66, 0.66, 0.68],
         Category::Roof => [0.66, 0.36, 0.30],
         Category::Component => [0.72, 0.70, 0.66],
+        Category::Pad => [0.58, 0.54, 0.48],
     }
 }
 
@@ -296,10 +299,41 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
             }
         }
     }
+    // 지형 (입면에서는 건물을 가리므로 그리지 않는다)
+    let elevation_view = cam.ortho && cam.pitch == 0.0;
+    if let Some(ground) = project.ground().filter(|_| !elevation_view) {
+        // 카메라에서 먼 청크는 간격을 넓힌다.
+        let eye = cam.eye();
+        let mut steps = [[1usize; CHUNKS]; CHUNKS];
+        for (cy, row) in steps.iter_mut().enumerate() {
+            for (cx, step) in row.iter_mut().enumerate() {
+                let center = terrain::position(cx * CHUNK + CHUNK / 2, cy * CHUNK + CHUNK / 2);
+                let distance = eye.distance(center.extend(0.0));
+                *step = if distance < 80_000.0 { 1 } else if distance < 160_000.0 { 2 } else { 4 };
+            }
+        }
+        let range = project.terrain.as_ref().map_or(1.0, |t| t.amplitude.max(1000.0));
+        for cy in 0..CHUNKS {
+            for cx in 0..CHUNKS {
+                let near = |x: usize, y: usize| steps[y.min(CHUNKS - 1)][x.min(CHUNKS - 1)];
+                let neighbors = [near(cx.saturating_sub(1), cy), near(cx + 1, cy), near(cx, cy.saturating_sub(1)), near(cx, cy + 1)];
+                for tri in terrain::chunk_triangles(&ground, cx, cy, steps[cy][cx], neighbors) {
+                    for p in tri {
+                        let n = terrain::normal(&ground, p);
+                        // 낮은 곳은 녹색, 높은 곳은 갈색
+                        let t = ((p.z / range + 1.0) / 2.0).clamp(0.0, 1.0) as f32;
+                        let base = [0.27 + 0.30 * t, 0.42 + 0.06 * t, 0.24 + 0.08 * t];
+                        let k = (0.45 + 0.65 * n.dot(light).max(0.0)) as f32;
+                        scene.triangles.push(rel(p, base.map(|c| (c * k).min(1.0))));
+                    }
+                }
+            }
+        }
+    }
     // 레벨 1 높이의 바닥 격자
     let ground = [0.30, 0.32, 0.35];
     let z = project.levels.first().map_or(0.0, |l| l.elevation) - 1.0;
-    if !cam.ortho {
+    if !cam.ortho && project.terrain.is_none() {
         for i in -20..=20 {
             let d = i as f64 * 1000.0;
             scene.lines.extend([DVec3::new(d, -20000.0, z), DVec3::new(d, 20000.0, z), DVec3::new(-20000.0, d, z), DVec3::new(20000.0, d, z)].map(|p| rel(p, ground)));
