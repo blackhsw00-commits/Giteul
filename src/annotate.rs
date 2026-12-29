@@ -154,6 +154,14 @@ pub fn plan_dxf(p: &Project, level: u64) -> String {
         let (at, label) = d.label();
         text(&mut out, "A-ANNO-DIMS", at, &label);
     }
+    for r in p.regions.iter().filter(|r| r.level == level) {
+        for w in r.outline().windows(2) {
+            line(&mut out, "A-ANNO-REGN", w[0], w[1]);
+        }
+        for [a, b] in r.hatch(200.0) {
+            line(&mut out, "A-ANNO-REGN", a, b);
+        }
+    }
     for r in p.rooms.iter().filter(|r| r.level == level) {
         let area = room_boundary(p, level, r.position).map_or(0.0, |b| polygon_area(&b) / 1e6);
         text(&mut out, "A-AREA", r.position, &format!("{} {area:.2} m2", r.name));

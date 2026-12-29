@@ -186,6 +186,13 @@ impl App {
                 painter.line_segment([a, b], Stroke::new(1.0, color));
             }
         }
+        for r in self.project.regions.iter().filter(|r| r.level == level && !self.hidden.contains(&r.id)) {
+            let color = if self.selection.contains(&r.id) { BLUE } else if r.cloud { Color32::from_rgb(255, 105, 97) } else { INK };
+            for [a, b] in r.hatch(200.0) {
+                painter.line_segment([cam.to_screen(rect, a), cam.to_screen(rect, b)], Stroke::new(0.6, color));
+            }
+            painter.add(Shape::line(r.outline().into_iter().map(|p| cam.to_screen(rect, p)).collect(), Stroke::new(1.2, color)));
+        }
         for s in self.project.spots.iter().filter(|s| s.level == level && !self.hidden.contains(&s.id)) {
             let at = cam.to_screen(rect, s.position);
             let color = if self.selection.contains(&s.id) { BLUE } else { INK };
@@ -282,6 +289,18 @@ impl App {
                     let points: Vec<Pos2> = quad.iter().filter_map(|(t, z)| at(*t, *z)).collect();
                     outlines.push(points.clone());
                     painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
+                    // 바닥·천장·지붕의 층 경계 (위에서부터)
+                    if matches!(prism.category, Category::Floor | Category::Ceiling | Category::Roof) {
+                        let lines = self.project.elements.iter().find(|e| e.id == prism.owner)
+                            .and_then(|e| self.project.ty(e.type_id)).map_or_else(Vec::new, |t| t.layer_lines());
+                        for share in lines {
+                            let mix = |i: usize, j: usize| (quad[i].0 + (quad[j].0 - quad[i].0) * share, quad[i].1 + (quad[j].1 - quad[i].1) * share);
+                            let (l, r) = (mix(3, 0), mix(2, 1));
+                            if let (Some(l), Some(r)) = (at(l.0, l.1), at(r.0, r.1)) {
+                                outlines.push(vec![l, r]);
+                            }
+                        }
+                    }
                 }
             }
             for points in outlines {

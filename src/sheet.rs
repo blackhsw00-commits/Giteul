@@ -94,6 +94,10 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
     for l in p.lines.iter().filter(|l| !l.reference && l.level == level) {
         out.push(Prim::Line(l.a, l.b, 0.13));
     }
+    for r in p.regions.iter().filter(|r| r.level == level) {
+        out.extend(r.hatch(200.0).into_iter().map(|[a, b]| Prim::Line(a, b, 0.09)));
+        out.extend(r.outline().windows(2).map(|w| Prim::Line(w[0], w[1], 0.18)));
+    }
     for s in p.spots.iter().filter(|s| s.level == level) {
         out.push(Prim::Text(s.position, 2.5, format!("{:+.3}", p.spot_height(level, s.position) / 1000.0)));
     }

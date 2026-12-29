@@ -139,3 +139,23 @@ mod dimension_tests {
         assert!(Dimension::angle(1, 1, x, x, DVec2::ZERO, DVec2::ZERO, DVec2::ZERO).is_none());
     }
 }
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+    use crate::model::Region;
+
+    #[test]
+    fn hatch_stays_inside_and_cloud_bulges_outward() {
+        let square = vec![DVec2::ZERO, DVec2::new(1000.0, 0.0), DVec2::new(1000.0, 1000.0), DVec2::new(0.0, 1000.0)];
+        let mut r = Region { id: 1, level: 1, points: square, cloud: false };
+        let inside = |p: &DVec2| p.x > -1e-6 && p.x < 1000.0 + 1e-6 && p.y > -1e-6 && p.y < 1000.0 + 1e-6;
+        let lines = r.hatch(200.0);
+        assert!(!lines.is_empty() && lines.iter().flatten().all(inside));
+        r.cloud = true;
+        assert!(r.hatch(200.0).is_empty());
+        assert!(r.outline().iter().any(|p| p.y < -100.0));
+        r.points.reverse();
+        assert!(r.outline().iter().any(|p| p.y < -100.0));
+    }
+}

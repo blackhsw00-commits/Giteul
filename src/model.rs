@@ -186,6 +186,8 @@ pub struct Project {
     /// 지정점 표고
     #[serde(default)]
     pub spots: Vec<Spot>,
+    #[serde(default)]
+    pub regions: Vec<Region>,
     /// 요소의 마크·주석
     #[serde(default)]
     pub remarks: std::collections::BTreeMap<u64, Remark>,
@@ -210,6 +212,57 @@ impl DetailLine {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Spot { pub id: u64, pub level: u64, pub position: DVec2 }
+
+/// 채워진 영역(해치) 또는 구름형 수정기호
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Region { pub id: u64, pub level: u64, pub points: Vec<DVec2>, #[serde(default)] pub cloud: bool }
+
+impl Region {
+    /// 닫힌 외곽선. 수정기호는 변마다 반원을 잇는다.
+    pub fn outline(&self) -> Vec<DVec2> {
+        let n = self.points.len();
+        if !self.cloud {
+            return self.points.iter().chain(self.points.first()).copied().collect();
+        }
+        let area: f64 = (0..n).map(|i| self.points[i].perp_dot(self.points[(i + 1) % n])).sum();
+        let mut out = Vec::new();
+        for i in 0..n {
+            let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+            let count = (a.distance(b) / 500.0).ceil().max(1.0) as usize;
+            for k in 0..count {
+                let (p, q) = (a.lerp(b, k as f64 / count as f64), a.lerp(b, (k + 1) as f64 / count as f64));
+                let (center, half) = ((p + q) / 2.0, (p - q) / 2.0);
+                let turn = std::f64::consts::PI * area.signum();
+                out.extend((0..=8).map(|s| center + DVec2::from_angle(turn * s as f64 / 8.0).rotate(half)));
+            }
+        }
+        out
+    }
+
+    /// 45도 해치선. 다각형 안쪽 구간만 남긴다.
+    pub fn hatch(&self, spacing: f64) -> Vec<[DVec2; 2]> {
+        if self.cloud || self.points.len() < 3 {
+            return Vec::new();
+        }
+        let turn = DVec2::from_angle(std::f64::consts::FRAC_PI_4);
+        let back = DVec2::new(turn.x, -turn.y);
+        let local: Vec<DVec2> = self.points.iter().map(|p| back.rotate(*p)).collect();
+        let (low, high) = local.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+        let spacing = spacing.max((high - low) / 500.0);
+        let mut out = Vec::new();
+        let mut y = low + spacing / 2.0;
+        while y < high {
+            let mut xs: Vec<f64> = (0..local.len()).filter_map(|i| {
+                let (p, q) = (local[i], local[(i + 1) % local.len()]);
+                ((p.y > y) != (q.y > y)).then(|| p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y))
+            }).collect();
+            xs.sort_by(f64::total_cmp);
+            out.extend(xs.chunks_exact(2).map(|x| [turn.rotate(DVec2::new(x[0], y)), turn.rotate(DVec2::new(x[1], y))]));
+            y += spacing;
+        }
+        out
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Remark { pub mark: String, pub comments: String }
@@ -558,7 +611,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], remarks: Default::default(), hidden_categories: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], regions: vec![], remarks: Default::default(), hidden_categories: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -1250,6 +1303,7 @@ impl Project {
         self.notes.retain(|n| !ids.contains(&n.id));
         self.lines.retain(|l| !ids.contains(&l.id));
         self.spots.retain(|s| !ids.contains(&s.id));
+        self.regions.retain(|r| !ids.contains(&r.id));
         let elements = &self.elements;
         self.holes.retain(|h| !ids.contains(&h.id) && elements.iter().any(|e| e.id == h.floor));
         for g in &mut self.groups {
@@ -1264,6 +1318,11 @@ impl Project {
         let ids = &self.movable(ids)[..];
         for l in self.lines.iter_mut().filter(|l| ids.contains(&l.id)) {
             (l.a, l.b) = (f(l.a), f(l.b));
+        }
+        for r in self.regions.iter_mut().filter(|r| ids.contains(&r.id)) {
+            for p in &mut r.points {
+                *p = f(*p);
+            }
         }
         for s in self.spots.iter_mut().filter(|s| ids.contains(&s.id)) {
             s.position = f(s.position);

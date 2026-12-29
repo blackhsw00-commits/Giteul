@@ -169,7 +169,7 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot, Extend, AngleDim, RadiusDim }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot, Extend, AngleDim, RadiusDim, FilledRegion, Cloud }
 
 impl Tool {
     fn label(self) -> &'static str {
@@ -178,6 +178,7 @@ impl Tool {
             Self::Paste => tr("Paste", "붙여넣기"),
             Self::Opening => tr("Floor Opening (SO)", "바닥 개구부 (SO)"),
             Self::AngleDim => tr("Angular Dimension", "각도 치수"), Self::RadiusDim => tr("Radial Dimension", "반지름 치수"),
+            Self::FilledRegion => tr("Filled Region", "채워진 영역"), Self::Cloud => tr("Revision Cloud", "구름형 수정기호"),
             Self::Extend => tr("Trim/Extend Single (ET)", "단일 연장/자르기 (ET)"),
             Self::DetailLine => tr("Detail Line (DL)", "상세선 (DL)"), Self::RefPlane => tr("Reference Plane (RP)", "참조 평면 (RP)"), Self::Spot => tr("Spot Elevation (EL)", "지정점 표고 (EL)"),
             Self::Text => tr("Text (TX)", "문자 (TX)"), Self::Measure => tr("Measure (ME)", "측정 (ME)"),
@@ -424,7 +425,7 @@ impl App {
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level));
         }
-        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::AngleDim | Tool::RadiusDim | Tool::Room | Tool::Text | Tool::Measure | Tool::DetailLine | Tool::RefPlane | Tool::Spot) {
+        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::AngleDim | Tool::RadiusDim | Tool::Room | Tool::Text | Tool::Measure | Tool::DetailLine | Tool::RefPlane | Tool::Spot | Tool::FilledRegion | Tool::Cloud) {
             self.selection.clear();
         }
         self.tool = tool;
@@ -595,7 +596,7 @@ impl App {
                 if !self.selection.is_empty() {
                     let p = &self.project;
                     let all = p.elements.iter().map(|e| e.id).chain(p.grids.iter().map(|g| g.id)).chain(p.sections.iter().map(|x| x.id))
-                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id)).chain(p.notes.iter().map(|n| n.id)).chain(p.lines.iter().map(|l| l.id)).chain(p.spots.iter().map(|s| s.id));
+                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id)).chain(p.notes.iter().map(|n| n.id)).chain(p.lines.iter().map(|l| l.id)).chain(p.spots.iter().map(|s| s.id)).chain(p.regions.iter().map(|r| r.id));
                     // 고른 문·창의 벽과 고른 벽의 문·창도 함께 남긴다.
                     let keep = |id: u64| self.selection.contains(&id) || p.elements.iter().any(|e| match e.kind {
                         Kind::Opening { host, .. } => (e.id == id && self.selection.contains(&host)) || (host == id && self.selection.contains(&e.id)),
@@ -794,7 +795,7 @@ impl App {
             self.finish_path(level);
             return;
         }
-        if !matches!(self.tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad) {
+        if !matches!(self.tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::FilledRegion | Tool::Cloud) {
             return;
         }
         if let Err(e) = validate_boundary(&self.points) {
@@ -803,6 +804,16 @@ impl App {
         }
         let points = std::mem::take(&mut self.points);
         let tool = self.tool;
+        if matches!(tool, Tool::FilledRegion | Tool::Cloud) {
+            let id = self.edit(|p| {
+                let id = p.take_id();
+                p.regions.push(model::Region { id, level, points, cloud: tool == Tool::Cloud });
+                id
+            });
+            self.tool = Tool::Select;
+            self.selection = vec![id];
+            return;
+        }
         let type_id = self.chosen[tool.category().unwrap() as usize];
         let kind = match tool {
             Tool::Floor => Kind::Floor { level, offset: 0.0, points },
@@ -874,6 +885,13 @@ impl App {
                     }
                 },
             },
+            Tool::FilledRegion | Tool::Cloud => {
+                if self.points.len() >= 3 && self.points[0].distance(p) < 1.0 {
+                    self.finish_sketch();
+                } else if last.is_none_or(|a| a.distance(p) >= 10.0) {
+                    self.points.push(p);
+                }
+            }
             Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad => match self.draw {
                 DrawMode::Line => {
                     if self.points.len() >= 3 && self.points[0].distance(p) < 1.0 {
@@ -1352,6 +1370,9 @@ impl App {
         }
         if let Some(l) = self.project.lines.iter().find(|l| !self.hidden.contains(&l.id) && l.visible_on(level) && segment_distance(p, l.a, l.b) < tol) {
             return Some(l.id);
+        }
+        if let Some(r) = self.project.regions.iter().find(|r| !self.hidden.contains(&r.id) && r.level == level && r.points.iter().enumerate().any(|(i, a)| segment_distance(p, *a, r.points[(i + 1) % r.points.len()]) < tol * 2.0)) {
+            return Some(r.id);
         }
         if let Some(n) = self.project.notes.iter().find(|n| !self.hidden.contains(&n.id) && n.level == level && (p.x - n.position.x).abs() <= n.height * n.text.chars().count() as f64 * 0.35 + tol && (p.y - n.position.y).abs() <= n.height * 0.7 + tol) {
             return Some(n.id);
@@ -1863,6 +1884,7 @@ impl App {
                         found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
                         found.extend(self.project.lines.iter().filter(|l| l.visible_on(level) && inside(&[l.a, l.b])).map(|l| l.id));
                         found.extend(self.project.spots.iter().filter(|s| s.level == level && inside(&[s.position])).map(|s| s.id));
+                        found.extend(self.project.regions.iter().filter(|r| r.level == level && inside(&r.points)).map(|r| r.id));
                         found.retain(|id| !self.hidden.contains(id));
                         self.previous = std::mem::replace(&mut self.selection, self.project.expand(&found));
                         self.box_start = None;
@@ -2287,6 +2309,8 @@ impl App {
                     tool_button(ui, Tool::Text, actions);
                     tool_button(ui, Tool::DetailLine, actions);
                     tool_button(ui, Tool::Spot, actions);
+                    tool_button(ui, Tool::FilledRegion, actions);
+                    tool_button(ui, Tool::Cloud, actions);
                     tool_button(ui, Tool::RefPlane, actions);
                     if theme::tool(ui, self.visibility_open, tr("Visibility (VV)", "가시성 (VV)")).clicked() {
                         actions.push(Action::Visibility);
@@ -2345,7 +2369,7 @@ impl App {
                     }
                 }
             }
-            if matches!(tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::Railing) || (tool == Tool::Stair && self.turned_stair) {
+            if matches!(tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::Railing | Tool::FilledRegion | Tool::Cloud) || (tool == Tool::Stair && self.turned_stair) {
                 ui.add_space(24.0);
                 if ui.add(egui::Button::new(egui::RichText::new(tr("Finish", "완료")).color(Color32::WHITE)).fill(BLUE)).clicked() {
                     actions.push(Action::Finish);
@@ -2402,12 +2426,12 @@ impl App {
                 number(ui, tr("Grid spacing", "그리드 간격"), &mut t.width, 200.0);
             } else if category == Category::Stair {
                 number(ui, tr("Width", "폭"), &mut t.width, 600.0);
-            } else if category == Category::Wall && !t.layers.is_empty() {
+            } else if matches!(category, Category::Wall | Category::Floor | Category::Ceiling | Category::Roof) && !t.layers.is_empty() {
                 ui.label(trf!("Thickness: {:.0} mm", "두께: {:.0} mm", t.thickness));
             } else {
                 number(ui, tr("Thickness", "두께"), &mut t.thickness, 10.0);
             }
-            if category == Category::Wall && t.family != model::CURTAIN {
+            if matches!(category, Category::Wall | Category::Floor | Category::Ceiling | Category::Roof) && t.family != model::CURTAIN {
                 layer_editor(ui, &mut t);
             }
             let mut custom = t.color.is_some();
@@ -2879,7 +2903,7 @@ impl App {
             (Tool::Wall, 0) => tr("Click the wall start point", "벽 시작점을 클릭하십시오"),
             (Tool::Wall, _) => tr("Click next point, or type a length and press Enter / Esc: end", "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기"),
             (Tool::Door | Tool::Window, _) => tr("Click on a wall / Space: flip hand / Esc: end", "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기"),
-            (Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
+            (Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::FilledRegion | Tool::Cloud, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
             (Tool::Sculpt, _) => tr("Drag: sculpt / Right drag: orbit / Wheel: zoom / Esc: end", "드래그: 지형 편집 / 오른쪽 드래그: 회전 / 휠: 확대 / Esc: 끝내기"),
             (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
             (Tool::Section, 0) => tr("Click the section start point (view looks to the left of the line)", "단면 시작점을 클릭하십시오 (선의 왼쪽을 바라봅니다)"),
@@ -3111,10 +3135,10 @@ impl eframe::App for App {
 
 const AUTOSAVE_FILE: &str = "autosave.gtl";
 
-/// 벽의 층 편집. 층이 있으면 두께는 층 두께의 합이다.
+/// 벽·바닥·천장·지붕의 층 편집. 층이 있으면 두께는 층 두께의 합이다.
 fn layer_editor(ui: &mut egui::Ui, t: &mut model::FamilyType) {
     let names = [tr("Structure", "구조"), tr("Substrate", "바탕"), tr("Insulation", "단열"), tr("Finish", "마감")];
-    ui.label(tr("Layers (exterior to interior)", "층 (바깥에서 안쪽)"));
+    ui.label(tr("Layers (exterior/top first)", "층 (바깥·윗면부터)"));
     let mut remove = None;
     for (i, layer) in t.layers.iter_mut().enumerate() {
         ui.horizontal(|ui| {
