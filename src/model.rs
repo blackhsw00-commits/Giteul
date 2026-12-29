@@ -188,6 +188,9 @@ pub struct Project {
     pub spots: Vec<Spot>,
     #[serde(default)]
     pub plan_views: Vec<PlanView>,
+    /// 벽 -> 윗면을 부착한 지붕
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub attached: std::collections::BTreeMap<u64, u64>,
     #[serde(default)]
     pub regions: Vec<Region>,
     /// 요소의 마크·주석
@@ -536,6 +539,23 @@ impl Prism {
     }
 }
 
+/// 다각형이 점을 덮는가 (경계 포함)
+fn covers(poly: &[DVec2], p: DVec2) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let along = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+        if p.distance(a.lerp(b, along)) < 1.0 {
+            return true;
+        }
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 pub fn polygon_area(p: &[DVec2]) -> f64 {
     (0..p.len()).map(|i| p[i].perp_dot(p[(i + 1) % p.len()])).sum::<f64>() / 2.0
 }
@@ -639,7 +659,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], plan_views: vec![], regions: vec![], remarks: Default::default(), hidden_categories: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], attached: Default::default(), plan_views: vec![], regions: vec![], remarks: Default::default(), hidden_categories: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -790,6 +810,75 @@ impl Project {
         view.id
     }
 
+    /// 부착한 지붕의 (처마 높이, 경계, 경사도, 박공 변)
+    fn attached_roof(&self, wall: u64) -> Option<(f64, &[DVec2], f64, &[usize])> {
+        match &self.element(*self.attached.get(&wall)?)?.kind {
+            Kind::Roof { level, offset, points, slope, gables } => Some((self.elevation(*level) + offset, points, *slope, gables)),
+            _ => None,
+        }
+    }
+
+    /// 벽 중심 위를 덮는 지붕에 부착한다. 덮는 지붕이 없으면 false.
+    pub fn attach_to_roof(&mut self, wall: u64) -> bool {
+        let Some(Kind::Wall { a, b, bulge, .. }) = self.element(wall).map(|e| e.kind.clone()) else { return false };
+        let curve = crate::curve::Curve { a, b, bulge };
+        let middle = curve.point(curve.length() / 2.0);
+        let found = self.elements.iter().find(|e| matches!(&e.kind, Kind::Roof { points, .. } if covers(points, middle))).map(|e| e.id);
+        if let Some(roof) = found {
+            self.attached.insert(wall, roof);
+        }
+        found.is_some()
+    }
+
+    /// 처마 위로 올라간 벽(박공). 지붕 밑면 높이를 따라 상자와 쐐기로 쌓는다.
+    fn gable(&self, id: u64, category: Category, shape: &WallShape) -> Vec<Prism> {
+        let Some((eave, points, slope, gables)) = self.attached_roof(id) else { return vec![] };
+        if slope <= 0.0 {
+            return vec![];
+        }
+        let rise = slope.to_radians().tan();
+        // 경사 변까지의 거리 중 가장 가까운 것
+        let height = |p: DVec2| {
+            let n = points.len();
+            let near = (0..n).filter(|i| !gables.contains(i)).map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % n]);
+                (b - a).normalize_or_zero().perp_dot(p - a).abs()
+            }).fold(f64::MAX, f64::min);
+            if near < f64::MAX && covers(points, p) { near * rise } else { 0.0 }
+        };
+        const STEPS: usize = 96;
+        let at: Vec<f64> = (0..=STEPS).map(|i| shape.length * i as f64 / STEPS as f64).collect();
+        let h: Vec<f64> = at.iter().map(|s| height(shape.point(*s))).collect();
+        // 기울기가 같은 구간은 합친다.
+        let mut keep = vec![0];
+        for i in 1..STEPS {
+            if shape.curve.is_arc() || (h[i + 1] - 2.0 * h[i] + h[i - 1]).abs() > 0.5 {
+                keep.push(i);
+            }
+        }
+        keep.push(STEPS);
+        let mut out = Vec::new();
+        for w in keep.windows(2) {
+            let (from, to) = (shape.cross_section(at[w[0]]), shape.cross_section(at[w[1]]));
+            let poly = vec![from[1], to[1], to[0], from[0]];
+            let (h0, h1) = (h[w[0]], h[w[1]]);
+            let (low, high) = (h0.min(h1), h0.max(h1));
+            if low > 0.5 {
+                out.push(Prism::new(id, category, poly.clone(), eave, eave + low));
+            }
+            if high - low > 0.5 {
+                // 윗면을 높은 쪽 끝의 얇은 띠로 모아 비스듬한 면을 만든다.
+                let top = if h1 > h0 {
+                    vec![from[1].lerp(to[1], 0.999), to[1], to[0], from[0].lerp(to[0], 0.999)]
+                } else {
+                    vec![from[1], to[1].lerp(from[1], 0.999), to[0].lerp(from[0], 0.999), from[0]]
+                };
+                out.push(Prism { top: Some(top), ..Prism::new(id, category, poly, eave + low, eave + high) });
+            }
+        }
+        out
+    }
+
     pub fn add_section(&mut self, a: DVec2, b: DVec2) -> u64 {
         let id = self.take_id();
         let n = (1..).find(|n| !self.sections.iter().any(|s| s.name == format!("Section {n}"))).unwrap_or(1);
@@ -900,6 +989,10 @@ impl Project {
     pub fn wall_z(&self, id: u64) -> Option<(f64, f64)> {
         let Kind::Wall { base, base_offset, top, .. } = self.element(id)?.kind else { return None };
         let z0 = self.elevation(base) + base_offset;
+        // 지붕에 부착한 벽은 처마 높이까지. 박공 부분은 gable에서 더한다.
+        if let Some((eave, ..)) = self.attached_roof(id) {
+            return Some((z0, eave.max(z0 + 1.0)));
+        }
         let z1 = match top {
             WallTop::Unconnected(h) => z0 + h,
             WallTop::Level { level, offset } => self.elevation(level) + offset,
@@ -1044,6 +1137,7 @@ impl Project {
                             None => push(z0, z1),
                         }
                     }
+                    out.extend(self.gable(e.id, category, &s));
                 }
                 Kind::Opening { host, along, sill, flip, .. } => {
                     let (Some(s), Some((z0, _))) = (self.wall_shape(*host), self.wall_z(*host)) else { continue };
@@ -1400,6 +1494,7 @@ impl Project {
         }
         self.groups.retain(|g| g.len() > 1);
         self.remarks.retain(|id, _| elements.iter().any(|e| e.id == *id));
+        self.attached.retain(|wall, roof| elements.iter().any(|e| e.id == *wall) && elements.iter().any(|e| e.id == *roof));
     }
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.
@@ -1593,6 +1688,25 @@ impl<T: Clone + PartialEq> History<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wall_attached_to_gable_roof_rises() {
+        use super::*;
+        let mut p = crate::sample_project();
+        let roof = p.elements.iter().find(|e| matches!(e.kind, Kind::Roof { .. })).unwrap().id;
+        let Some(Kind::Roof { points, slope, gables, .. }) = p.element_mut(roof).map(|e| &mut e.kind) else { panic!() };
+        // 긴 변은 경사, 짧은 변은 박공
+        let long = |i: usize| points[i].distance(points[(i + 1) % 4]) >= points[(i + 1) % 4].distance(points[(i + 2) % 4]);
+        *slope = 30.0;
+        *gables = (0..4).filter(|i| !long(*i)).collect();
+        let walls: Vec<u64> = p.elements.iter().filter(|e| matches!(e.kind, Kind::Wall { .. })).map(|e| e.id).collect();
+        let tops = |p: &Project| p.prisms().iter().filter(|s| s.category == Category::Wall).map(|s| s.z1).fold(0.0, f64::max);
+        let before = tops(&p);
+        for w in &walls {
+            assert!(p.attach_to_roof(*w));
+        }
+        assert!(tops(&p) > before + 1000.0, "{} {}", tops(&p), before);
+    }
+
     #[test]
     fn curtain_wall_has_panels_and_mullions() {
         let mut p = super::Project::new();

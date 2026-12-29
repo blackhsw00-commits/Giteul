@@ -2662,7 +2662,7 @@ impl App {
                 return;
             }
             if let Some(d) = self.project.dimensions.iter().find(|d| d.id == id) {
-                ui.label(trf!("Dimension: {:.0} mm", "치수: {:.0} mm", d.a.distance(d.b)));
+                ui.label(trf!("Dimension: {}", "치수: {}", d.label().1));
                 return;
             }
             if let Some(mut r) = self.project.rooms.iter().find(|r| r.id == id).cloned() {
@@ -2801,6 +2801,15 @@ impl App {
                 }
             });
             self.identity_data(ui, id);
+            if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {
+                if self.project.attached.contains_key(&id) {
+                    if ui.button(tr("Detach Top", "상단 분리")).clicked() {
+                        self.edit(|p| p.attached.remove(&id));
+                    }
+                } else if ui.button(tr("Attach Top to Roof", "상단을 지붕에 부착")).clicked() && !self.edit(|p| p.attach_to_roof(id)) {
+                    self.message = tr("No roof covers this wall", "이 벽을 덮는 지붕이 없습니다").into();
+                }
+            }
             return;
         }
         if let ViewId::Sheet(id) = self.view {
