@@ -1,63 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use eframe::egui;
-use serde::{Deserialize, Serialize};
+mod model;
+mod view;
+
+use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use eframe::egui_wgpu;
+use glam::DVec2;
+use model::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use view::{Camera2D, Camera3D};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FONT: &[u8] = include_bytes!("../assets/NanumGothic-Regular.ttf");
-const FORMAT_VERSION: u32 = 1;
 const WARMUP_SECS: f64 = 1.0;
-const MEASURE_SECS: f64 = 5.0;
-
-// ---------------------------------------------------------------- 프로젝트 파일(.gtl)
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-struct Project {
-    format: String,
-    format_version: u32,
-    name: String,
-    levels: Vec<Level>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-struct Level {
-    id: u64,
-    name: String,
-    elevation_mm: f64,
-}
-
-impl Project {
-    fn sample() -> Self {
-        Self {
-            format: "giteul-project".into(),
-            format_version: FORMAT_VERSION,
-            name: "새 프로젝트".into(),
-            levels: vec![
-                Level { id: 1, name: "1층".into(), elevation_mm: 0.0 },
-                Level { id: 2, name: "2층".into(), elevation_mm: 3000.0 },
-            ],
-        }
-    }
-
-    fn save(&self, path: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| e.to_string())
-    }
-
-    fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let project: Self = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        if project.format != "giteul-project" {
-            return Err("기틀 프로젝트 파일이 아닙니다".into());
-        }
-        if project.format_version > FORMAT_VERSION {
-            return Err("더 새로운 버전에서 저장한 파일입니다".into());
-        }
-        Ok(project)
-    }
-}
+const MEASURE_SECS: f64 = 4.0;
+const CUT_HEIGHT: f64 = 1200.0;
+const ELEVATIONS: [&str; 4] = ["남쪽 입면", "동쪽 입면", "북쪽 입면", "서쪽 입면"];
+const BLUE: Color32 = Color32::from_rgb(20, 100, 220);
+const INK: Color32 = Color32::from_rgb(30, 30, 30);
 
 // ---------------------------------------------------------------- 점검과 report.txt
 
@@ -90,14 +51,6 @@ fn output_dir() -> PathBuf {
     candidates.into_iter().find(|d| is_writable(d)).unwrap_or_else(std::env::temp_dir)
 }
 
-fn check_project_file() -> Result<String, String> {
-    let path = std::env::temp_dir().join(format!("giteul-check-{}.gtl", std::process::id()));
-    let original = Project::sample();
-    let result = original.save(&path).and_then(|_| Project::load(&path));
-    let _ = std::fs::remove_file(&path);
-    if result? == original { Ok("저장 후 다시 연 내용이 같음".into()) } else { Err("다시 연 내용이 다름".into()) }
-}
-
 fn build_report(info: &[String], checks: &[Check]) -> String {
     let passed = checks.iter().filter(|c| c.result.is_ok()).count();
     let mut out = format!("기틀(Giteul) {VERSION} 점검 결과\n");
@@ -123,24 +76,119 @@ fn write_report(dir: &Path, text: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn system_line() -> String {
+    format!("운영체제: {} {}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
 fn write_failure(message: String) {
     let text = build_report(&[system_line()], &[Check { name: "실행", result: Err(message) }]);
     let _ = write_report(&output_dir(), &text);
 }
 
-fn system_line() -> String {
-    format!("운영체제: {} {}", std::env::consts::OS, std::env::consts::ARCH)
+/// 점검용이자 처음 살펴볼 수 있는 예제 주택
+fn sample_project() -> Project {
+    let mut p = Project::new();
+    p.name = "예제 주택".into();
+    let (l1, l2) = (p.levels[0].id, p.levels[1].id);
+    let ty = |p: &Project, c| p.types_of(c).next().unwrap().id;
+    let (wall, door, window, floor, roof) = (ty(&p, Category::Wall), ty(&p, Category::Door), ty(&p, Category::Window), ty(&p, Category::Floor), ty(&p, Category::Roof));
+    let pts = [DVec2::new(-4000.0, -3000.0), DVec2::new(-4000.0, 3000.0), DVec2::new(4000.0, 3000.0), DVec2::new(4000.0, -3000.0)];
+    let walls: Vec<u64> = (0..4).map(|i| p.add(wall, Kind::Wall {
+        a: pts[i], b: pts[(i + 1) % 4], location: LocationLine::Center, base: l1, base_offset: 0.0,
+        top: WallTop::Level { level: l2, offset: 0.0 },
+    })).collect();
+    p.add(door, Kind::Opening { host: walls[3], along: 2500.0, sill: 0.0, flip: true, hand: false });
+    for (host, along) in [(walls[3], 6000.0), (walls[1], 2000.0), (walls[1], 6000.0), (walls[2], 3000.0)] {
+        p.add(window, Kind::Opening { host, along, sill: 900.0, flip: false, hand: false });
+    }
+    p.add(floor, Kind::Floor { level: l1, offset: 0.0, points: pts.to_vec() });
+    let eaves = pts.map(|q| q + q.signum() * 400.0);
+    p.add(roof, Kind::Roof { level: l2, offset: 0.0, points: eaves.to_vec() });
+    p.add_grid(DVec2::new(-4000.0, -5000.0), DVec2::new(-4000.0, 5000.0));
+    p.add_grid(DVec2::new(4000.0, -5000.0), DVec2::new(4000.0, 5000.0));
+    p
 }
 
-// ---------------------------------------------------------------- 화면
+fn model_checks() -> Vec<Check> {
+    let p = sample_project();
+    let path = std::env::temp_dir().join(format!("giteul-check-{}.gtl", std::process::id()));
+    let file = p.save(&path).and_then(|_| Project::load(&path));
+    let _ = std::fs::remove_file(&path);
+    let prisms = p.prisms();
+    let volume: f64 = prisms.iter().filter(|s| s.category == Category::Wall).map(Prism::volume).sum();
+    // 8m x 6m 벽 4개(결합) - 문 1개, 창 4개
+    let expected = (28_000.0 * 3000.0 - 900.0 * 2100.0 - 4.0 * 1200.0 * 1200.0) * 200.0;
+    vec![
+        Check {
+            name: "프로젝트 파일(.gtl)",
+            result: match file {
+                Ok(loaded) if loaded == p => Ok("저장 후 다시 연 내용이 같음".into()),
+                Ok(_) => Err("다시 연 내용이 다름".into()),
+                Err(e) => Err(e),
+            },
+        },
+        Check {
+            name: "벽 결합과 문·창 구멍",
+            result: if (volume - expected).abs() < 1000.0 { Ok("부피 일치".into()) } else { Err(format!("부피 {volume:.0}, 기준 {expected:.0}")) },
+        },
+    ]
+}
+
+// ---------------------------------------------------------------- 상태
+
+#[derive(Clone, Copy, PartialEq)]
+enum ViewId { Plan(u64), ThreeD, Elevation(usize) }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tool { Select, Wall, Door, Window, Floor, Roof, Grid, Move, Copy, Rotate, Mirror }
+
+impl Tool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Select => "선택 (MD)", Self::Wall => "벽 (WA)", Self::Door => "문 (DR)", Self::Window => "창 (WN)",
+            Self::Floor => "바닥 (SB)", Self::Roof => "지붕 (RF)", Self::Grid => "그리드 (GR)",
+            Self::Move => "이동 (MV)", Self::Copy => "복사 (CO)", Self::Rotate => "회전 (RO)", Self::Mirror => "대칭 (MM)",
+        }
+    }
+    fn category(self) -> Option<Category> {
+        match self {
+            Self::Wall => Some(Category::Wall), Self::Door => Some(Category::Door), Self::Window => Some(Category::Window),
+            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), _ => None,
+        }
+    }
+}
+
+enum Action { New, Sample, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel }
+
+struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
 struct App {
-    started: Instant,
-    frames: u32,
-    measure_from: Option<Instant>,
-    report: Option<String>,
-    status: String,
+    project: Project,
+    saved: Project,
+    history: History,
+    path: Option<PathBuf>,
+    tool: Tool,
+    selection: Vec<u64>,
+    chosen: [u64; 5],
+    location: LocationLine,
+    wall_height: Option<f64>,
+    points: Vec<DVec2>,
+    typed: String,
+    keys: String,
+    key_time: Instant,
+    hand: bool,
+    tabs: Vec<ViewId>,
+    view: ViewId,
+    cam2: std::collections::HashMap<u64, Camera2D>,
+    cam3: Camera3D,
+    elev: [Camera3D; 4],
+    need_fit: bool,
+    box_start: Option<Pos2>,
+    dim_edit: Option<String>,
+    message: String,
+    measure: Measure,
     auto_exit: bool,
+    allow_close: bool,
 }
 
 impl App {
@@ -151,18 +199,1230 @@ impl App {
             fonts.families.entry(family).or_default().insert(0, "nanum".into());
         }
         cc.egui_ctx.set_fonts(fonts);
-        Self {
-            started: Instant::now(),
-            frames: 0,
-            measure_from: None,
-            report: None,
-            status: String::new(),
+        cc.egui_ctx.set_theme(egui::Theme::Light);
+        if let Some(state) = &cc.wgpu_render_state {
+            view::init_gpu(state);
+        }
+        let project = if auto_exit { sample_project() } else { Project::new() };
+        let first = project.levels[0].id;
+        let mut app = Self {
+            saved: project.clone(),
+            project,
+            history: History::default(),
+            path: None,
+            tool: Tool::Select,
+            selection: vec![],
+            chosen: [0; 5],
+            location: LocationLine::Center,
+            wall_height: None,
+            points: vec![],
+            typed: String::new(),
+            keys: String::new(),
+            key_time: Instant::now(),
+            hand: false,
+            tabs: vec![ViewId::Plan(first), ViewId::ThreeD],
+            view: if auto_exit { ViewId::ThreeD } else { ViewId::Plan(first) },
+            cam2: Default::default(),
+            cam3: Camera3D::new(),
+            elev: [0, 1, 2, 3].map(Camera3D::elevation),
+            need_fit: auto_exit,
+            box_start: None,
+            dim_edit: None,
+            message: String::new(),
+            measure: Measure { started: Instant::now(), from: None, frames: 0, done: false },
             auto_exit,
+            allow_close: false,
+        };
+        app.reset_types();
+        app
+    }
+
+    fn reset_types(&mut self) {
+        for c in Category::ALL {
+            self.chosen[c as usize] = self.project.types_of(c).next().map_or(0, |t| t.id);
         }
     }
 
-    fn finish(&mut self, ctx: &egui::Context, frame: &eframe::Frame, elapsed: f64) {
-        let fps = self.frames as f64 / elapsed;
+    fn edit<T>(&mut self, f: impl FnOnce(&mut Project) -> T) -> T {
+        self.history.run(&mut self.project, f)
+    }
+
+    fn set_tool(&mut self, tool: Tool) {
+        if matches!(tool, Tool::Move | Tool::Copy | Tool::Rotate | Tool::Mirror) && self.selection.is_empty() {
+            self.message = "먼저 객체를 선택하십시오".into();
+            return;
+        }
+        if tool != Tool::Select && !matches!(self.view, ViewId::Plan(_)) {
+            // 그리기와 수정 도구는 평면 뷰에서 작업한다.
+            let level = self.project.levels[0].id;
+            self.open_view(ViewId::Plan(level));
+        }
+        if tool.category().is_some() || tool == Tool::Grid {
+            self.selection.clear();
+        }
+        self.tool = tool;
+        self.points.clear();
+        self.typed.clear();
+        self.dim_edit = None;
+        self.message.clear();
+    }
+
+    fn open_view(&mut self, v: ViewId) {
+        if !self.tabs.contains(&v) {
+            self.tabs.push(v);
+        }
+        self.view = v;
+        self.points.clear();
+        self.typed.clear();
+        self.dim_edit = None;
+    }
+
+    fn dirty(&self) -> bool {
+        self.project != self.saved
+    }
+
+    /// 저장하지 않은 내용이 있으면 확인한다. false면 작업을 중단한다.
+    fn confirm_discard(&mut self) -> bool {
+        if !self.dirty() {
+            return true;
+        }
+        let answer = rfd::MessageDialog::new()
+            .set_title("기틀")
+            .set_description("변경 내용을 저장하시겠습니까?")
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
+            .show();
+        match answer {
+            rfd::MessageDialogResult::Yes => self.save(false),
+            rfd::MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    fn save(&mut self, choose: bool) -> bool {
+        let path = match (&self.path, choose) {
+            (Some(p), false) => Some(p.clone()),
+            _ => rfd::FileDialog::new().add_filter("기틀 프로젝트", &["gtl"]).set_file_name("새 프로젝트.gtl").save_file(),
+        };
+        let Some(path) = path else { return false };
+        let path = path.with_extension("gtl");
+        match self.project.save(&path) {
+            Ok(()) => {
+                self.saved = self.project.clone();
+                self.message = format!("저장: {}", path.display());
+                self.path = Some(path);
+                true
+            }
+            Err(e) => {
+                self.message = format!("저장 실패: {e}");
+                false
+            }
+        }
+    }
+
+    fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
+        self.saved = project.clone();
+        self.project = project;
+        self.path = path;
+        self.history = History::default();
+        self.selection.clear();
+        self.tool = Tool::Select;
+        self.points.clear();
+        self.cam2.clear();
+        let level = self.project.levels.first().map_or(0, |l| l.id);
+        self.tabs = vec![ViewId::Plan(level), ViewId::ThreeD];
+        self.view = ViewId::Plan(level);
+        self.need_fit = true;
+        self.reset_types();
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::New => {
+                if self.confirm_discard() {
+                    self.replace_project(Project::new(), None);
+                }
+            }
+            Action::Sample => {
+                if self.confirm_discard() {
+                    self.replace_project(sample_project(), None);
+                }
+            }
+            Action::Open => {
+                if self.confirm_discard() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("기틀 프로젝트", &["gtl"]).pick_file() {
+                        match Project::load(&path) {
+                            Ok(p) if !p.levels.is_empty() => self.replace_project(p, Some(path)),
+                            Ok(_) => self.message = "레벨이 없는 파일입니다".into(),
+                            Err(e) => self.message = format!("열기 실패: {e}"),
+                        }
+                    }
+                }
+            }
+            Action::Save => {
+                self.save(false);
+            }
+            Action::SaveAs => {
+                self.save(true);
+            }
+            Action::Undo | Action::Redo => {
+                if matches!(action, Action::Undo) {
+                    self.history.undo(&mut self.project);
+                } else {
+                    self.history.redo(&mut self.project);
+                }
+                let project = &self.project;
+                self.selection.retain(|id| project.element(*id).is_some() || project.grids.iter().any(|g| g.id == *id));
+                self.tabs.retain(|v| !matches!(v, ViewId::Plan(l) if project.level(*l).is_none()));
+                if !self.tabs.contains(&self.view) {
+                    self.view = ViewId::ThreeD;
+                    self.open_view(ViewId::ThreeD);
+                }
+                self.points.clear();
+            }
+            Action::Delete => {
+                let ids = std::mem::take(&mut self.selection);
+                self.edit(|p| p.delete(&ids));
+            }
+            Action::SetTool(t) => self.set_tool(t),
+            Action::AddLevel => {
+                let top = self.project.levels.iter().map(|l| l.elevation).fold(0.0, f64::max);
+                let name = format!("{}층", self.project.levels.len() + 1);
+                let id = self.edit(|p| p.add_level(&name, top + 3000.0));
+                self.open_view(ViewId::Plan(id));
+            }
+            Action::Fit => self.need_fit = true,
+            Action::OpenView(v) => self.open_view(v),
+            Action::Finish => self.finish_sketch(),
+            Action::Cancel => {
+                if self.points.is_empty() {
+                    self.tool = Tool::Select;
+                    self.selection.clear();
+                } else {
+                    self.points.clear();
+                }
+                self.typed.clear();
+                self.dim_edit = None;
+                self.message.clear();
+            }
+        }
+    }
+
+    fn finish_sketch(&mut self) {
+        let ViewId::Plan(level) = self.view else { return };
+        if !matches!(self.tool, Tool::Floor | Tool::Roof) {
+            return;
+        }
+        if let Err(e) = validate_boundary(&self.points) {
+            self.message = e;
+            return;
+        }
+        let points = std::mem::take(&mut self.points);
+        let tool = self.tool;
+        let type_id = self.chosen[tool.category().unwrap() as usize];
+        let kind = if tool == Tool::Floor {
+            Kind::Floor { level, offset: 0.0, points }
+        } else {
+            Kind::Roof { level, offset: 0.0, points }
+        };
+        let id = self.edit(|p| p.add(type_id, kind));
+        self.tool = Tool::Select;
+        self.selection = vec![id];
+    }
+
+    /// 평면에서 점 하나를 확정했을 때
+    fn click_point(&mut self, level: u64, p: DVec2) {
+        self.typed.clear();
+        let last = self.points.last().copied();
+        match self.tool {
+            Tool::Wall => {
+                if let Some(a) = last {
+                    if a.distance(p) < 10.0 {
+                        return;
+                    }
+                    let type_id = self.chosen[Category::Wall as usize];
+                    let elevation = self.project.level(level).map_or(0.0, |l| l.elevation);
+                    let above = self.project.levels.iter().find(|l| l.elevation > elevation + 1.0).map(|l| l.id);
+                    let top = match (self.wall_height, above) {
+                        (None, Some(l)) => WallTop::Level { level: l, offset: 0.0 },
+                        (h, _) => WallTop::Unconnected(h.unwrap_or(3000.0)),
+                    };
+                    let location = self.location;
+                    self.edit(|pr| pr.add(type_id, Kind::Wall { a, b: p, location, base: level, base_offset: 0.0, top }));
+                    // 시작점으로 돌아오면 연속 그리기를 끝낸다.
+                    if self.points.first().is_some_and(|f| f.distance(p) < 1.0) {
+                        self.points.clear();
+                        return;
+                    }
+                }
+                self.points.push(p);
+            }
+            Tool::Floor | Tool::Roof => {
+                if self.points.len() >= 3 && self.points[0].distance(p) < 1.0 {
+                    self.finish_sketch();
+                } else if last.is_none_or(|a| a.distance(p) >= 10.0) {
+                    self.points.push(p);
+                }
+            }
+            Tool::Grid => {
+                if let Some(a) = last {
+                    if a.distance(p) >= 10.0 {
+                        self.edit(|pr| pr.add_grid(a, p));
+                        self.points.clear();
+                    }
+                } else {
+                    self.points.push(p);
+                }
+            }
+            Tool::Move | Tool::Copy => {
+                if let Some(a) = last {
+                    let d = p - a;
+                    let ids = self.selection.clone();
+                    if self.tool == Tool::Copy {
+                        self.selection = self.edit(|pr| {
+                            let new = pr.duplicate(&ids);
+                            pr.transform(&new, |q| q + d);
+                            new
+                        });
+                    } else {
+                        self.edit(|pr| pr.transform(&ids, |q| q + d));
+                    }
+                    self.set_tool(Tool::Select);
+                } else {
+                    self.points.push(p);
+                }
+            }
+            Tool::Rotate => {
+                // 1) 회전 중심 2) 기준 방향 3) 목표 방향
+                if self.points.len() == 2 {
+                    let (c, r) = (self.points[0], self.points[1]);
+                    let angle = DVec2::from_angle((r - c).angle_to(p - c));
+                    let ids = self.selection.clone();
+                    self.edit(|pr| pr.transform(&ids, |q| c + angle.rotate(q - c)));
+                    self.set_tool(Tool::Select);
+                } else if last.is_none_or(|a| a.distance(p) >= 10.0) {
+                    self.points.push(p);
+                }
+            }
+            Tool::Mirror => {
+                if let Some(a) = last {
+                    if a.distance(p) >= 10.0 {
+                        let n = (p - a).normalize();
+                        let ids = self.selection.clone();
+                        self.selection = self.edit(|pr| {
+                            let new = pr.duplicate(&ids);
+                            pr.transform(&new, |q| a + n * (q - a).dot(n) * 2.0 - (q - a));
+                            new
+                        });
+                        self.set_tool(Tool::Select);
+                    }
+                } else {
+                    self.points.push(p);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 끝점, 중간점, 직교, 격자 순으로 스냅한다.
+    fn snap(&self, level: u64, raw: DVec2, scale: f64, shift: bool) -> (DVec2, &'static str) {
+        let tol = 10.0 / scale;
+        let mut ends = Vec::new();
+        let mut mids = Vec::new();
+        for e in &self.project.elements {
+            match &e.kind {
+                Kind::Wall { a, b, base, .. } if *base == level => {
+                    ends.extend([*a, *b]);
+                    mids.push((*a + *b) / 2.0);
+                }
+                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
+                _ => {}
+            }
+        }
+        for g in &self.project.grids {
+            ends.extend([g.a, g.b]);
+        }
+        for (i, g) in self.project.grids.iter().enumerate() {
+            for h in &self.project.grids[i + 1..] {
+                let (r, s) = (g.b - g.a, h.b - h.a);
+                let den = r.perp_dot(s);
+                if den.abs() > 1e-6 {
+                    ends.push(g.a + r * ((h.a - g.a).perp_dot(s) / den));
+                }
+            }
+        }
+        ends.extend(self.points.iter().copied());
+        for (list, name) in [(ends, "끝점"), (mids, "중간점")] {
+            if let Some(p) = list.into_iter().filter(|p| p.distance(raw) < tol).min_by(|a, b| a.distance(raw).total_cmp(&b.distance(raw))) {
+                return (p, name);
+            }
+        }
+        let step = if scale > 0.5 { 10.0 } else if scale > 0.03 { 100.0 } else { 500.0 };
+        if let Some(&from) = self.points.last() {
+            let d = raw - from;
+            let quarter = std::f64::consts::FRAC_PI_4;
+            let angle = (d.y.atan2(d.x) / quarter).round() * quarter;
+            let dir = DVec2::new(angle.cos(), angle.sin());
+            if shift || d.angle_to(dir).abs() < 4f64.to_radians() {
+                let length = (d.dot(dir) / step).round() * step;
+                // 45도가 아니면 좌표에 소수점이 남지 않도록 정리한다.
+                let p = from + dir * length;
+                return (DVec2::new((p.x * 1000.0).round() / 1000.0, (p.y * 1000.0).round() / 1000.0), "직교");
+            }
+        }
+        ((raw / step).round() * step, "")
+    }
+
+    /// 평면 뷰에서 클릭한 위치의 객체
+    fn hit(&self, level: u64, p: DVec2, tol: f64) -> Option<u64> {
+        let elevation = self.project.level(level)?.elevation;
+        // 문·창 -> 벽 -> 그리드 -> 지붕·바닥 순
+        for e in &self.project.elements {
+            if let Kind::Opening { host, along, .. } = e.kind {
+                if self.visible_wall(host, elevation) {
+                    let (Some(s), Some(t)) = (self.project.wall_shape(host), self.project.ty(e.type_id)) else { continue };
+                    let c = s.a + s.dir * along;
+                    if segment_distance(p, c - s.dir * t.width / 2.0, c + s.dir * t.width / 2.0) <= s.half + tol {
+                        return Some(e.id);
+                    }
+                }
+            }
+        }
+        for e in &self.project.elements {
+            if matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation) {
+                if let Some(s) = self.project.wall_shape(e.id) {
+                    if point_in_polygon(p, &s.footprint()) || segment_distance(p, s.a, s.a + s.dir * s.length) < tol {
+                        return Some(e.id);
+                    }
+                }
+            }
+        }
+        if let Some(g) = self.project.grids.iter().find(|g| segment_distance(p, g.a, g.b) < tol) {
+            return Some(g.id);
+        }
+        for e in self.project.elements.iter().rev() {
+            match &e.kind {
+                Kind::Floor { level: l, points, .. } if *l == level && point_in_polygon(p, points) => return Some(e.id),
+                Kind::Roof { level: l, points, .. } if *l == level => {
+                    if (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) {
+                        return Some(e.id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn visible_wall(&self, id: u64, elevation: f64) -> bool {
+        self.project.wall_z(id).is_some_and(|(z0, z1)| z0 <= elevation + CUT_HEIGHT && z1 > elevation + 1.0)
+    }
+
+    /// 마우스 위치의 벽에 문·창을 넣을 수 있는 위치 (벽, 거리, 방향)
+    fn opening_at(&self, level: u64, p: DVec2, tol: f64) -> Option<(u64, f64, bool)> {
+        let elevation = self.project.level(level)?.elevation;
+        let type_id = self.chosen[self.tool.category()? as usize];
+        let width = self.project.ty(type_id)?.width;
+        let (id, s) = self.project.elements.iter()
+            .filter(|e| matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation))
+            .filter_map(|e| Some((e.id, self.project.wall_shape(e.id)?)))
+            .filter(|(_, s)| segment_distance(p, s.a, s.a + s.dir * s.length) <= s.half + tol)
+            .min_by(|a, b| segment_distance(p, a.1.a, a.1.a + a.1.dir * a.1.length).total_cmp(&segment_distance(p, b.1.a, b.1.a + b.1.dir * b.1.length)))?;
+        let along = ((p - s.a).dot(s.dir) / 50.0).round() * 50.0;
+        let along = self.project.fit_opening(id, along, width, 0)?;
+        Some((id, along, (p - s.a).dot(s.normal()) < 0.0))
+    }
+
+    // ------------------------------------------------------------ 키보드
+
+    fn keyboard(&mut self, ctx: &egui::Context) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if ctx.egui_wants_keyboard_input() {
+            return actions;
+        }
+        let events = ctx.input(|i| i.events.clone());
+        for event in events {
+            let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = event else { continue };
+            // 한글 입력 상태에서도 단축키가 동작하도록 키 위치를 사용한다.
+            let key = physical_key.unwrap_or(key);
+            if modifiers.command {
+                match key {
+                    Key::Z if modifiers.shift => actions.push(Action::Redo),
+                    Key::Z => actions.push(Action::Undo),
+                    Key::Y => actions.push(Action::Redo),
+                    Key::S => actions.push(Action::Save),
+                    Key::O => actions.push(Action::Open),
+                    Key::N => actions.push(Action::New),
+                    _ => {}
+                }
+                continue;
+            }
+            match key {
+                Key::Escape => actions.push(Action::Cancel),
+                Key::Delete => actions.push(Action::Delete),
+                Key::Backspace if !self.typed.is_empty() => {
+                    self.typed.pop();
+                }
+                Key::Backspace if !self.points.is_empty() => {
+                    self.points.pop();
+                }
+                Key::Backspace => actions.push(Action::Delete),
+                Key::Enter if self.typed.is_empty() => actions.push(Action::Finish),
+                Key::Space => {
+                    if matches!(self.tool, Tool::Door | Tool::Window) {
+                        self.hand = !self.hand;
+                    } else {
+                        let ids = self.selection.clone();
+                        self.edit(|p| {
+                            for id in ids {
+                                if let Some(Element { kind: Kind::Opening { flip, .. }, .. }) = p.element_mut(id) {
+                                    *flip = !*flip;
+                                }
+                            }
+                        });
+                    }
+                }
+                _ => {
+                    let name = key.name();
+                    if !self.points.is_empty() && name.len() == 1 && name.chars().all(|c| c.is_ascii_digit()) {
+                        self.typed.push_str(name);
+                    } else if !self.points.is_empty() && key == Key::Period {
+                        self.typed.push('.');
+                    } else if name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()) {
+                        if self.key_time.elapsed().as_secs_f32() > 1.5 {
+                            self.keys.clear();
+                        }
+                        self.key_time = Instant::now();
+                        self.keys.push_str(name);
+                        if self.keys.len() >= 2 {
+                            let code = std::mem::take(&mut self.keys);
+                            actions.extend(match code.as_str() {
+                                "WA" => Some(Action::SetTool(Tool::Wall)),
+                                "DR" => Some(Action::SetTool(Tool::Door)),
+                                "WN" => Some(Action::SetTool(Tool::Window)),
+                                "SB" => Some(Action::SetTool(Tool::Floor)),
+                                "RF" => Some(Action::SetTool(Tool::Roof)),
+                                "GR" => Some(Action::SetTool(Tool::Grid)),
+                                "MV" => Some(Action::SetTool(Tool::Move)),
+                                "CO" => Some(Action::SetTool(Tool::Copy)),
+                                "RO" => Some(Action::SetTool(Tool::Rotate)),
+                                "MM" => Some(Action::SetTool(Tool::Mirror)),
+                                "MD" => Some(Action::SetTool(Tool::Select)),
+                                "DE" => Some(Action::Delete),
+                                "LL" => Some(Action::AddLevel),
+                                "ZF" | "ZE" => Some(Action::Fit),
+                                _ => None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        actions
+    }
+
+    // ------------------------------------------------------------ 평면 뷰
+
+    fn plan_view(&mut self, ui: &mut egui::Ui, level: u64) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        let Some(elevation) = self.project.level(level).map(|l| l.elevation) else { return };
+        let mut cam = *self.cam2.entry(level).or_insert(Camera2D { center: DVec2::ZERO, scale: 0.06 });
+        if self.need_fit {
+            let mut pts: Vec<DVec2> = self.project.prisms().iter().flat_map(|s| s.poly.clone()).collect();
+            pts.extend(self.project.grids.iter().flat_map(|g| [g.a, g.b]));
+            cam.fit(rect, &pts);
+            self.need_fit = false;
+        }
+        let (pointer, scroll, pinch, shift, ctrl, delta) = ui.input(|i| {
+            (i.pointer.hover_pos(), i.smooth_scroll_delta.y, i.zoom_delta(), i.modifiers.shift, i.modifiers.command, i.pointer.delta())
+        });
+        let hover = pointer.filter(|p| rect.contains(*p) && response.contains_pointer());
+        if let Some(p) = hover {
+            let factor = pinch as f64 * (scroll as f64 * 0.003).exp();
+            if (factor - 1.0).abs() > 1e-6 {
+                cam.zoom_at(rect, p, factor);
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
+            cam.pan(delta);
+        }
+        self.cam2.insert(level, cam);
+        let at = |p: DVec2| cam.to_screen(rect, p);
+
+        // 배경 격자
+        let step = if cam.scale > 0.02 { 1000.0 } else { 10000.0 };
+        let (lo, hi) = (cam.to_world(rect, rect.left_bottom()), cam.to_world(rect, rect.right_top()));
+        let faint = Stroke::new(1.0, Color32::from_gray(232));
+        let mut x = (lo.x / step).floor() * step;
+        while x <= hi.x {
+            painter.line_segment([at(DVec2::new(x, lo.y)), at(DVec2::new(x, hi.y))], faint);
+            x += step;
+        }
+        let mut y = (lo.y / step).floor() * step;
+        while y <= hi.y {
+            painter.line_segment([at(DVec2::new(lo.x, y)), at(DVec2::new(hi.x, y))], faint);
+            y += step;
+        }
+
+        let selected = |id: u64| self.selection.contains(&id);
+        let color = |id: u64| if selected(id) { BLUE } else { INK };
+
+        // 바닥과 지붕
+        for e in &self.project.elements {
+            let (l, points, roof) = match &e.kind {
+                Kind::Floor { level: l, points, .. } => (*l, points, false),
+                Kind::Roof { level: l, points, .. } => (*l, points, true),
+                _ => continue,
+            };
+            if l != level {
+                continue;
+            }
+            if !roof {
+                let fill = if selected(e.id) { Color32::from_rgb(205, 225, 252) } else { Color32::from_gray(238) };
+                for t in triangulate(points) {
+                    painter.add(Shape::convex_polygon(t.map(at).to_vec(), fill, Stroke::NONE));
+                }
+            }
+            let mut outline: Vec<Pos2> = points.iter().map(|p| at(*p)).collect();
+            outline.push(outline[0]);
+            let stroke = Stroke::new(if selected(e.id) { 2.0 } else { 1.0 }, color(e.id));
+            if roof {
+                painter.extend(Shape::dashed_line(&outline, stroke, 8.0, 5.0));
+            } else {
+                painter.add(Shape::line(outline, stroke));
+            }
+        }
+
+        // 벽
+        for e in &self.project.elements {
+            if !matches!(e.kind, Kind::Wall { .. }) || !self.visible_wall(e.id, elevation) {
+                continue;
+            }
+            let Some(s) = self.project.wall_shape(e.id) else { continue };
+            let fill = if selected(e.id) { Color32::from_rgb(170, 200, 245) } else { Color32::from_gray(190) };
+            let pts: Vec<Pos2> = s.footprint().into_iter().map(at).collect();
+            painter.add(Shape::convex_polygon(pts, fill, Stroke::NONE));
+            for side in 0..2 {
+                painter.line_segment([at(s.start[side]), at(s.end[side])], Stroke::new(1.5, color(e.id)));
+            }
+            // 다른 벽과 결합되지 않은 끝에만 마감선을 그린다.
+            if (s.start[0] - s.start[1]).dot(s.dir).abs() < 1e-6 {
+                let joint = self.project.elements.iter().any(|o| o.id != e.id && matches!((&o.kind, &e.kind), (Kind::Wall { a, b, .. }, Kind::Wall { a: ea, .. }) if segment_distance(*ea, *a, *b) < 1.0));
+                if !joint {
+                    painter.line_segment([at(s.start[0]), at(s.start[1])], Stroke::new(1.5, color(e.id)));
+                }
+            }
+            if (s.end[0] - s.end[1]).dot(s.dir).abs() < 1e-6 {
+                let joint = self.project.elements.iter().any(|o| o.id != e.id && matches!((&o.kind, &e.kind), (Kind::Wall { a, b, .. }, Kind::Wall { b: eb, .. }) if segment_distance(*eb, *a, *b) < 1.0));
+                if !joint {
+                    painter.line_segment([at(s.end[0]), at(s.end[1])], Stroke::new(1.5, color(e.id)));
+                }
+            }
+        }
+
+        // 문과 창
+        let draw_opening = |painter: &egui::Painter, s: &WallShape, along: f64, width: f64, door: bool, flip: bool, hand: bool, c: Color32| {
+            let n = s.normal() * s.half;
+            let l = s.a + s.dir * (along - width / 2.0);
+            let r = s.a + s.dir * (along + width / 2.0);
+            painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], Color32::WHITE, Stroke::NONE));
+            let thin = Stroke::new(1.2, c);
+            painter.line_segment([at(l - n), at(l + n)], thin);
+            painter.line_segment([at(r - n), at(r + n)], thin);
+            if door {
+                let side = if flip { -1.0 } else { 1.0 };
+                let (hinge, other) = if hand { (r, l) } else { (l, r) };
+                let h = hinge + n * side;
+                let closed = other + n * side - h;
+                let open = s.normal() * side * width;
+                painter.line_segment([at(h), at(h + open)], Stroke::new(2.0, c));
+                let turn = closed.angle_to(open);
+                let arc: Vec<Pos2> = (0..=16).map(|i| at(h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed))).collect();
+                painter.add(Shape::line(arc, thin));
+            } else {
+                for k in [-0.2, 0.2] {
+                    painter.line_segment([at(l + n * k), at(r + n * k)], thin);
+                }
+                painter.line_segment([at(l - n), at(r - n)], thin);
+                painter.line_segment([at(l + n), at(r + n)], thin);
+            }
+        };
+        for e in &self.project.elements {
+            let Kind::Opening { host, along, flip, hand, .. } = e.kind else { continue };
+            if !self.visible_wall(host, elevation) {
+                continue;
+            }
+            let (Some(s), Some(t)) = (self.project.wall_shape(host), self.project.ty(e.type_id)) else { continue };
+            draw_opening(&painter, &s, along, t.width, t.category == Category::Door, flip, hand, color(e.id));
+        }
+
+        // 그리드
+        for g in &self.project.grids {
+            let stroke = Stroke::new(1.0, if selected(g.id) { BLUE } else { Color32::from_rgb(120, 120, 140) });
+            painter.extend(Shape::dashed_line(&[at(g.a), at(g.b)], stroke, 14.0, 6.0));
+            for end in [g.a, g.b] {
+                let c = at(end);
+                painter.circle(c, 11.0, Color32::WHITE, stroke);
+                painter.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(13.0), INK);
+            }
+        }
+
+        // ---- 입력 처리
+        let raw = hover.map(|p| cam.to_world(rect, p));
+        let tol = 6.0 / cam.scale;
+        let mut cursor = None;
+        match self.tool {
+            Tool::Select => {
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    self.box_start = ui.input(|i| i.pointer.press_origin());
+                }
+                if let (Some(start), Some(now)) = (self.box_start, pointer) {
+                    let window = now.x >= start.x;
+                    let area = Rect::from_two_pos(start, now);
+                    let c = if window { BLUE } else { Color32::from_rgb(30, 150, 60) };
+                    painter.rect_stroke(area, 0.0, Stroke::new(1.0, c), egui::StrokeKind::Middle);
+                    if response.drag_stopped() {
+                        // 왼쪽->오른쪽: 완전히 포함, 오른쪽->왼쪽: 걸치면 선택
+                        let inside = |pts: &[DVec2]| {
+                            let mut hits = pts.iter().map(|p| area.contains(at(*p)));
+                            if window { hits.all(|b| b) } else { hits.any(|b| b) }
+                        };
+                        let mut found: Vec<u64> = self.project.elements.iter().filter(|e| match &e.kind {
+                            Kind::Wall { a, b, .. } => self.visible_wall(e.id, elevation) && inside(&[*a, *b, (*a + *b) / 2.0]),
+                            Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } => *l == level && inside(points),
+                            Kind::Opening { host, along, .. } => self.visible_wall(*host, elevation)
+                                && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.a + s.dir * *along])),
+                        }).map(|e| e.id).collect();
+                        found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
+                        self.selection = found;
+                        self.box_start = None;
+                    }
+                }
+                if response.clicked() {
+                    self.dim_edit = None;
+                    let found = raw.and_then(|p| self.hit(level, p, tol));
+                    match found {
+                        Some(id) if shift || ctrl => {
+                            if let Some(i) = self.selection.iter().position(|s| *s == id) {
+                                self.selection.remove(i);
+                            } else {
+                                self.selection.push(id);
+                            }
+                        }
+                        Some(id) => self.selection = vec![id],
+                        None => self.selection.clear(),
+                    }
+                }
+            }
+            Tool::Door | Tool::Window => {
+                if let Some(p) = raw {
+                    if let Some((host, along, flip)) = self.opening_at(level, p, tol) {
+                        let type_id = self.chosen[self.tool.category().unwrap() as usize];
+                        let (width, sill, door) = self.project.ty(type_id).map_or((900.0, 0.0, true), |t| (t.width, t.sill, t.category == Category::Door));
+                        if let Some(s) = self.project.wall_shape(host) {
+                            draw_opening(&painter, &s, along, width, door, flip, self.hand, BLUE);
+                            painter.text(at(s.a + s.dir * along) - Vec2::new(0.0, 16.0), Align2::CENTER_BOTTOM, format!("{along:.0}"), FontId::proportional(13.0), BLUE);
+                        }
+                        if response.clicked() {
+                            let hand = self.hand;
+                            self.edit(|pr| pr.add(type_id, Kind::Opening { host, along, sill, flip, hand }));
+                        }
+                    }
+                }
+                if response.secondary_clicked() {
+                    self.set_tool(Tool::Select);
+                }
+            }
+            _ => {
+                if let Some(p) = raw {
+                    let (mut point, label) = self.snap(level, p, cam.scale, shift);
+                    // 입력한 길이가 있으면 마우스 방향으로 그 길이만큼
+                    if let (Some(&from), Ok(length)) = (self.points.last(), self.typed.parse::<f64>()) {
+                        let dir = (point - from).normalize_or(DVec2::X);
+                        point = from + dir * length;
+                        if ui.input(|i| i.key_pressed(Key::Enter)) {
+                            self.click_point(level, point);
+                        }
+                    }
+                    cursor = Some(point);
+                    if response.clicked() {
+                        self.click_point(level, point);
+                    }
+                    let c = at(point);
+                    painter.circle_stroke(c, 5.0, Stroke::new(1.5, BLUE));
+                    if !label.is_empty() {
+                        painter.text(c + Vec2::new(12.0, 12.0), Align2::LEFT_TOP, label, FontId::proportional(12.0), BLUE);
+                    }
+                }
+                if response.secondary_clicked() {
+                    self.apply(Action::Cancel);
+                }
+            }
+        }
+
+        // 그리는 중인 선과 길이
+        if !self.points.is_empty() {
+            let mut pts: Vec<Pos2> = self.points.iter().map(|p| at(*p)).collect();
+            if matches!(self.tool, Tool::Wall) {
+                pts = vec![*pts.last().unwrap()];
+            }
+            if let Some(c) = cursor {
+                pts.push(at(c));
+                let from = *self.points.last().unwrap();
+                let length = from.distance(c);
+                let text = if self.typed.is_empty() { format!("{length:.0}") } else { format!("{}_", self.typed) };
+                painter.text(at((from + c) / 2.0) - Vec2::new(0.0, 8.0), Align2::CENTER_BOTTOM, text, FontId::proportional(14.0), BLUE);
+            }
+            painter.add(Shape::line(pts, Stroke::new(1.5, BLUE)));
+        }
+
+        self.temporary_dimension(ui, &painter, rect, &cam);
+    }
+
+    /// 선택한 벽의 길이, 문·창의 위치를 표시하고 클릭하면 값을 입력한다.
+    fn temporary_dimension(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D) {
+        if self.tool != Tool::Select || self.selection.len() != 1 {
+            return;
+        }
+        let id = self.selection[0];
+        let Some(e) = self.project.element(id) else { return };
+        let (from, to, value, offset) = match e.kind {
+            Kind::Wall { a, b, .. } => (a, b, a.distance(b), self.project.ty(e.type_id).map_or(100.0, |t| t.thickness)),
+            Kind::Opening { host, along, .. } => {
+                let Some(s) = self.project.wall_shape(host) else { return };
+                (s.a, s.a + s.dir * along, along, s.half)
+            }
+            _ => return,
+        };
+        let n = (to - from).normalize_or_zero().perp();
+        let shift = n * (offset + 24.0 / cam.scale);
+        let (a, b) = (cam.to_screen(rect, from + shift), cam.to_screen(rect, to + shift));
+        let stroke = Stroke::new(1.0, BLUE);
+        painter.line_segment([a, b], stroke);
+        for (p, q) in [(a, cam.to_screen(rect, from)), (b, cam.to_screen(rect, to))] {
+            painter.line_segment([p, q], Stroke::new(0.5, BLUE));
+            painter.circle_filled(p, 2.5, BLUE);
+        }
+        let area = Rect::from_center_size(a.lerp(b, 0.5), Vec2::new(70.0, 22.0));
+        match &mut self.dim_edit {
+            Some(text) => {
+                let response = ui.put(area, egui::TextEdit::singleline(text));
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                if response.lost_focus() {
+                    let parsed = text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+                    self.dim_edit = None;
+                    if let (true, Some(v)) = (enter, parsed) {
+                        self.edit(|p| match p.element(id).map(|e| (e.type_id, e.kind.clone())) {
+                            Some((_, Kind::Wall { .. })) => p.set_wall_length(id, v),
+                            Some((type_id, Kind::Opening { host, .. })) => {
+                                let width = p.ty(type_id).map_or(0.0, |t| t.width);
+                                if let Some(n) = p.fit_opening(host, v, width, id) {
+                                    if let Some(Element { kind: Kind::Opening { along, .. }, .. }) = p.element_mut(id) {
+                                        *along = n;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        });
+                    }
+                } else {
+                    response.request_focus();
+                }
+            }
+            None => {
+                painter.rect_filled(area, 3.0, Color32::from_rgb(235, 243, 255));
+                painter.text(area.center(), Align2::CENTER_CENTER, format!("{value:.0}"), FontId::proportional(14.0), BLUE);
+                if ui.interact(area, egui::Id::unique("tempdim"), Sense::click()).clicked() {
+                    self.dim_edit = Some(format!("{value:.0}"));
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 3D·입면 뷰
+
+    fn model_view(&mut self, ui: &mut egui::Ui, elevation_view: Option<usize>) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            return;
+        }
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(236, 240, 245));
+        let prisms = self.project.prisms();
+        let mut cam = match elevation_view {
+            Some(i) => self.elev[i],
+            None => self.cam3,
+        };
+        if self.need_fit {
+            cam.fit(&prisms);
+            self.need_fit = false;
+        }
+        let (pointer, scroll, pinch, shift, delta) = ui.input(|i| {
+            (i.pointer.hover_pos(), i.smooth_scroll_delta.y, i.zoom_delta(), i.modifiers.shift, i.pointer.delta())
+        });
+        if response.contains_pointer() {
+            cam.zoom(pinch as f64 * (scroll as f64 * 0.003).exp());
+        }
+        let middle = response.dragged_by(egui::PointerButton::Middle);
+        let right = response.dragged_by(egui::PointerButton::Secondary);
+        let left = response.dragged_by(egui::PointerButton::Primary);
+        if elevation_view.is_some() {
+            if middle || right || left {
+                cam.pan(delta, rect.height());
+            }
+        } else if (middle && shift) || right || (left && !shift) {
+            cam.orbit(delta);
+        } else if middle || (left && shift) {
+            cam.pan(delta, rect.height());
+        }
+        if response.clicked() {
+            let found = pointer.and_then(|p| cam.pick(rect, p, &prisms));
+            self.selection = found.into_iter().collect();
+        }
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&self.project, &cam, rect, &self.selection)));
+        // 입면에는 레벨 선을 표시한다.
+        if elevation_view.is_some() {
+            let painter = ui.painter_at(rect);
+            for l in &self.project.levels {
+                let p = cam.target.with_z(l.elevation);
+                if let Some(s) = cam.project(rect, p) {
+                    let stroke = Stroke::new(1.0, Color32::from_rgb(90, 90, 120));
+                    painter.extend(Shape::dashed_line(&[Pos2::new(rect.left() + 10.0, s.y), Pos2::new(rect.right() - 110.0, s.y)], stroke, 12.0, 6.0));
+                    painter.text(Pos2::new(rect.right() - 105.0, s.y), Align2::LEFT_CENTER, format!("{}  {:.0}", l.name, l.elevation), FontId::proportional(13.0), INK);
+                }
+            }
+        }
+        match elevation_view {
+            Some(i) => self.elev[i] = cam,
+            None => self.cam3 = cam,
+        }
+    }
+
+    // ------------------------------------------------------------ 리본, 특성, 탐색기
+
+    fn ribbon(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let tool = self.tool;
+        let tool_button = |ui: &mut egui::Ui, t: Tool, actions: &mut Vec<Action>| {
+            if ui.selectable_label(tool == t, t.label()).clicked() {
+                actions.push(Action::SetTool(t));
+            }
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("파일");
+            for (label, a) in [("새로", Action::New), ("열기", Action::Open), ("저장", Action::Save), ("다른 이름", Action::SaveAs), ("예제", Action::Sample)] {
+                if ui.button(label).clicked() {
+                    actions.push(a);
+                }
+            }
+            if ui.button("되돌리기").clicked() {
+                actions.push(Action::Undo);
+            }
+            if ui.button("다시 실행").clicked() {
+                actions.push(Action::Redo);
+            }
+            ui.separator();
+            ui.strong("뷰");
+            if ui.button("3D").clicked() {
+                actions.push(Action::OpenView(ViewId::ThreeD));
+            }
+            if ui.button("전체 보기 (ZF)").clicked() {
+                actions.push(Action::Fit);
+            }
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("건축");
+            for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Grid] {
+                tool_button(ui, t, actions);
+            }
+            if ui.button("레벨 (LL)").clicked() {
+                actions.push(Action::AddLevel);
+            }
+            ui.separator();
+            ui.strong("수정");
+            for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror] {
+                tool_button(ui, t, actions);
+            }
+            if ui.button("삭제 (DE)").clicked() {
+                actions.push(Action::Delete);
+            }
+            if matches!(tool, Tool::Floor | Tool::Roof) {
+                ui.separator();
+                if ui.button("✔ 완료").clicked() {
+                    actions.push(Action::Finish);
+                }
+                if ui.button("✖ 취소").clicked() {
+                    actions.push(Action::SetTool(Tool::Select));
+                }
+            }
+        });
+    }
+
+    /// 유형 선택과 유형 특성 (같은 유형의 모든 객체에 적용)
+    fn type_properties(&mut self, ui: &mut egui::Ui, category: Category, current: u64) -> u64 {
+        let mut chosen = current;
+        let label = |t: &FamilyType| format!("{} : {}", t.family, t.name);
+        egui::ComboBox::from_id_salt("type")
+            .width(200.0)
+            .selected_text(self.project.ty(current).map(label).unwrap_or_default())
+            .show_ui(ui, |ui| {
+                for t in self.project.types_of(category) {
+                    ui.selectable_value(&mut chosen, t.id, label(t));
+                }
+            });
+        let Some(mut t) = self.project.ty(chosen).cloned() else { return chosen };
+        ui.collapsing("유형 편집", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("이름");
+                ui.text_edit_singleline(&mut t.name);
+            });
+            let number = |ui: &mut egui::Ui, label: &str, v: &mut f64, lo: f64| {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(v).range(lo..=20000.0).speed(5.0).suffix(" mm").update_while_editing(false));
+                });
+            };
+            if matches!(category, Category::Door | Category::Window) {
+                number(ui, "폭", &mut t.width, 100.0);
+                number(ui, "높이", &mut t.height, 100.0);
+                number(ui, "기본 씰 높이", &mut t.sill, 0.0);
+            } else {
+                number(ui, "두께", &mut t.thickness, 10.0);
+            }
+            if ui.button("유형 복제").clicked() {
+                let mut copy = t.clone();
+                chosen = self.edit(|p| {
+                    copy.id = p.take_id();
+                    copy.name += " 2";
+                    let id = copy.id;
+                    p.types.push(copy);
+                    id
+                });
+            }
+        });
+        if chosen == t.id && self.project.ty(t.id) != Some(&t) {
+            self.edit(|p| {
+                if let Some(old) = p.types.iter_mut().find(|o| o.id == t.id) {
+                    *old = t;
+                }
+            });
+        }
+        chosen
+    }
+
+    fn properties(&mut self, ui: &mut egui::Ui) {
+        ui.heading("특성");
+        if let Some(category) = self.tool.category() {
+            ui.label(format!("새 {}", category.label()));
+            let i = category as usize;
+            self.chosen[i] = self.type_properties(ui, category, self.chosen[i]);
+            if self.tool == Tool::Wall {
+                egui::ComboBox::from_id_salt("location").selected_text(self.location.label()).show_ui(ui, |ui| {
+                    for l in LocationLine::ALL {
+                        ui.selectable_value(&mut self.location, l, l.label());
+                    }
+                });
+                let mut fixed = self.wall_height.is_some();
+                if ui.checkbox(&mut fixed, "높이 직접 지정 (해제: 위 레벨까지)").changed() {
+                    self.wall_height = fixed.then_some(3000.0);
+                }
+                if let Some(h) = &mut self.wall_height {
+                    ui.add(egui::DragValue::new(h).range(100.0..=50000.0).suffix(" mm"));
+                }
+            }
+            return;
+        }
+        if self.selection.len() > 1 {
+            ui.label(format!("{}개 선택", self.selection.len()));
+            return;
+        }
+        if let Some(&id) = self.selection.first() {
+            if let Some(mut grid) = self.project.grids.iter().find(|g| g.id == id).cloned() {
+                ui.label("그리드");
+                ui.horizontal(|ui| {
+                    ui.label("이름");
+                    ui.text_edit_singleline(&mut grid.name);
+                });
+                self.edit(|p| {
+                    if let Some(g) = p.grids.iter_mut().find(|g| g.id == id) {
+                        *g = grid;
+                    }
+                });
+                return;
+            }
+            let Some(mut e) = self.project.element(id).cloned() else { return };
+            let category = self.project.category_of(&e);
+            ui.label(category.label());
+            let type_id = self.type_properties(ui, category, e.type_id);
+            // 유형 편집 후의 최신 상태에서 인스턴스 특성을 수정한다.
+            let Some(latest) = self.project.element(id).cloned() else { return };
+            e = latest;
+            e.type_id = type_id;
+            ui.separator();
+            ui.label("인스턴스 특성");
+            let levels = self.project.levels.clone();
+            let level_combo = |ui: &mut egui::Ui, label: &str, value: &mut u64| {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    let name = levels.iter().find(|l| l.id == *value).map_or("", |l| l.name.as_str());
+                    egui::ComboBox::from_id_salt(label).selected_text(name).show_ui(ui, |ui| {
+                        for l in &levels {
+                            ui.selectable_value(value, l.id, &l.name);
+                        }
+                    });
+                });
+            };
+            let number = |ui: &mut egui::Ui, label: &str, v: &mut f64| {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(v).speed(10.0).suffix(" mm").update_while_editing(false));
+                });
+            };
+            match &mut e.kind {
+                Kind::Wall { a, b, location, base, base_offset, top } => {
+                    egui::ComboBox::from_id_salt("location").selected_text(location.label()).show_ui(ui, |ui| {
+                        for l in LocationLine::ALL {
+                            ui.selectable_value(location, l, l.label());
+                        }
+                    });
+                    level_combo(ui, "베이스 구속", base);
+                    number(ui, "베이스 간격띄우기", base_offset);
+                    let mut connected = matches!(top, WallTop::Level { .. });
+                    if ui.checkbox(&mut connected, "상단을 레벨에 구속").changed() {
+                        *top = if connected {
+                            WallTop::Level { level: levels.last().map_or(*base, |l| l.id), offset: 0.0 }
+                        } else {
+                            WallTop::Unconnected(3000.0)
+                        };
+                    }
+                    match top {
+                        WallTop::Level { level, offset } => {
+                            level_combo(ui, "상단 구속", level);
+                            number(ui, "상단 간격띄우기", offset);
+                        }
+                        WallTop::Unconnected(h) => number(ui, "높이", h),
+                    }
+                    ui.label(format!("길이: {:.0} mm", a.distance(*b)));
+                }
+                Kind::Opening { sill, flip, hand, .. } => {
+                    number(ui, "씰 높이", sill);
+                    ui.checkbox(flip, "안팎 반전 (Space)");
+                    ui.checkbox(hand, "좌우 반전");
+                }
+                Kind::Floor { level, offset, points } | Kind::Roof { level, offset, points } => {
+                    level_combo(ui, "레벨", level);
+                    number(ui, "높이 간격띄우기", offset);
+                    ui.label(format!("면적: {:.2} m²", polygon_area(points).abs() / 1e6));
+                }
+            }
+            self.edit(|p| {
+                if let Some(old) = p.element_mut(id) {
+                    *old = e;
+                }
+            });
+            return;
+        }
+        // 선택이 없으면 현재 뷰의 특성
+        if let ViewId::Plan(level) = self.view {
+            if let Some(mut l) = self.project.level(level).cloned() {
+                ui.label("평면 뷰의 레벨");
+                ui.horizontal(|ui| {
+                    ui.label("이름");
+                    ui.text_edit_singleline(&mut l.name);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("입면도");
+                    ui.add(egui::DragValue::new(&mut l.elevation).speed(10.0).suffix(" mm").update_while_editing(false));
+                });
+                self.edit(|p| {
+                    if let Some(old) = p.levels.iter_mut().find(|o| o.id == level) {
+                        *old = l;
+                    }
+                    p.levels.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
+                });
+            }
+        }
+    }
+
+    fn view_name(&self, v: ViewId) -> String {
+        match v {
+            ViewId::Plan(l) => format!("평면: {}", self.project.level(l).map_or("?", |l| &l.name)),
+            ViewId::ThreeD => "3D".into(),
+            ViewId::Elevation(i) => ELEVATIONS[i].into(),
+        }
+    }
+
+    fn browser(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.heading("프로젝트 탐색기");
+        let mut item = |ui: &mut egui::Ui, v: ViewId, name: String| {
+            if ui.selectable_label(self.view == v, name).clicked() {
+                actions.push(Action::OpenView(v));
+            }
+        };
+        ui.collapsing("평면도", |ui| {
+            for l in &self.project.levels {
+                item(ui, ViewId::Plan(l.id), l.name.clone());
+            }
+        });
+        egui::CollapsingHeader::new("3D 뷰").default_open(true).show(ui, |ui| item(ui, ViewId::ThreeD, "3D".into()));
+        egui::CollapsingHeader::new("입면도").default_open(true).show(ui, |ui| {
+            for (i, name) in ELEVATIONS.iter().enumerate() {
+                item(ui, ViewId::Elevation(i), name.to_string());
+            }
+        });
+        ui.collapsing("패밀리", |ui| {
+            for c in Category::ALL {
+                ui.collapsing(c.label(), |ui| {
+                    for t in self.project.types_of(c) {
+                        ui.label(format!("{} : {}", t.family, t.name));
+                    }
+                });
+            }
+        });
+    }
+
+    fn prompt(&self) -> &'static str {
+        match (self.tool, self.points.len()) {
+            (Tool::Select, _) => "클릭: 선택 / 드래그: 영역 선택 / 휠: 확대·축소 / 오른쪽 드래그: 이동",
+            (Tool::Wall, 0) => "벽 시작점을 클릭하십시오",
+            (Tool::Wall, _) => "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기",
+            (Tool::Door | Tool::Window, _) => "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기",
+            (Tool::Floor | Tool::Roof, _) => "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료",
+            (Tool::Grid, _) => "그리드의 두 점을 클릭하십시오",
+            (Tool::Move | Tool::Copy, 0) => "기준점을 클릭하십시오",
+            (Tool::Move | Tool::Copy, _) => "목적점 클릭 또는 거리 입력 후 Enter",
+            (Tool::Rotate, 0) => "회전 중심을 클릭하십시오",
+            (Tool::Rotate, 1) => "기준 방향을 클릭하십시오",
+            (Tool::Rotate, _) => "목표 방향을 클릭하십시오",
+            (Tool::Mirror, _) => "대칭축의 두 점을 클릭하십시오",
+        }
+    }
+
+    // ------------------------------------------------------------ 점검
+
+    fn run_measure(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.measure.done {
+            if self.auto_exit {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+        ctx.request_repaint();
+        let Some(from) = self.measure.from else {
+            // 창이 처음 뜰 때의 지연은 속도 측정에서 제외한다.
+            if self.measure.started.elapsed().as_secs_f64() >= WARMUP_SECS {
+                self.measure.from = Some(Instant::now());
+            }
+            return;
+        };
+        self.measure.frames += 1;
+        let elapsed = from.elapsed().as_secs_f64();
+        if elapsed < MEASURE_SECS {
+            return;
+        }
+        self.measure.done = true;
+        let fps = self.measure.frames as f64 / elapsed;
         let mut info = vec![system_line()];
         let gpu = match frame.wgpu_render_state() {
             Some(state) => {
@@ -175,59 +1435,91 @@ impl App {
         };
         let size = ctx.content_rect().size();
         info.push(format!("창 크기: {:.0} x {:.0}, 배율 {:.2}", size.x, size.y, ctx.pixels_per_point()));
-        let dir = output_dir();
-        let checks = [
+        let mut checks = vec![
             Check { name: "GPU", result: gpu },
             Check {
                 name: "화면 속도",
                 result: if fps >= 20.0 { Ok(format!("{fps:.0} FPS")) } else { Err(format!("{fps:.0} FPS (기준 20)")) },
             },
-            Check { name: "프로젝트 파일(.gtl)", result: check_project_file() },
         ];
+        checks.extend(model_checks());
         let text = build_report(&info, &checks);
-        self.status = match write_report(&dir, &text) {
-            Ok(path) => format!("저장 위치: {}", path.display()),
+        let passed = checks.iter().filter(|c| c.result.is_ok()).count();
+        self.message = match write_report(&output_dir(), &text) {
+            Ok(path) => format!("점검 통과 {} / 실패 {} - {}", passed, checks.len() - passed, path.display()),
             Err(e) => format!("report.txt 저장 실패: {e}"),
         };
-        self.report = Some(text);
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.report.is_none() {
-            // 창이 처음 뜰 때의 지연은 속도 측정에서 제외한다.
-            match self.measure_from {
-                None if self.started.elapsed().as_secs_f64() >= WARMUP_SECS => self.measure_from = Some(Instant::now()),
-                None => {}
-                Some(t) => {
-                    self.frames += 1;
-                    let elapsed = t.elapsed().as_secs_f64();
-                    if elapsed >= MEASURE_SECS {
-                        self.finish(&ctx, frame, elapsed);
+        self.run_measure(&ctx, frame);
+        let typing = ctx.egui_wants_keyboard_input();
+        self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.confirm_discard() {
+                self.allow_close = true;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        let title = format!(
+            "기틀 {VERSION} - {}{}",
+            self.path.as_ref().and_then(|p| p.file_name()).map_or(self.project.name.clone(), |n| n.to_string_lossy().into_owned()),
+            if self.dirty() { " *" } else { "" }
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+
+        let mut actions = self.keyboard(&ctx);
+        egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui, &mut actions));
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(self.prompt());
+                if !self.message.is_empty() {
+                    ui.separator();
+                    ui.colored_label(BLUE, &self.message);
+                }
+            });
+        });
+        egui::Panel::left("side").default_size(250.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.properties(ui);
+                ui.add_space(16.0);
+                ui.separator();
+                self.browser(ui, &mut actions);
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut close = None;
+                for v in self.tabs.clone() {
+                    if ui.selectable_label(self.view == v, self.view_name(v)).clicked() {
+                        actions.push(Action::OpenView(v));
+                    }
+                    if self.tabs.len() > 1 && ui.small_button("×").clicked() {
+                        close = Some(v);
+                    }
+                    ui.separator();
+                }
+                if let Some(v) = close {
+                    self.tabs.retain(|t| *t != v);
+                    if self.view == v {
+                        self.view = self.tabs[0];
                     }
                 }
-            }
-            ctx.request_repaint();
-        } else if self.auto_exit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(format!("기틀 (Giteul) {VERSION}"));
-            ui.add_space(12.0);
-            match &self.report {
-                None => {
-                    ui.label("점검 중입니다. 약 6초 동안 창을 그대로 두십시오.");
-                }
-                Some(text) => {
-                    ui.label(text);
-                    ui.add_space(12.0);
-                    ui.label(&self.status);
-                }
+            });
+            match self.view {
+                ViewId::Plan(level) => self.plan_view(ui, level),
+                ViewId::ThreeD => self.model_view(ui, None),
+                ViewId::Elevation(i) => self.model_view(ui, Some(i)),
             }
         });
+        for a in actions {
+            self.apply(a);
+        }
     }
 }
 
@@ -235,7 +1527,9 @@ fn main() {
     std::panic::set_hook(Box::new(|p| write_failure(format!("프로그램 오류: {p}"))));
     let auto_exit = std::env::args().any(|a| a == "--auto-exit");
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("기틀 (Giteul)").with_inner_size([960.0, 640.0]),
+        viewport: egui::ViewportBuilder::default().with_title("기틀 (Giteul)").with_inner_size([1280.0, 800.0]),
+        depth_buffer: 32,
+        multisampling: 0,
         ..Default::default()
     };
     if let Err(e) = eframe::run_native("Giteul", options, Box::new(move |cc| Ok(Box::new(App::new(cc, auto_exit))))) {
@@ -249,22 +1543,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_round_trip() {
-        check_project_file().unwrap();
-    }
-
-    #[test]
-    fn rejects_newer_and_foreign_files() {
-        let path = std::env::temp_dir().join("giteul-test-reject.gtl");
-        let mut p = Project::sample();
-        p.format_version = FORMAT_VERSION + 1;
-        p.save(&path).unwrap();
-        assert!(Project::load(&path).is_err());
-        p = Project::sample();
-        p.format = "other".into();
-        p.save(&path).unwrap();
-        assert!(Project::load(&path).is_err());
-        let _ = std::fs::remove_file(&path);
+    fn sample_passes_model_checks() {
+        for c in model_checks() {
+            assert!(c.result.is_ok(), "{}: {:?}", c.name, c.result);
+        }
     }
 
     #[test]

@@ -1,0 +1,323 @@
+//! 평면 뷰 좌표 변환, 3D·입면 카메라와 GPU 그리기.
+
+use crate::model::{Category, Project, Prism};
+use eframe::egui::{self, Pos2, Rect, Vec2};
+use eframe::egui_wgpu::{self, wgpu};
+use glam::{DMat4, DVec2, DVec3, DVec4};
+
+#[derive(Clone, Copy)]
+pub struct Camera2D { pub center: DVec2, pub scale: f64 }
+
+impl Camera2D {
+    pub fn to_screen(&self, r: Rect, p: DVec2) -> Pos2 {
+        let d = (p - self.center) * self.scale;
+        Pos2::new(r.center().x + d.x as f32, r.center().y - d.y as f32)
+    }
+    pub fn to_world(&self, r: Rect, p: Pos2) -> DVec2 {
+        let d = p - r.center();
+        self.center + DVec2::new(d.x as f64, -d.y as f64) / self.scale
+    }
+    pub fn zoom_at(&mut self, r: Rect, pointer: Pos2, factor: f64) {
+        let before = self.to_world(r, pointer);
+        self.scale = (self.scale * factor).clamp(0.002, 5.0);
+        self.center += before - self.to_world(r, pointer);
+    }
+    pub fn pan(&mut self, delta: Vec2) { self.center -= DVec2::new(delta.x as f64, -delta.y as f64) / self.scale; }
+    pub fn fit(&mut self, r: Rect, points: &[DVec2]) {
+        let Some(&first) = points.first() else { return };
+        let (lo, hi) = points.iter().fold((first, first), |(a, b), &p| (a.min(p), b.max(p)));
+        let size = (hi - lo).max(DVec2::splat(1000.0));
+        self.center = (lo + hi) / 2.0;
+        self.scale = (r.width() as f64 / size.x).min(r.height() as f64 / size.y) * 0.85;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Camera3D { pub target: DVec3, pub yaw: f64, pub pitch: f64, pub distance: f64, pub ortho: bool }
+
+impl Camera3D {
+    pub fn new() -> Self { Self { target: DVec3::new(0.0, 0.0, 1500.0), yaw: -2.2, pitch: 0.55, distance: 20000.0, ortho: false } }
+    /// 입면: direction은 0=남, 1=동, 2=북, 3=서 (해당 방향에서 바라봄)
+    pub fn elevation(direction: usize) -> Self {
+        use std::f64::consts::FRAC_PI_2;
+        Self { yaw: -FRAC_PI_2 + direction as f64 * FRAC_PI_2, pitch: 0.0, ortho: true, ..Self::new() }
+    }
+    /// 목표점에서 카메라를 향하는 방향
+    fn back(&self) -> DVec3 {
+        DVec3::new(self.yaw.cos() * self.pitch.cos(), self.yaw.sin() * self.pitch.cos(), self.pitch.sin())
+    }
+    pub fn right(&self) -> DVec3 { DVec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0) }
+    pub fn up(&self) -> DVec3 { self.back().cross(self.right()) }
+    /// 목표점을 원점으로 하는 투영 행렬 (큰 좌표에서도 떨림이 없도록 상대 좌표 사용)
+    pub fn matrix(&self, aspect: f64) -> DMat4 {
+        let view = DMat4::look_at_rh(self.back() * self.distance, DVec3::ZERO, self.up());
+        let near = (self.distance * 0.01).max(10.0);
+        let far = self.distance * 20.0 + 500_000.0;
+        let proj = if self.ortho {
+            let h = self.distance * 0.35;
+            DMat4::orthographic_rh(-h * aspect, h * aspect, -h, h, -far, far)
+        } else {
+            DMat4::perspective_rh(40f64.to_radians(), aspect, near, far)
+        };
+        proj * view
+    }
+    pub fn orbit(&mut self, d: Vec2) {
+        self.yaw -= d.x as f64 * 0.008;
+        self.pitch = (self.pitch + d.y as f64 * 0.008).clamp(-1.5, 1.5);
+        self.ortho = false;
+    }
+    pub fn pan(&mut self, d: Vec2, height: f32) {
+        let per_pixel = self.distance * 0.72 / height.max(1.0) as f64;
+        self.target += (-self.right() * d.x as f64 + self.up() * d.y as f64) * per_pixel;
+    }
+    pub fn zoom(&mut self, factor: f64) { self.distance = (self.distance / factor).clamp(500.0, 2_000_000.0); }
+    pub fn fit(&mut self, prisms: &[Prism]) {
+        let mut lo = DVec3::splat(f64::MAX);
+        let mut hi = DVec3::splat(f64::MIN);
+        for s in prisms {
+            for p in &s.poly {
+                lo = lo.min(DVec3::new(p.x, p.y, s.z0));
+                hi = hi.max(DVec3::new(p.x, p.y, s.z1));
+            }
+        }
+        if prisms.is_empty() { return; }
+        self.target = (lo + hi) / 2.0;
+        self.distance = ((hi - lo).length() * 1.6).max(5000.0);
+    }
+    /// 화면 좌표 -> 월드 좌표
+    pub fn project(&self, r: Rect, p: DVec3) -> Option<Pos2> {
+        let c = self.matrix((r.width() / r.height()) as f64) * (p - self.target).extend(1.0);
+        if c.w <= 0.0 { return None; }
+        Some(Pos2::new(r.center().x + (c.x / c.w) as f32 * r.width() / 2.0, r.center().y - (c.y / c.w) as f32 * r.height() / 2.0))
+    }
+    fn ray(&self, r: Rect, p: Pos2) -> (DVec3, DVec3) {
+        let inv = self.matrix((r.width() / r.height()) as f64).inverse();
+        let x = ((p.x - r.center().x) / (r.width() / 2.0)) as f64;
+        let y = ((r.center().y - p.y) / (r.height() / 2.0)) as f64;
+        let unproject = |z: f64| {
+            let v = inv * DVec4::new(x, y, z, 1.0);
+            v.truncate() / v.w
+        };
+        let (a, b) = (unproject(0.0), unproject(1.0));
+        (a + self.target, (b - a).normalize())
+    }
+    /// 화면의 한 점에서 가장 가까운 객체
+    pub fn pick(&self, r: Rect, p: Pos2, prisms: &[Prism]) -> Option<u64> {
+        let (origin, dir) = self.ray(r, p);
+        let mut best: Option<(f64, u64)> = None;
+        for s in prisms {
+            for (_, [a, b, c]) in s.triangles() {
+                let (e1, e2) = (b - a, c - a);
+                let h = dir.cross(e2);
+                let det = e1.dot(h);
+                if det.abs() < 1e-9 { continue; }
+                let q = origin - a;
+                let u = q.dot(h) / det;
+                let k = q.cross(e1);
+                let v = dir.dot(k) / det;
+                let t = e2.dot(k) / det;
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && best.is_none_or(|b| t < b.0) { best = Some((t, s.owner)); }
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+// ---------------------------------------------------------------- GPU
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex { pos: [f32; 3], color: [f32; 3] }
+
+const SHADER: &str = "
+struct U { view_proj: mat4x4<f32>, gamma: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) color: vec3<f32> };
+@vertex fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec3<f32>) -> Out {
+    return Out(u.view_proj * vec4<f32>(pos, 1.0), color);
+}
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {
+    return vec4<f32>(pow(i.color, vec3<f32>(u.gamma.x)), 1.0);
+}
+";
+
+struct Gpu {
+    triangles: wgpu::RenderPipeline,
+    lines: wgpu::RenderPipeline,
+    uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    tri_buf: wgpu::Buffer,
+    line_buf: wgpu::Buffer,
+    tri_count: u32,
+    line_count: u32,
+    gamma: f32,
+}
+
+/// 일부 그래픽 환경에서 MSAA를 켜면 창이 표시되지 않아 사용하지 않는다.
+pub const SAMPLES: u16 = 1;
+const BUFFER_BYTES: u64 = 16 * 1024 * 1024;
+
+pub fn init_gpu(state: &egui_wgpu::RenderState) {
+    let device = &state.device;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("giteul"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+    let make = |topology: wgpu::PrimitiveTopology, bias: i32| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                })],
+            },
+            primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                // 모서리 선이 면에 묻히지 않도록 면을 약간 뒤로 민다.
+                bias: wgpu::DepthBiasState { constant: bias, slope_scale: if bias != 0 { 1.0 } else { 0.0 }, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState { count: SAMPLES as u32, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(state.target_format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let buffer = |size: u64, usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let uniform = buffer(80, wgpu::BufferUsages::UNIFORM);
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
+    let gpu = Gpu {
+        triangles: make(wgpu::PrimitiveTopology::TriangleList, 2),
+        lines: make(wgpu::PrimitiveTopology::LineList, 0),
+        uniform,
+        bind,
+        tri_buf: buffer(BUFFER_BYTES, wgpu::BufferUsages::VERTEX),
+        line_buf: buffer(BUFFER_BYTES, wgpu::BufferUsages::VERTEX),
+        tri_count: 0,
+        line_count: 0,
+        gamma: if state.target_format.is_srgb() { 2.2 } else { 1.0 },
+    };
+    state.renderer.write().callback_resources.insert(gpu);
+}
+
+fn base_color(c: Category) -> [f32; 3] {
+    match c {
+        Category::Wall => [0.82, 0.80, 0.76],
+        Category::Door => [0.62, 0.45, 0.28],
+        Category::Window => [0.55, 0.74, 0.88],
+        Category::Floor => [0.66, 0.66, 0.68],
+        Category::Roof => [0.66, 0.36, 0.30],
+    }
+}
+
+pub struct Scene { matrix: [f32; 16], triangles: Vec<Vertex>, lines: Vec<Vertex> }
+
+/// 현재 모델을 GPU에 보낼 꼭짓점으로 바꾼다.
+pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u64]) -> Scene {
+    let m = cam.matrix((rect.width() / rect.height()) as f64);
+    let mut scene = Scene { matrix: m.to_cols_array().map(|v| v as f32), triangles: vec![], lines: vec![] };
+    let light = DVec3::new(-0.4, -0.65, 0.65).normalize();
+    let rel = |p: DVec3, color| {
+        let q = p - cam.target;
+        Vertex { pos: [q.x as f32, q.y as f32, q.z as f32], color }
+    };
+    for s in project.prisms() {
+        let selected = selection.contains(&s.owner);
+        let base = if selected { [0.25, 0.55, 0.95] } else { base_color(s.category) };
+        for (normal, tri) in s.triangles() {
+            let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
+            let color = base.map(|c| (c * k).min(1.0));
+            scene.triangles.extend(tri.map(|p| rel(p, color)));
+        }
+        let edge = if selected { [0.05, 0.2, 0.6] } else { [0.18, 0.18, 0.18] };
+        // 벽은 구멍 때문에 조각으로 나뉘어 있으므로 외곽선을 따로 그린다.
+        let n = if s.category == Category::Wall { 0 } else { s.poly.len() };
+        for i in 0..n {
+            let (a, b) = (s.poly[i], s.poly[(i + 1) % n]);
+            let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
+            scene.lines.extend([at(a, s.z0), at(b, s.z0), at(a, s.z1), at(b, s.z1), at(a, s.z0), at(a, s.z1)]);
+        }
+    }
+    for e in &project.elements {
+        let (Some(w), Some((z0, z1))) = (project.wall_shape(e.id), project.wall_z(e.id)) else { continue };
+        let edge = if selection.contains(&e.id) { [0.05, 0.2, 0.6] } else { [0.18, 0.18, 0.18] };
+        let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
+        let f = w.footprint();
+        for i in 0..4 {
+            let (a, b) = (f[i], f[(i + 1) % 4]);
+            scene.lines.extend([at(a, z0), at(b, z0), at(a, z1), at(b, z1), at(a, z0), at(a, z1)]);
+        }
+        for (from, to, low, high, _) in project.openings(e.id) {
+            let n = w.normal() * w.half;
+            let (p, q) = (w.a + w.dir * from, w.a + w.dir * to);
+            for side in [n, -n] {
+                let (p, q) = (p + side, q + side);
+                scene.lines.extend([at(p, low), at(q, low), at(p, high), at(q, high), at(p, low), at(p, high), at(q, low), at(q, high)]);
+            }
+            for (c, z) in [(p, low), (p, high), (q, low), (q, high)] {
+                scene.lines.extend([at(c + n, z), at(c - n, z)]);
+            }
+        }
+    }
+    // 레벨 1 높이의 바닥 격자
+    let ground = [0.36, 0.38, 0.40];
+    let z = project.levels.first().map_or(0.0, |l| l.elevation) - 1.0;
+    if !cam.ortho {
+        for i in -20..=20 {
+            let d = i as f64 * 1000.0;
+            scene.lines.extend([DVec3::new(d, -20000.0, z), DVec3::new(d, 20000.0, z), DVec3::new(-20000.0, d, z), DVec3::new(20000.0, d, z)].map(|p| rel(p, ground)));
+        }
+    }
+    scene
+}
+
+impl egui_wgpu::CallbackTrait for Scene {
+    fn prepare(&self, _device: &wgpu::Device, queue: &wgpu::Queue, _screen: &egui_wgpu::ScreenDescriptor, _encoder: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
+        if let Some(gpu) = resources.get_mut::<Gpu>() {
+            let max = (BUFFER_BYTES as usize / std::mem::size_of::<Vertex>()) / 6 * 6;
+            let tris = &self.triangles[..self.triangles.len().min(max)];
+            let lines = &self.lines[..self.lines.len().min(max)];
+            let mut uniform = [0f32; 20];
+            uniform[..16].copy_from_slice(&self.matrix);
+            uniform[16] = gpu.gamma;
+            queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&uniform));
+            queue.write_buffer(&gpu.tri_buf, 0, bytemuck::cast_slice(tris));
+            queue.write_buffer(&gpu.line_buf, 0, bytemuck::cast_slice(lines));
+            gpu.tri_count = tris.len() as u32;
+            gpu.line_count = lines.len() as u32;
+        }
+        vec![]
+    }
+
+    fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+        let Some(gpu) = resources.get::<Gpu>() else { return };
+        pass.set_bind_group(0, &gpu.bind, &[]);
+        pass.set_pipeline(&gpu.triangles);
+        pass.set_vertex_buffer(0, gpu.tri_buf.slice(..));
+        pass.draw(0..gpu.tri_count, 0..1);
+        pass.set_pipeline(&gpu.lines);
+        pass.set_vertex_buffer(0, gpu.line_buf.slice(..));
+        pass.draw(0..gpu.line_count, 0..1);
+    }
+}
