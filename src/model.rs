@@ -221,9 +221,62 @@ pub struct Dimension {
     /// 잰 점이 붙은 객체와 점 번호. 객체가 움직이면 치수도 따라간다.
     #[serde(default)]
     pub anchors: [Option<(u64, u8)>; 2],
+    /// 0 정렬, 1 반지름 (a 중심, b 호 위), 2 각도 (vertex에서 a, b 방향)
+    #[serde(default)]
+    pub kind: u8,
+    #[serde(default)]
+    pub vertex: DVec2,
 }
 
 impl Dimension {
+    /// 화면·도면에 그리는 선분
+    pub fn segments(&self) -> Vec<[DVec2; 2]> {
+        match self.kind {
+            1 => vec![[self.a, self.b]],
+            2 => {
+                let radius = self.vertex.distance(self.place);
+                let (u, v) = ((self.a - self.vertex).normalize_or_zero(), (self.b - self.vertex).normalize_or_zero());
+                let sweep = u.angle_to(v);
+                let arc: Vec<DVec2> = (0..=24).map(|i| self.vertex + DVec2::from_angle(sweep * i as f64 / 24.0).rotate(u) * radius).collect();
+                let mut out: Vec<[DVec2; 2]> = arc.windows(2).map(|w| [w[0], w[1]]).collect();
+                out.extend([[self.vertex, self.vertex + u * radius], [self.vertex, self.vertex + v * radius]]);
+                out
+            }
+            _ => {
+                let (a, b) = self.line();
+                vec![[a, b], [self.a, a], [self.b, b]]
+            }
+        }
+    }
+
+    /// 값을 적는 위치와 글자
+    pub fn label(&self) -> (DVec2, String) {
+        match self.kind {
+            1 => (self.a.lerp(self.b, 0.5), format!("R {:.0}", self.a.distance(self.b))),
+            2 => {
+                let (u, v) = ((self.a - self.vertex).normalize_or_zero(), (self.b - self.vertex).normalize_or_zero());
+                let sweep = u.angle_to(v);
+                (self.vertex + DVec2::from_angle(sweep / 2.0).rotate(u) * self.vertex.distance(self.place), format!("{:.1}°", sweep.abs().to_degrees()))
+            }
+            _ => {
+                let (a, b) = self.line();
+                ((a + b) / 2.0, format!("{:.0}", self.a.distance(self.b)))
+            }
+        }
+    }
+
+    /// 직선 두 개가 만나는 각도 치수. p, q는 각 직선을 클릭한 점. 평행하면 None.
+    pub fn angle(id: u64, level: u64, first: (DVec2, DVec2), second: (DVec2, DVec2), p: DVec2, q: DVec2, place: DVec2) -> Option<Self> {
+        let (d1, d2) = (first.1 - first.0, second.1 - second.0);
+        let cross = d1.perp_dot(d2);
+        if cross.abs() < 1e-6 * d1.length() * d2.length() {
+            return None;
+        }
+        let vertex = first.0 + d1 * ((second.0 - first.0).perp_dot(d2) / cross);
+        let toward = |d: DVec2, at: DVec2| vertex + d.normalize() * 1000.0 * (at - vertex).dot(d).signum();
+        Some(Dimension { id, level, a: toward(d1, p), b: toward(d2, q), place, anchors: [None; 2], kind: 2, vertex })
+    }
+
     /// 치수선의 두 끝
     pub fn line(&self) -> (DVec2, DVec2) {
         let n = (self.b - self.a).normalize_or_zero().perp();
@@ -586,6 +639,13 @@ impl Project {
                 d.b = p;
             }
         }
+    }
+
+    pub fn set_elevation(&mut self, level: u64, elevation: f64) {
+        if let Some(l) = self.levels.iter_mut().find(|l| l.id == level) {
+            l.elevation = elevation;
+        }
+        self.levels.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
     }
 
     pub fn add_section(&mut self, a: DVec2, b: DVec2) -> u64 {
@@ -1255,7 +1315,7 @@ impl Project {
             if ids.contains(&g.id) { g.a = f(g.a); g.b = f(g.b); }
         }
         for d in self.dimensions.iter_mut().filter(|d| ids.contains(&d.id)) {
-            (d.a, d.b, d.place) = (f(d.a), f(d.b), f(d.place));
+            (d.a, d.b, d.place, d.vertex) = (f(d.a), f(d.b), f(d.place), f(d.vertex));
         }
         for r in self.rooms.iter_mut().filter(|r| ids.contains(&r.id)) {
             r.position = f(r.position);

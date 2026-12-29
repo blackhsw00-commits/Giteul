@@ -1,7 +1,7 @@
 //! 선택한 벽·그리드·선의 끝점을 끌어 옮기는 손잡이
 
 use crate::model::{Kind, Project};
-use crate::{view::Camera2D, App, ViewId};
+use crate::{view::{Camera2D, Camera3D}, App, ViewId};
 use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
 use glam::DVec2;
 
@@ -69,6 +69,45 @@ impl App {
     }
 }
 
+impl App {
+    /// 입면·단면에서 레벨 끝의 동그라미를 끌어 높이를 바꾼다. 잡고 있으면 true.
+    pub(crate) fn level_drag(&mut self, ui: &egui::Ui, rect: Rect, cam: &Camera3D, response: &egui::Response) -> bool {
+        let screen_y = |z: f64| cam.project(rect, cam.target.with_z(z)).map(|p| p.y);
+        let bubble = |y: f32| egui::Pos2::new(rect.right() - 130.0, y);
+        let (pointer, origin) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin()));
+        if let Some(o) = origin {
+            if self.drag_level.is_none() {
+                self.drag_level = self.project.levels.iter().find(|l| screen_y(l.elevation).is_some_and(|y| bubble(y).distance(o) < 10.0)).map(|l| l.id);
+            }
+        }
+        let Some(id) = self.drag_level else { return false };
+        let Some(elevation) = self.project.level(id).map(|l| l.elevation) else {
+            self.drag_level = None;
+            return false;
+        };
+        let (Some(pointer), Some(y0), Some(y1)) = (pointer, screen_y(0.0), screen_y(1000.0)) else { return true };
+        if (y1 - y0).abs() < 1e-3 {
+            return true;
+        }
+        // 100mm 단위로 맞춘다.
+        let z = ((pointer.y - y0) as f64 / (y1 - y0) as f64 * 10.0).round() * 100.0;
+        if response.dragged_by(egui::PointerButton::Primary) && (z - elevation).abs() > 1.0 {
+            let y = screen_y(z).unwrap_or(pointer.y);
+            let painter = ui.painter_at(rect);
+            let blue = Color32::from_rgb(10, 132, 255);
+            painter.line_segment([egui::Pos2::new(rect.left() + 12.0, y), bubble(y)], Stroke::new(1.5, blue));
+            painter.text(bubble(y) + Vec2::new(-12.0, -4.0), egui::Align2::RIGHT_BOTTOM, format!("{z:.0}"), egui::FontId::proportional(13.0), blue);
+        }
+        if response.drag_stopped() && (z - elevation).abs() > 1.0 {
+            self.edit(|p| p.set_elevation(id, z));
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.drag_level = None;
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +121,21 @@ mod tests {
         assert_eq!(p.end_points(id), Some([DVec2::ZERO, DVec2::new(5000.0, 0.0)]));
         p.move_end(id, 1, DVec2::ZERO);
         assert_eq!(p.grids[0].b, DVec2::new(5000.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod dimension_tests {
+    use super::*;
+    use crate::model::Dimension;
+
+    #[test]
+    fn angle_between_two_lines() {
+        let x = (DVec2::ZERO, DVec2::new(1000.0, 0.0));
+        let y = (DVec2::ZERO, DVec2::new(0.0, 1000.0));
+        let d = Dimension::angle(1, 1, x, y, DVec2::new(500.0, 0.0), DVec2::new(0.0, 500.0), DVec2::new(300.0, 300.0)).unwrap();
+        assert_eq!(d.label().1, "90.0°");
+        assert!(d.vertex.distance(DVec2::ZERO) < 1e-6);
+        assert!(Dimension::angle(1, 1, x, x, DVec2::ZERO, DVec2::ZERO, DVec2::ZERO).is_none());
     }
 }

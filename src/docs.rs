@@ -228,21 +228,31 @@ impl App {
     }
 
     pub(crate) fn draw_dimension(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, d: &Dimension, color: Color32) {
-        let (a, b) = d.line();
-        let (a, b) = (cam.to_screen(rect, a), cam.to_screen(rect, b));
-        let stroke = Stroke::new(1.0, color);
-        painter.line_segment([a, b], stroke);
-        for (point, end) in [(d.a, a), (d.b, b)] {
-            painter.line_segment([cam.to_screen(rect, point), end], Stroke::new(0.5, color));
-            // 끝 표시 (사선)
-            painter.line_segment([end + egui::vec2(-4.0, 4.0), end + egui::vec2(4.0, -4.0)], Stroke::new(2.0, color));
+        let at = |p| cam.to_screen(rect, p);
+        let (label_at, label) = d.label();
+        for (i, [a, b]) in d.segments().into_iter().enumerate() {
+            let thin = d.kind == 0 && i > 0;
+            painter.line_segment([at(a), at(b)], Stroke::new(if thin { 0.5 } else { 1.0 }, color));
         }
-        let along = (b - a).normalized();
-        let mut up = egui::vec2(along.y, -along.x);
-        if up.y > 0.0 {
-            up = -up;
+        // 끝 표시 (사선)
+        let ends = match d.kind {
+            0 => { let (a, b) = d.line(); vec![a, b] }
+            1 => vec![d.b],
+            _ => vec![],
+        };
+        for end in ends {
+            painter.line_segment([at(end) + egui::vec2(-4.0, 4.0), at(end) + egui::vec2(4.0, -4.0)], Stroke::new(2.0, color));
         }
-        painter.text(a + (b - a) / 2.0 + up * 10.0, Align2::CENTER_CENTER, format!("{:.0}", d.a.distance(d.b)), FontId::proportional(13.0), color);
+        let mut up = egui::vec2(0.0, -1.0);
+        if d.kind == 0 {
+            let (a, b) = d.line();
+            let along = (at(b) - at(a)).normalized();
+            up = egui::vec2(along.y, -along.x);
+            if up.y > 0.0 {
+                up = -up;
+            }
+        }
+        painter.text(at(label_at) + up * 10.0, Align2::CENTER_CENTER, label, FontId::proportional(13.0), color);
     }
 
     /// 단면선의 두 끝 사이에 해당하는 화면 영역

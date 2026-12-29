@@ -169,7 +169,7 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot, Extend }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot, Extend, AngleDim, RadiusDim }
 
 impl Tool {
     fn label(self) -> &'static str {
@@ -177,6 +177,7 @@ impl Tool {
             Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
             Self::Paste => tr("Paste", "붙여넣기"),
             Self::Opening => tr("Floor Opening (SO)", "바닥 개구부 (SO)"),
+            Self::AngleDim => tr("Angular Dimension", "각도 치수"), Self::RadiusDim => tr("Radial Dimension", "반지름 치수"),
             Self::Extend => tr("Trim/Extend Single (ET)", "단일 연장/자르기 (ET)"),
             Self::DetailLine => tr("Detail Line (DL)", "상세선 (DL)"), Self::RefPlane => tr("Reference Plane (RP)", "참조 평면 (RP)"), Self::Spot => tr("Spot Elevation (EL)", "지정점 표고 (EL)"),
             Self::Text => tr("Text (TX)", "문자 (TX)"), Self::Measure => tr("Measure (ME)", "측정 (ME)"),
@@ -210,6 +211,7 @@ struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: boo
 struct App {
     chain: Option<DVec2>,
     drag_end: Option<(u64, usize)>,
+    drag_level: Option<u64>,
     last_tool: Option<Tool>,
     previous: Vec<u64>,
     by_category: std::collections::HashSet<u64>,
@@ -328,6 +330,7 @@ impl App {
             hidden: Default::default(),
             render: None,
             drag_end: None,
+            drag_level: None,
             chain: None,
             last_tool: None,
             previous: vec![],
@@ -421,7 +424,7 @@ impl App {
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level));
         }
-        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::Room | Tool::Text | Tool::Measure | Tool::DetailLine | Tool::RefPlane | Tool::Spot) {
+        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::AngleDim | Tool::RadiusDim | Tool::Room | Tool::Text | Tool::Measure | Tool::DetailLine | Tool::RefPlane | Tool::Spot) {
             self.selection.clear();
         }
         self.tool = tool;
@@ -974,7 +977,7 @@ impl App {
                         self.edit(|pr| {
                             let id = pr.take_id();
                             let anchors = [pr.anchor_at(a), pr.anchor_at(p).filter(|_| p.distance(b) < 1.0)];
-                            pr.dimensions.push(Dimension { id, level, a, b, place, anchors });
+                            pr.dimensions.push(Dimension { id, level, a, b, place, anchors, kind: 0, vertex: DVec2::ZERO });
                         });
                         self.points = vec![b];
                     }
@@ -993,7 +996,7 @@ impl App {
                     self.edit(|pr| {
                         let id = pr.take_id();
                         let anchors = [pr.anchor_at(a), pr.anchor_at(b)];
-                        pr.dimensions.push(Dimension { id, level, a, b, place: p, anchors });
+                        pr.dimensions.push(Dimension { id, level, a, b, place: p, anchors, kind: 0, vertex: DVec2::ZERO });
                     });
                     self.chain = Some(p);
                     self.points = vec![b];
@@ -1036,6 +1039,44 @@ impl App {
                 Some(_) => {}
                 None => self.points = vec![p],
             },
+            Tool::RadiusDim => {
+                let curve = self.centerline_at(level, p, 150.0).filter(|c| c.is_arc());
+                match curve {
+                    Some(c) => {
+                        let (center, on) = (c.center(), c.point(c.project(p).0));
+                        self.edit(|pr| {
+                            let id = pr.take_id();
+                            pr.dimensions.push(Dimension { id, level, a: center, b: on, place: on, anchors: [None; 2], kind: 1, vertex: DVec2::ZERO });
+                        });
+                    }
+                    None => self.message = tr("Click a curved wall", "곡선 벽을 클릭하십시오").into(),
+                }
+            }
+            Tool::AngleDim => {
+                if self.points.len() < 2 {
+                    match self.centerline_at(level, p, 150.0).filter(|c| !c.is_arc()) {
+                        Some(_) => self.points.push(p),
+                        None => self.message = tr("Click a straight wall", "직선 벽을 클릭하십시오").into(),
+                    }
+                } else {
+                    let (q, r) = (self.points[0], self.points[1]);
+                    let line = |at: DVec2| self.centerline_at(level, at, 150.0).map(|c| (c.a, c.b));
+                    let found = line(q).zip(line(r));
+                    let done = found.is_some_and(|(x, y)| {
+                        Dimension::angle(0, level, x, y, q, r, p).is_some_and(|mut d| {
+                            self.edit(|pr| {
+                                d.id = pr.take_id();
+                                pr.dimensions.push(d);
+                            });
+                            true
+                        })
+                    });
+                    if !done {
+                        self.message = tr("The walls are parallel", "두 벽이 평행합니다").into();
+                    }
+                    self.points.clear();
+                }
+            }
             Tool::Spot => {
                 self.edit(|pr| pr.add_spot(level, p));
             }
@@ -1257,6 +1298,19 @@ impl App {
     }
 
     /// 평면 뷰에서 클릭한 위치의 객체
+    /// p 가까이에 있는 벽의 중심선
+    fn centerline_at(&self, level: u64, p: DVec2, tol: f64) -> Option<curve::Curve> {
+        let elevation = self.project.level(level)?.elevation;
+        self.project.elements.iter().filter_map(|e| match e.kind {
+            Kind::Wall { a, b, bulge, .. } if !self.hidden.contains(&e.id) && self.visible_wall(e.id, elevation) => {
+                let c = curve::Curve { a, b, bulge };
+                let distance = c.project(p).1;
+                (distance <= self.project.wall_shape(e.id)?.half + tol).then_some((c, distance))
+            }
+            _ => None,
+        }).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0)
+    }
+
     fn hit(&self, level: u64, p: DVec2, tol: f64) -> Option<u64> {
         let elevation = self.project.level(level)?.elevation;
         // 문·창 -> 벽 -> 그리드 -> 지붕·바닥 순
@@ -1290,7 +1344,7 @@ impl App {
         if let Some(g) = self.project.grids.iter().find(|g| !self.hidden.contains(&g.id) && segment_distance(p, g.a, g.b) < tol) {
             return Some(g.id);
         }
-        if let Some(d) = self.project.dimensions.iter().find(|d| !self.hidden.contains(&d.id) && d.level == level && { let (a, b) = d.line(); segment_distance(p, a, b) < tol }) {
+        if let Some(d) = self.project.dimensions.iter().find(|d| !self.hidden.contains(&d.id) && d.level == level && d.segments().iter().any(|[a, b]| segment_distance(p, *a, *b) < tol)) {
             return Some(d.id);
         }
         if let Some(s) = self.project.spots.iter().find(|s| !self.hidden.contains(&s.id) && s.level == level && s.position.distance(p) < tol * 3.0) {
@@ -1804,7 +1858,7 @@ impl App {
                         found.retain(|id| !self.hidden.contains(id));
                         found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
                         found.extend(self.project.sections.iter().filter(|x| inside(&[x.a, x.b])).map(|x| x.id));
-                        found.extend(self.project.dimensions.iter().filter(|d| d.level == level && inside(&[d.line().0, d.line().1])).map(|d| d.id));
+                        found.extend(self.project.dimensions.iter().filter(|d| d.level == level && inside(&d.segments().concat())).map(|d| d.id));
                         found.extend(self.project.notes.iter().filter(|n| n.level == level && inside(&[n.position])).map(|n| n.id));
                         found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
                         found.extend(self.project.lines.iter().filter(|l| l.visible_on(level) && inside(&[l.a, l.b])).map(|l| l.id));
@@ -1884,7 +1938,7 @@ impl App {
                         self.click_point(level, point);
                     }
                     if self.tool == Tool::Dimension && self.points.len() == 2 {
-                        self.draw_dimension(&painter, rect, &cam, &Dimension { id: 0, level, a: self.points[0], b: self.points[1], place: point, anchors: [None; 2] }, BLUE);
+                        self.draw_dimension(&painter, rect, &cam, &Dimension { id: 0, level, a: self.points[0], b: self.points[1], place: point, anchors: [None; 2], kind: 0, vertex: DVec2::ZERO }, BLUE);
                     }
                     let c = at(point);
                     painter.circle_stroke(c, 5.0, Stroke::new(1.5, BLUE));
@@ -2072,8 +2126,10 @@ impl App {
         let middle = response.dragged_by(egui::PointerButton::Middle);
         let right = response.dragged_by(egui::PointerButton::Secondary);
         let left = response.dragged_by(egui::PointerButton::Primary) && !sculpting;
+        // 레벨 손잡이를 잡았으면 화면을 옮기지 않는다.
+        let held = flat && self.level_drag(ui, rect, &cam, &response);
         if flat {
-            if middle || right || left {
+            if middle || right || (left && !held) {
                 cam.pan(delta, rect.height());
             }
         } else if (middle && shift) || right || (left && !shift) {
@@ -2225,6 +2281,8 @@ impl App {
                 }
                 Tab::View => {
                     tool_button(ui, Tool::Dimension, actions);
+                    tool_button(ui, Tool::AngleDim, actions);
+                    tool_button(ui, Tool::RadiusDim, actions);
                     tool_button(ui, Tool::Room, actions);
                     tool_button(ui, Tool::Text, actions);
                     tool_button(ui, Tool::DetailLine, actions);
@@ -2851,6 +2909,10 @@ impl App {
             (Tool::Opening, 0) => tr("Click the first corner of the opening", "개구부의 첫 모서리를 클릭하십시오"),
             (Tool::Opening, _) => tr("Click the opposite corner", "반대쪽 모서리를 클릭하십시오"),
             (Tool::DetailLine | Tool::RefPlane, _) => tr("Click two points / Esc: finish", "두 점을 클릭하십시오 / Esc: 끝내기"),
+            (Tool::RadiusDim, _) => tr("Click a curved wall", "곡선 벽을 클릭하십시오"),
+            (Tool::AngleDim, 0) => tr("Click the first wall", "첫 번째 벽을 클릭하십시오"),
+            (Tool::AngleDim, 1) => tr("Click the second wall", "두 번째 벽을 클릭하십시오"),
+            (Tool::AngleDim, _) => tr("Click where to place the dimension arc", "치수 호의 위치를 클릭하십시오"),
             (Tool::Spot, _) => tr("Click a point to show its elevation", "표고를 표시할 위치를 클릭하십시오"),
             (Tool::Text, _) => tr("Click where to place the text", "문자를 놓을 위치를 클릭하십시오"),
             (Tool::Measure, 0 | 1) => tr("Click two or more points to measure / Esc: end", "잴 점을 차례로 클릭하십시오 / Esc: 끝내기"),

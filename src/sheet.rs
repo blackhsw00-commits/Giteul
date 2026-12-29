@@ -110,11 +110,11 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
         out.push(Prim::Text(g.a, 3.5, g.name.clone()));
     }
     for d in p.dimensions.iter().filter(|d| d.level == level) {
-        let (a, b) = d.line();
-        for (from, to) in [(a, b), (d.a, a), (d.b, b)] {
+        for [from, to] in d.segments() {
             out.push(Prim::Line(from, to, 0.1));
         }
-        out.push(Prim::Text((a + b) / 2.0, 2.5, format!("{:.0}", d.a.distance(d.b))));
+        let (at, label) = d.label();
+        out.push(Prim::Text(at, 2.5, label));
     }
     for r in p.rooms.iter().filter(|r| r.level == level) {
         out.push(Prim::Text(r.position, 3.0, r.name.clone()));

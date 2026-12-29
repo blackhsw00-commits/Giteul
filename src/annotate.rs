@@ -148,11 +148,11 @@ pub fn plan_dxf(p: &Project, level: u64) -> String {
         text(&mut out, "S-GRID", g.a, &g.name);
     }
     for d in p.dimensions.iter().filter(|d| d.level == level) {
-        let (a, b) = d.line();
-        for (from, to) in [(a, b), (d.a, a), (d.b, b)] {
+        for [from, to] in d.segments() {
             line(&mut out, "A-ANNO-DIMS", from, to);
         }
-        text(&mut out, "A-ANNO-DIMS", (a + b) / 2.0, &format!("{:.0}", d.a.distance(d.b)));
+        let (at, label) = d.label();
+        text(&mut out, "A-ANNO-DIMS", at, &label);
     }
     for r in p.rooms.iter().filter(|r| r.level == level) {
         let area = room_boundary(p, level, r.position).map_or(0.0, |b| polygon_area(&b) / 1e6);
