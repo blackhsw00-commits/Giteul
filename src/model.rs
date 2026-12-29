@@ -805,7 +805,7 @@ impl Project {
         let count = self.plan_views.iter().filter(|v| v.level == level && v.id != 0).count() + 1;
         let base = self.level(level).map_or_else(String::new, |l| l.name.clone());
         view.id = self.take_id();
-        view.name = format!("{base} ({count})");
+        view.name = format!("{base} Copy {count}");
         self.plan_views.push(view.clone());
         view.id
     }
