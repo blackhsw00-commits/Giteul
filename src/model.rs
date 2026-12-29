@@ -164,7 +164,39 @@ pub struct Project {
     pub holes: Vec<Hole>,
     #[serde(default)]
     pub groups: Vec<Vec<u64>>,
+    /// 상세선과 참조 평면
+    #[serde(default)]
+    pub lines: Vec<DetailLine>,
+    /// 지정점 표고
+    #[serde(default)]
+    pub spots: Vec<Spot>,
+    /// 요소의 마크·주석
+    #[serde(default)]
+    pub remarks: std::collections::BTreeMap<u64, Remark>,
+    #[serde(default)]
+    pub hidden_categories: Vec<Category>,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DetailLine {
+    pub id: u64,
+    pub level: u64,
+    pub a: DVec2,
+    pub b: DVec2,
+    /// 참조 평면은 모든 평면 뷰에 보인다.
+    #[serde(default)]
+    pub reference: bool,
+}
+
+impl DetailLine {
+    pub fn visible_on(&self, level: u64) -> bool { self.reference || self.level == level }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Spot { pub id: u64, pub level: u64, pub position: DVec2 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Remark { pub mark: String, pub comments: String }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -457,7 +489,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], remarks: Default::default(), hidden_categories: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -557,6 +589,25 @@ impl Project {
         let n = (1..).find(|n| !self.sheets.iter().any(|s| s.number == format!("A{}", 100 + n))).unwrap_or(1);
         self.sheets.push(Sheet { id, number: format!("A{}", 100 + n), name: "Sheet".into(), large: false, viewports: vec![] });
         id
+    }
+
+    pub fn add_line(&mut self, level: u64, a: DVec2, b: DVec2, reference: bool) -> u64 {
+        let id = self.take_id();
+        self.lines.push(DetailLine { id, level, a, b, reference });
+        id
+    }
+
+    pub fn add_spot(&mut self, level: u64, position: DVec2) -> u64 {
+        let id = self.take_id();
+        self.spots.push(Spot { id, level, position });
+        id
+    }
+
+    /// 그 위치에서 가장 높은 윗면의 높이. 객체가 없으면 지형, 그것도 없으면 레벨 높이.
+    pub fn spot_height(&self, level: u64, at: DVec2) -> f64 {
+        let top = self.prisms().iter().filter(|p| point_in_polygon(at, &p.poly)).map(|p| p.z1).fold(f64::MIN, f64::max);
+        if top > f64::MIN { return top; }
+        self.ground().and_then(|h| crate::terrain::Terrain::height_at(&h, at)).unwrap_or_else(|| self.elevation(level))
     }
 
     pub fn add_note(&mut self, level: u64, position: DVec2) -> u64 {
@@ -1103,17 +1154,26 @@ impl Project {
         self.dimensions.retain(|d| !ids.contains(&d.id));
         self.rooms.retain(|r| !ids.contains(&r.id));
         self.notes.retain(|n| !ids.contains(&n.id));
+        self.lines.retain(|l| !ids.contains(&l.id));
+        self.spots.retain(|s| !ids.contains(&s.id));
         let elements = &self.elements;
         self.holes.retain(|h| !ids.contains(&h.id) && elements.iter().any(|e| e.id == h.floor));
         for g in &mut self.groups {
             g.retain(|id| elements.iter().any(|e| e.id == *id));
         }
         self.groups.retain(|g| g.len() > 1);
+        self.remarks.retain(|id, _| elements.iter().any(|e| e.id == *id));
     }
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.
     pub fn transform(&mut self, ids: &[u64], f: impl Fn(DVec2) -> DVec2) {
         let ids = &self.movable(ids)[..];
+        for l in self.lines.iter_mut().filter(|l| ids.contains(&l.id)) {
+            (l.a, l.b) = (f(l.a), f(l.b));
+        }
+        for s in self.spots.iter_mut().filter(|s| ids.contains(&s.id)) {
+            s.position = f(s.position);
+        }
         for n in self.notes.iter_mut().filter(|n| ids.contains(&n.id)) {
             n.position = f(n.position);
         }

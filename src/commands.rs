@@ -1,0 +1,240 @@
+//! 레빗의 편집 보조 명령: 인스턴스 선택, 유사 작성, 마지막 명령 반복, 우클릭 메뉴, 가시성, 선택 필터.
+
+use crate::i18n::{tr, trf};
+use crate::model::{Category, Kind, Project};
+use crate::settings::shortcut_label;
+use crate::{Action, App, Tool, ViewId};
+use eframe::egui;
+use std::collections::HashSet;
+
+pub const CATEGORIES: [Category; 11] = [
+    Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Ceiling, Category::Roof,
+    Category::Column, Category::Stair, Category::Railing, Category::Component, Category::Pad,
+];
+
+impl Project {
+    /// 선택한 요소와 같은 유형의 모든 요소
+    pub fn all_instances(&self, ids: &[u64]) -> Vec<u64> {
+        let types: HashSet<u64> = ids.iter().filter_map(|id| self.element(*id)).map(|e| e.type_id).collect();
+        self.elements.iter().filter(|e| types.contains(&e.type_id)).map(|e| e.id).collect()
+    }
+
+    /// 선택한 벽에 끝점으로 이어진 벽을 모두 더한다.
+    pub fn wall_chain(&self, start: u64) -> Vec<u64> {
+        let ends = |id: u64| match self.element(id).map(|e| &e.kind) {
+            Some(Kind::Wall { a, b, base, .. }) => Some((*a, *b, *base)),
+            _ => None,
+        };
+        let mut chain = vec![start];
+        let mut at = 0;
+        while at < chain.len() {
+            if let Some((a, b, base)) = ends(chain[at]) {
+                for e in &self.elements {
+                    let Some((c, d, level)) = ends(e.id) else { continue };
+                    if level == base && !chain.contains(&e.id) && [a, b].iter().any(|p| p.distance(c) < 1.0 || p.distance(d) < 1.0) {
+                        chain.push(e.id);
+                    }
+                }
+            }
+            at += 1;
+        }
+        chain
+    }
+
+    /// 분류별 가시성에서 끈 요소
+    pub fn invisible(&self) -> HashSet<u64> {
+        if self.hidden_categories.is_empty() {
+            return HashSet::new();
+        }
+        self.elements.iter().filter(|e| self.hidden_categories.contains(&self.category_of(e))).map(|e| e.id).collect()
+    }
+}
+
+impl App {
+    /// 분류 가시성을 임시 숨김 목록에 반영한다. 직접 숨긴 것은 건드리지 않는다.
+    pub(crate) fn sync_visibility(&mut self) {
+        let wanted = self.project.invisible();
+        for id in self.by_category.drain() {
+            self.hidden.remove(&id);
+        }
+        self.by_category = wanted.into_iter().filter(|id| !self.hidden.contains(id)).collect();
+        self.hidden.extend(self.by_category.iter().copied());
+    }
+
+    pub(crate) fn select_instances(&mut self) {
+        let found = self.project.all_instances(&self.selection);
+        if found.is_empty() {
+            self.message = tr("Select an element first", "먼저 요소를 선택하십시오").into();
+        } else {
+            self.message = trf!("{} selected", "{}개 선택", found.len());
+            self.selection = found;
+        }
+    }
+
+    /// 선택한 요소의 유형으로 같은 작성 도구를 켠다.
+    pub(crate) fn create_similar(&mut self) {
+        let Some(e) = self.selection.first().and_then(|id| self.project.element(*id)) else {
+            self.message = tr("Select an element first", "먼저 요소를 선택하십시오").into();
+            return;
+        };
+        let (category, type_id) = (self.project.category_of(e), e.type_id);
+        let tool = match category {
+            Category::Wall => Tool::Wall, Category::Door => Tool::Door, Category::Window => Tool::Window, Category::Floor => Tool::Floor,
+            Category::Ceiling => Tool::Ceiling, Category::Roof => Tool::Roof, Category::Column => Tool::Column, Category::Stair => Tool::Stair,
+            Category::Railing => Tool::Railing, Category::Component => Tool::Component, Category::Pad => Tool::Pad,
+        };
+        if !matches!(self.view, ViewId::Plan(_)) {
+            let level = self.project.levels[0].id;
+            self.open_view(ViewId::Plan(level));
+        }
+        self.set_tool(tool);
+        self.chosen[category as usize] = type_id;
+    }
+
+    /// 우클릭 메뉴
+    pub(crate) fn context_actions(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(220.0);
+        let item = |ui: &mut egui::Ui, label: &str, key: &str| {
+            let mut button = egui::Button::new(label);
+            if !key.is_empty() {
+                button = button.shortcut_text(key);
+            }
+            let clicked = ui.add(button).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        let mut chosen = None;
+        if let Some(tool) = self.last_tool {
+            let name = tool.label().split(" (").next().unwrap_or_default();
+            if item(ui, &trf!("Repeat {name}", "{name} 반복"), "Enter") {
+                chosen = Some(Action::SetTool(tool));
+            }
+        }
+        if !self.previous.is_empty() && item(ui, tr("Select Previous", "이전 선택"), "") {
+            self.selection = std::mem::take(&mut self.previous);
+        }
+        if !self.selection.is_empty() {
+            ui.separator();
+            if item(ui, tr("Create Similar", "유사 작성"), &shortcut_label("CS")) {
+                chosen = Some(Action::CreateSimilar);
+            }
+            if item(ui, tr("Select All Instances", "모든 인스턴스 선택"), &shortcut_label("SA")) {
+                chosen = Some(Action::SelectAll);
+            }
+            let wall = self.selection.first().filter(|id| self.project.element(**id).is_some_and(|e| matches!(e.kind, Kind::Wall { .. }))).copied();
+            if let Some(id) = wall {
+                if item(ui, tr("Select Wall Chain", "연결된 벽 선택"), "") {
+                    self.selection = self.project.wall_chain(id);
+                }
+            }
+            if item(ui, tr("Copy to Clipboard", "클립보드에 복사"), "Ctrl+C") {
+                chosen = Some(Action::Copy);
+            }
+            if item(ui, tr("Hide in View", "뷰에서 숨기기"), &shortcut_label("HH")) {
+                chosen = Some(Action::Hide);
+            }
+            if item(ui, tr("Delete", "삭제"), "Del") {
+                chosen = Some(Action::Delete);
+            }
+        }
+        ui.separator();
+        if item(ui, tr("Visibility/Graphics", "가시성/그래픽"), &shortcut_label("VV")) {
+            chosen = Some(Action::Visibility);
+        }
+        if item(ui, tr("Zoom Fit", "전체 보기"), &shortcut_label("ZF")) {
+            chosen = Some(Action::Fit);
+        }
+        if let Some(action) = chosen {
+            self.apply(action);
+        }
+    }
+
+    pub(crate) fn visibility_window(&mut self, ctx: &egui::Context) {
+        if !self.visibility_open {
+            return;
+        }
+        let mut open = true;
+        let mut off = self.project.hidden_categories.clone();
+        egui::Window::new(tr("Visibility/Graphics", "가시성/그래픽")).open(&mut open).collapsible(false).resizable(false).default_pos([360.0, 120.0]).show(ctx, |ui| {
+            ui.label(tr("Model categories (all views)", "모델 분류 (모든 뷰)"));
+            for category in CATEGORIES {
+                let mut on = !off.contains(&category);
+                if ui.checkbox(&mut on, category.label()).changed() {
+                    if on { off.retain(|c| *c != category); } else { off.push(category); }
+                }
+            }
+        });
+        if off != self.project.hidden_categories {
+            self.edit(|p| p.hidden_categories = off);
+        }
+        self.visibility_open = open;
+    }
+
+    /// 여러 개를 골랐을 때의 분류별 필터
+    pub(crate) fn selection_filter(&mut self, ui: &mut egui::Ui) {
+        ui.label(tr("Filter (uncheck to deselect)", "필터 (해제하면 선택에서 제외)"));
+        let category = |id: u64| self.project.element(id).map(|e| self.project.category_of(e));
+        let mut drop = None;
+        for c in CATEGORIES.iter().map(|c| Some(*c)).chain([None]) {
+            let count = self.selection.iter().filter(|id| category(**id) == c).count();
+            if count > 0 {
+                let mut on = true;
+                let name = c.map_or(tr("Other", "기타"), |c| c.label());
+                if ui.checkbox(&mut on, format!("{name}: {count}")).changed() {
+                    drop = Some(c);
+                }
+            }
+        }
+        if let Some(c) = drop {
+            let keep: Vec<u64> = self.selection.iter().copied().filter(|id| category(*id) != c).collect();
+            self.previous = std::mem::replace(&mut self.selection, keep);
+        }
+    }
+
+    /// 식별 데이터(마크, 주석)와 계산값
+    pub(crate) fn identity_data(&mut self, ui: &mut egui::Ui, id: u64) {
+        let mut remark = self.project.remarks.get(&id).cloned().unwrap_or_default();
+        let before = remark.clone();
+        ui.separator();
+        ui.label(tr("Identity Data", "식별 데이터"));
+        for (label, value) in [(tr("Mark", "마크"), &mut remark.mark), (tr("Comments", "주석"), &mut remark.comments)] {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                ui.text_edit_singleline(value);
+            });
+        }
+        let volume: f64 = self.project.prisms().iter().filter(|p| p.owner == id).map(|p| p.volume()).sum();
+        if volume > 0.0 {
+            ui.label(trf!("Volume: {:.3} m³", "체적: {:.3} m³", volume / 1e9));
+        }
+        if remark != before {
+            self.edit(|p| {
+                if remark == Default::default() { p.remarks.remove(&id); } else { p.remarks.insert(id, remark); }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LocationLine, WallTop};
+    use glam::DVec2;
+
+    #[test]
+    fn instances_chain_and_category_visibility() {
+        let mut p = Project::new();
+        let (type_id, level) = (p.types[0].id, p.levels[0].id);
+        let mut wall = |a: (f64, f64), b: (f64, f64)| p.add(type_id, Kind::Wall { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1), location: LocationLine::Center, base: level, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 0.0 });
+        let first = wall((0.0, 0.0), (3000.0, 0.0));
+        let second = wall((3000.0, 0.0), (3000.0, 2000.0));
+        let apart = wall((9000.0, 0.0), (9000.0, 2000.0));
+        assert_eq!(p.all_instances(&[first]), vec![first, second, apart]);
+        assert_eq!(p.wall_chain(first), vec![first, second]);
+        assert!(p.invisible().is_empty());
+        p.hidden_categories.push(Category::Wall);
+        assert_eq!(p.invisible().len(), 3);
+    }
+}

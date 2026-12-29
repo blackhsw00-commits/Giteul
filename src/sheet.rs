@@ -87,6 +87,12 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
     for u in p.underlays.iter().filter(|u| u.level == level) {
         out.extend(u.lines.iter().map(|[a, b]| Prim::Line(*a, *b, 0.09)));
     }
+    for l in p.lines.iter().filter(|l| !l.reference && l.level == level) {
+        out.push(Prim::Line(l.a, l.b, 0.13));
+    }
+    for s in p.spots.iter().filter(|s| s.level == level) {
+        out.push(Prim::Text(s.position, 2.5, format!("{:+.3}", p.spot_height(level, s.position) / 1000.0)));
+    }
     for n in p.notes.iter().filter(|n| n.level == level) {
         out.push(Prim::Text(n.position, n.height / 100.0, n.text.clone()));
     }

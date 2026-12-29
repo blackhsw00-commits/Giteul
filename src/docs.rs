@@ -177,6 +177,23 @@ impl App {
 
     /// 평면의 치수와 룸
     pub(crate) fn annotations(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
+        for l in self.project.lines.iter().filter(|l| l.visible_on(level) && !self.hidden.contains(&l.id)) {
+            let (a, b) = (cam.to_screen(rect, l.a), cam.to_screen(rect, l.b));
+            let color = if self.selection.contains(&l.id) { BLUE } else if l.reference { Color32::from_rgb(48, 209, 88) } else { INK };
+            if l.reference {
+                painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, color), 10.0, 6.0));
+            } else {
+                painter.line_segment([a, b], Stroke::new(1.0, color));
+            }
+        }
+        for s in self.project.spots.iter().filter(|s| s.level == level && !self.hidden.contains(&s.id)) {
+            let at = cam.to_screen(rect, s.position);
+            let color = if self.selection.contains(&s.id) { BLUE } else { INK };
+            let mark = vec![at, at + egui::vec2(-6.0, -9.0), at + egui::vec2(6.0, -9.0)];
+            painter.add(Shape::closed_line(mark, Stroke::new(1.0, color)));
+            let height = self.project.spot_height(level, s.position);
+            painter.text(at + egui::vec2(8.0, -10.0), Align2::LEFT_CENTER, format!("{:+.3}", height / 1000.0), FontId::proportional(13.0), color);
+        }
         for n in self.project.notes.iter().filter(|n| n.level == level && !self.hidden.contains(&n.id)) {
             let size = ((n.height * cam.scale) as f32 * 1.3).clamp(6.0, 200.0);
             painter.text(cam.to_screen(rect, n.position), Align2::CENTER_CENTER, &n.text, FontId::proportional(size), if self.selection.contains(&n.id) { BLUE } else { INK });

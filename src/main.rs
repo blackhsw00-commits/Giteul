@@ -15,6 +15,7 @@ mod roof;
 mod annotate;
 mod modify;
 mod clip;
+mod commands;
 mod group;
 mod ifc;
 mod ifc_import;
@@ -167,7 +168,7 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot }
 
 impl Tool {
     fn label(self) -> &'static str {
@@ -175,6 +176,7 @@ impl Tool {
             Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
             Self::Paste => tr("Paste", "붙여넣기"),
             Self::Opening => tr("Floor Opening (SO)", "바닥 개구부 (SO)"),
+            Self::DetailLine => tr("Detail Line (DL)", "상세선 (DL)"), Self::RefPlane => tr("Reference Plane (RP)", "참조 평면 (RP)"), Self::Spot => tr("Spot Elevation (EL)", "지정점 표고 (EL)"),
             Self::Text => tr("Text (TX)", "문자 (TX)"), Self::Measure => tr("Measure (ME)", "측정 (ME)"),
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
@@ -199,11 +201,15 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
 struct App {
+    last_tool: Option<Tool>,
+    previous: Vec<u64>,
+    by_category: std::collections::HashSet<u64>,
+    visibility_open: bool,
     settings: settings::Settings,
     options_open: bool,
     shortcut_search: String,
@@ -317,6 +323,10 @@ impl App {
             dragged: None,
             hidden: Default::default(),
             render: None,
+            last_tool: None,
+            previous: vec![],
+            by_category: Default::default(),
+            visibility_open: false,
             settings: settings::Settings::load(&output_dir()),
             options_open: false,
             shortcut_search: String::new(),
@@ -368,6 +378,9 @@ impl App {
     }
 
     fn set_tool(&mut self, tool: Tool) {
+        if tool != Tool::Select && tool != Tool::Paste {
+            self.last_tool = Some(tool);
+        }
         if tool == Tool::Component {
             if self.project.types_of(Category::Component).next().is_none() {
                 self.message = tr("Use 'Load Family' or 'Load into Project' first", "먼저 '패밀리 로드' 또는 패밀리 편집기의 '프로젝트에 로드'를 사용하십시오").into();
@@ -402,7 +415,7 @@ impl App {
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level));
         }
-        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::Room | Tool::Text | Tool::Measure) {
+        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::Room | Tool::Text | Tool::Measure | Tool::DetailLine | Tool::RefPlane | Tool::Spot) {
             self.selection.clear();
         }
         self.tool = tool;
@@ -573,7 +586,7 @@ impl App {
                 if !self.selection.is_empty() {
                     let p = &self.project;
                     let all = p.elements.iter().map(|e| e.id).chain(p.grids.iter().map(|g| g.id)).chain(p.sections.iter().map(|x| x.id))
-                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id)).chain(p.notes.iter().map(|n| n.id));
+                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id)).chain(p.notes.iter().map(|n| n.id)).chain(p.lines.iter().map(|l| l.id)).chain(p.spots.iter().map(|s| s.id));
                     // 고른 문·창의 벽과 고른 벽의 문·창도 함께 남긴다.
                     let keep = |id: u64| self.selection.contains(&id) || p.elements.iter().any(|e| match e.kind {
                         Kind::Opening { host, .. } => (e.id == id && self.selection.contains(&host)) || (host == id && self.selection.contains(&e.id)),
@@ -668,7 +681,16 @@ impl App {
             }
             Action::Fit => self.need_fit = true,
             Action::OpenView(v) => self.open_view(v),
-            Action::Finish => self.finish_sketch(),
+            Action::Finish => {
+                // 레빗처럼 선택 상태에서 Enter는 마지막 명령을 반복한다.
+                match self.last_tool.filter(|_| self.tool == Tool::Select && self.points.is_empty()) {
+                    Some(tool) => self.set_tool(tool),
+                    None => self.finish_sketch(),
+                }
+            }
+            Action::SelectAll => self.select_instances(),
+            Action::CreateSimilar => self.create_similar(),
+            Action::Visibility => self.visibility_open = true,
             Action::EditFamily => {
                 self.editor.get_or_insert_with(|| Editor::new(FamilyCategory::Component));
                 self.in_editor = true;
@@ -974,6 +996,19 @@ impl App {
                     self.points.push(p);
                 }
             }
+            Tool::DetailLine | Tool::RefPlane => match last {
+                Some(a) if a.distance(p) >= 10.0 => {
+                    let reference = self.tool == Tool::RefPlane;
+                    self.edit(|pr| pr.add_line(level, a, p, reference));
+                    // 상세선은 이어 그리고, 참조 평면은 한 번에 끝낸다.
+                    self.points = if reference { vec![] } else { vec![p] };
+                }
+                Some(_) => {}
+                None => self.points = vec![p],
+            },
+            Tool::Spot => {
+                self.edit(|pr| pr.add_spot(level, p));
+            }
             Tool::Text => {
                 let id = self.edit(|pr| pr.add_note(level, p));
                 self.tool = Tool::Select;
@@ -1135,6 +1170,9 @@ impl App {
         for g in &self.project.grids {
             ends.extend([g.a, g.b]);
         }
+        for l in self.project.lines.iter().filter(|l| l.visible_on(level)) {
+            ends.extend([l.a, l.b]);
+        }
         for (i, g) in self.project.grids.iter().enumerate() {
             for h in &self.project.grids[i + 1..] {
                 let (r, s) = (g.b - g.a, h.b - h.a);
@@ -1205,6 +1243,12 @@ impl App {
         }
         if let Some(d) = self.project.dimensions.iter().find(|d| !self.hidden.contains(&d.id) && d.level == level && { let (a, b) = d.line(); segment_distance(p, a, b) < tol }) {
             return Some(d.id);
+        }
+        if let Some(s) = self.project.spots.iter().find(|s| !self.hidden.contains(&s.id) && s.level == level && s.position.distance(p) < tol * 3.0) {
+            return Some(s.id);
+        }
+        if let Some(l) = self.project.lines.iter().find(|l| !self.hidden.contains(&l.id) && l.visible_on(level) && segment_distance(p, l.a, l.b) < tol) {
+            return Some(l.id);
         }
         if let Some(n) = self.project.notes.iter().find(|n| !self.hidden.contains(&n.id) && n.level == level && (p.x - n.position.x).abs() <= n.height * n.text.chars().count() as f64 * 0.35 + tol && (p.y - n.position.y).abs() <= n.height * 0.7 + tol) {
             return Some(n.id);
@@ -1384,6 +1428,12 @@ impl App {
                                 "LL" => Some(Action::AddLevel),
                                 "ZF" | "ZE" => Some(Action::Fit),
                                 "RR" => Some(Action::Render),
+                                "SA" => Some(Action::SelectAll),
+                                "CS" => Some(Action::CreateSimilar),
+                                "VV" | "VG" => Some(Action::Visibility),
+                                "DL" => Some(Action::SetTool(Tool::DetailLine)),
+                                "RP" => Some(Action::SetTool(Tool::RefPlane)),
+                                "EL" => Some(Action::SetTool(Tool::Spot)),
                                 "KS" | "OP" => Some(Action::Options),
                                 _ => None,
                             });
@@ -1658,6 +1708,13 @@ impl App {
         let mut cursor = None;
         match self.tool {
             Tool::Select => {
+                // 우클릭한 객체가 선택에 없으면 먼저 선택한다.
+                if response.secondary_clicked() {
+                    if let Some(id) = raw.and_then(|p| self.hit(level, p, tol)).filter(|id| !self.selection.contains(id)) {
+                        self.selection = self.project.expand(&[id]);
+                    }
+                }
+                response.context_menu(|ui| self.context_actions(ui));
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     self.box_start = ui.input(|i| i.pointer.press_origin());
                 }
@@ -1687,8 +1744,10 @@ impl App {
                         found.extend(self.project.dimensions.iter().filter(|d| d.level == level && inside(&[d.line().0, d.line().1])).map(|d| d.id));
                         found.extend(self.project.notes.iter().filter(|n| n.level == level && inside(&[n.position])).map(|n| n.id));
                         found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
+                        found.extend(self.project.lines.iter().filter(|l| l.visible_on(level) && inside(&[l.a, l.b])).map(|l| l.id));
+                        found.extend(self.project.spots.iter().filter(|s| s.level == level && inside(&[s.position])).map(|s| s.id));
                         found.retain(|id| !self.hidden.contains(id));
-                        self.selection = self.project.expand(&found);
+                        self.previous = std::mem::replace(&mut self.selection, self.project.expand(&found));
                         self.box_start = None;
                     }
                 }
@@ -1696,6 +1755,9 @@ impl App {
                     self.dim_edit = None;
                     let found = raw.and_then(|p| self.hit(level, p, tol));
                     let members = found.map(|id| self.project.expand(&[id]));
+                    if !self.selection.is_empty() {
+                        self.previous = self.selection.clone();
+                    }
                     match found {
                         Some(id) if shift || ctrl => {
                             let members = members.unwrap_or_default();
@@ -2099,6 +2161,12 @@ impl App {
                     tool_button(ui, Tool::Dimension, actions);
                     tool_button(ui, Tool::Room, actions);
                     tool_button(ui, Tool::Text, actions);
+                    tool_button(ui, Tool::DetailLine, actions);
+                    tool_button(ui, Tool::Spot, actions);
+                    tool_button(ui, Tool::RefPlane, actions);
+                    if theme::tool(ui, self.visibility_open, tr("Visibility (VV)", "가시성 (VV)")).clicked() {
+                        actions.push(Action::Visibility);
+                    }
                     if theme::tool(ui, self.project.tags, tr("Tag All", "모두 태그")).clicked() {
                         actions.push(Action::ToggleTags);
                     }
@@ -2341,6 +2409,7 @@ impl App {
         }
         if self.selection.len() > 1 {
             ui.label(trf!("{} selected", "{}개 선택", self.selection.len()));
+            self.selection_filter(ui);
             return;
         }
         if let Some(&id) = self.selection.first() {
@@ -2515,6 +2584,7 @@ impl App {
                     *old = e;
                 }
             });
+            self.identity_data(ui, id);
             return;
         }
         if let ViewId::Sheet(id) = self.view {
@@ -2706,6 +2776,8 @@ impl App {
             (Tool::Trim, _) => tr("Click the part of the second wall to keep", "두 번째 벽의 남길 부분을 클릭하십시오"),
             (Tool::Opening, 0) => tr("Click the first corner of the opening", "개구부의 첫 모서리를 클릭하십시오"),
             (Tool::Opening, _) => tr("Click the opposite corner", "반대쪽 모서리를 클릭하십시오"),
+            (Tool::DetailLine | Tool::RefPlane, _) => tr("Click two points / Esc: finish", "두 점을 클릭하십시오 / Esc: 끝내기"),
+            (Tool::Spot, _) => tr("Click a point to show its elevation", "표고를 표시할 위치를 클릭하십시오"),
             (Tool::Text, _) => tr("Click where to place the text", "문자를 놓을 위치를 클릭하십시오"),
             (Tool::Measure, 0 | 1) => tr("Click two or more points to measure / Esc: end", "잴 점을 차례로 클릭하십시오 / Esc: 끝내기"),
             (Tool::Measure, _) => "",
@@ -2778,6 +2850,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.run_measure(&ctx, frame);
+        self.sync_visibility();
+        self.visibility_window(&ctx);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
         if let Some(mut window) = self.render.take() {

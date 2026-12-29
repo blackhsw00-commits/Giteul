@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::RwLock;
 
 /// (기본 단축키, 영어 이름, 한국어 이름). 기본 단축키가 명령의 ID다.
-pub const COMMANDS: [(&str, &str, &str); 43] = [
+pub const COMMANDS: [(&str, &str, &str); 49] = [
     ("MD", "Select", "선택"), ("WA", "Wall", "벽"), ("DR", "Door", "문"), ("WN", "Window", "창"), ("SB", "Floor", "바닥"), ("CG", "Ceiling", "천장"),
     ("RF", "Roof", "지붕"), ("BP", "Building Pad", "건물 패드"), ("TE", "Edit Terrain", "지형 편집"), ("GR", "Grid", "그리드"), ("CM", "Component", "구성요소"),
     ("CL", "Column", "기둥"), ("ST", "Stair", "계단"), ("RL", "Railing", "난간"), ("DI", "Dimension", "치수"), ("RM", "Room", "룸"), ("MV", "Move", "이동"),
@@ -18,6 +18,8 @@ pub const COMMANDS: [(&str, &str, &str); 43] = [
     ("GP", "Group", "그룹"), ("UG", "Ungroup", "그룹 해제"), ("PN", "Pin", "고정"), ("UP", "Unpin", "고정 해제"), ("DE", "Delete", "삭제"),
     ("LL", "Level", "레벨"), ("ZF", "Zoom Fit", "전체 보기"), ("ZE", "Zoom Extents", "범위 확대"), ("RR", "Render", "렌더링"), ("KS", "Keyboard Shortcuts", "단축키"),
     ("OP", "Options", "옵션"),
+    ("SA", "Select All Instances", "모든 인스턴스 선택"), ("CS", "Create Similar", "유사 작성"), ("VV", "Visibility/Graphics", "가시성/그래픽"),
+    ("DL", "Detail Line", "상세선"), ("RP", "Reference Plane", "참조 평면"), ("EL", "Spot Elevation", "지정점 표고"),
 ];
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
