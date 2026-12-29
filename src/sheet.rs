@@ -240,8 +240,10 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
     (out, boxes)
 }
 
-/// 한 쪽짜리 PDF. 글꼴은 Helvetica라서 영문·숫자만 나온다.
-pub fn pdf(prims: &[Prim], size: DVec2) -> Vec<u8> {
+/// 글자 폭(글꼴 크기 대비). 한글·한자는 전각, 영문은 절반으로 본다.
+fn advance(c: char) -> f64 { if c.is_ascii() { 0.5 } else { 1.0 } }
+
+fn page(prims: &[Prim]) -> String {
     const PT: f64 = 72.0 / 25.4;
     let mut c = String::from("1 J 1 j\n");
     let xy = |p: DVec2| format!("{:.2} {:.2}", p.x * PT, p.y * PT);
@@ -263,23 +265,47 @@ pub fn pdf(prims: &[Prim], size: DVec2) -> Vec<u8> {
             Prim::Line(a, b, w) => c += &format!("0 G {:.2} w {} m {} l S\n", w * PT, xy(*a), xy(*b)),
             Prim::Text(at, h, t) => {
                 let font = h * PT * 1.4;
-                let text: String = t.chars().map(|ch| match ch {
-                    '(' | ')' | '\\' => format!("\\{ch}"),
-                    ch if ch.is_ascii() && !ch.is_control() => ch.to_string(),
-                    _ => "?".into(),
-                }).collect();
-                let width = t.chars().count() as f64 * font * 0.5;
-                c += &format!("BT 0 g /F1 {font:.2} Tf {:.2} {:.2} Td ({text}) Tj ET\n", at.x * PT - width / 2.0, at.y * PT - font * 0.35);
+                let width: f64 = t.chars().map(advance).sum::<f64>() * font;
+                // 영문은 Helvetica, 그 밖의 글자가 있으면 한글 글꼴(UCS-2)로 쓴다.
+                let (name, text) = if t.is_ascii() {
+                    let escaped: String = t.chars().map(|ch| match ch {
+                        '(' | ')' | '\\' => format!("\\{ch}"),
+                        ch if ch.is_control() => " ".into(),
+                        ch => ch.to_string(),
+                    }).collect();
+                    ("F1", format!("({escaped})"))
+                } else {
+                    let hex: String = t.chars().map(|ch| {
+                        let code = u32::from(ch);
+                        format!("{:04X}", if code > 0xFFFF || ch.is_control() { 0x3F } else { code })
+                    }).collect();
+                    ("F2", format!("<{hex}>"))
+                };
+                c += &format!("BT 0 g /{name} {font:.2} Tf {:.2} {:.2} Td {text} Tj ET\n", at.x * PT - width / 2.0, at.y * PT - font * 0.35);
             }
         }
     }
-    let objects = [
+    c
+}
+
+/// 시트 한 장이 한 쪽인 PDF. 한글 글꼴은 넣지 않고 보는 프로그램의 것을 쓴다.
+pub fn pdf(pages: &[(Vec<Prim>, DVec2)]) -> Vec<u8> {
+    const PT: f64 = 72.0 / 25.4;
+    // 1 목록, 2 쪽 모음, 3~6 글꼴, 그 뒤로 쪽마다 (쪽, 내용)
+    let kids: String = (0..pages.len()).map(|i| format!("{} 0 R ", 7 + i * 2)).collect();
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", size.x * PT, size.y * PT),
-        format!("<< /Length {} >>\nstream\n{c}endstream", c.len()),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /HYGoThic-Medium /Encoding /UniKS-UCS2-H /DescendantFonts [5 0 R] >>".to_string(),
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYGoThic-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 2 >> /FontDescriptor 6 0 R /DW 1000 /W [1 95 500] >>".to_string(),
+        "<< /Type /FontDescriptor /FontName /HYGoThic-Medium /Flags 4 /FontBBox [0 -148 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -148 /CapHeight 737 /StemV 80 >>".to_string(),
     ];
+    for (i, (prims, size)) in pages.iter().enumerate() {
+        let c = page(prims);
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Contents {} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>", size.x * PT, size.y * PT, 8 + i * 2));
+        objects.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
+    }
     let mut out = String::from("%PDF-1.4\n");
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -311,7 +337,9 @@ mod tests {
         let (prims, boxes) = compose(&p, &sheet);
         // 8000mm 벽은 1:100에서 80mm 남짓
         assert!((boxes[0].1.x - boxes[0].0.x - 82.0).abs() < 10.0);
-        let file = pdf(&prims, sheet.size());
+        let mut korean = vec![Prim::Text(DVec2::new(200.0, 100.0), 6.0, "거실 1층 (평면) A-101".into())];
+        korean.extend(compose(&p, &sheet).0);
+        let file = pdf(&[(prims, sheet.size()), (korean, sheet.size())]);
         assert!(file.starts_with(b"%PDF") && file.ends_with(b"%%EOF\n"));
         std::fs::write(std::env::temp_dir().join("giteul_sheet.pdf"), file).unwrap();
     }

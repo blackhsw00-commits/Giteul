@@ -91,7 +91,18 @@ impl App {
         if ui.button(tr("Export PDF…", "PDF 내보내기…")).clicked() {
             if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", s.number)).save_file() {
                 let (prims, _) = sheet::compose(&self.project, &s);
-                self.message = match std::fs::write(&path, sheet::pdf(&prims, s.size())) {
+                self.message = match std::fs::write(&path, sheet::pdf(&[(prims, s.size())])) {
+                    Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
+                    Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
+                };
+            }
+        }
+        if self.project.sheets.len() > 1 && ui.button(tr("Export All Sheets…", "모든 시트 내보내기…")).clicked() {
+            if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("sheets.pdf").save_file() {
+                let mut sheets = self.project.sheets.clone();
+                sheets.sort_by(|a, b| a.number.cmp(&b.number));
+                let pages: Vec<_> = sheets.iter().map(|x| (sheet::compose(&self.project, x).0, x.size())).collect();
+                self.message = match std::fs::write(&path, sheet::pdf(&pages)) {
                     Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
                     Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
                 };

@@ -86,6 +86,6 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - 룸 일람표: View > Schedules > Room
 - 천장(CG): 바닥처럼 경계를 그립니다. 레벨에서 2600 높이에 놓이며 속성에서 바꿉니다.
 - 재료 색: Edit Type > Material color
-- 시트: View > New Sheet. 속성에서 Add View로 평면·입면·단면을 배치하고 끌어서 옮깁니다. Export PDF는 영문·숫자만 출력합니다.
+- 시트: View > New Sheet. 속성에서 Add View로 평면·입면·단면을 배치하고 끌어서 옮깁니다. Export PDF는 현재 시트, Export All Sheets는 모든 시트를 한 파일로 냅니다. 한글은 글꼴을 파일에 넣지 않고 보는 프로그램의 글꼴을 씁니다.
 - DXF 밑그림: File > Import DXF. ASCII DXF의 선·폴리선·원·호·블록·문자를 현재 평면에 가져와 따라 그립니다(끝점 스냅). 평면 특성에서 위치·각도·앞뒤를 바꾸고 ×로 제거합니다.
 - Split(SL)·Offset(OF)은 곡선 벽에도 적용됩니다.
