@@ -1,7 +1,8 @@
 name: build
 
 # 일반 push는 요금이 싼 Linux 테스트만 실행한다.
-# 실행 파일은 v 태그 또는 수동 실행에서 만들고, Releases 등록은 v 태그에서만 한다.
+# 실행 파일은 v 태그 또는 수동 실행에서 만들고, v 태그면 각 작업이 바로 Releases에 올린다.
+# (한쪽 서버가 대기 중이어도 다른 쪽 파일을 받을 수 있게 한다.)
 on:
   push:
     branches: [main]
@@ -24,6 +25,8 @@ jobs:
       - run: cargo test --locked
 
   windows:
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: test
     runs-on: windows-latest
@@ -41,8 +44,18 @@ jobs:
           if (Test-Path out/report.txt) { Get-Content -Encoding utf8 out/report.txt } else { Write-Output "report.txt 없음"; exit 1 }
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: out/Giteul.exe, retention-days: 1 }
+      - name: Releases에 등록 (v 태그)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Giteul $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip" || true
+          gh release upload "$GITHUB_REF_NAME" out/Giteul.exe --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   mac:
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: test
     # Apple Silicon 서버는 대기 초과로 취소되는 경우가 있어 Intel 서버를 사용한다. (2027년 가을 종료 예정)
@@ -84,21 +97,12 @@ jobs:
           cat out/report.txt
       - uses: actions/upload-artifact@v4
         with: { name: mac, path: out/Giteul-mac-intel.zip, retention-days: 1 }
-
-  release:
-    # 한쪽 빌드가 실패해도 성공한 파일은 등록한다.
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.windows.result == 'success' || needs.mac.result == 'success') }}
-    needs: [windows, mac]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { merge-multiple: true }
-      - name: Releases에 등록 (이미 있으면 파일만 추가)
+      - name: Releases에 등록 (v 태그)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "기틀 $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip"
-          for f in Giteul.exe Giteul-mac-intel.zip; do if [ -f "$f" ]; then gh release upload "$GITHUB_REF_NAME" "$f" --clobber; fi; done
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Giteul $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip" || true
+          gh release upload "$GITHUB_REF_NAME" out/Giteul-mac-intel.zip --clobber
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+
