@@ -8,6 +8,7 @@ mod model;
 mod terrain;
 mod theme;
 mod docs;
+mod dxf;
 mod schedule;
 mod roof;
 mod annotate;
@@ -187,7 +188,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -318,6 +319,29 @@ impl App {
         self.history.run(&mut self.project, f)
     }
 
+    fn import_dxf(&mut self, level: u64, path: &std::path::Path) {
+        let result = std::fs::read(path).map_err(|e| e.to_string()).and_then(|d| dxf::parse(&d).map_err(str::to_string));
+        match result {
+            Ok(mut r) => {
+                // 모델이 있으면 모델 중심에, 없으면 원점에 맞춘다.
+                let points: Vec<DVec2> = self.project.prisms().iter().flat_map(|s| s.poly.clone()).collect();
+                let (lo, hi) = points.iter().fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+                dxf::center_on(&mut r.lines, if points.is_empty() { DVec2::ZERO } else { (lo + hi) / 2.0 });
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let (count, skipped) = (r.lines.len(), r.skipped);
+                self.message = if r.truncated {
+                    trf!("Imported {count} lines (limit reached)", "선분 {count}개를 가져왔습니다(한도 도달)")
+                } else {
+                    trf!("Imported {count} lines, {skipped} objects skipped", "선분 {count}개, 제외한 객체 {skipped}개")
+                };
+                self.edit(|p| p.add_underlay(level, name, r.lines));
+                self.open_view(ViewId::Plan(level));
+                self.need_fit = true;
+            }
+            Err(e) => self.message = trf!("Import failed: {e}", "가져오기 실패: {e}"),
+        }
+    }
+
     fn set_tool(&mut self, tool: Tool) {
         if tool == Tool::Component {
             if self.project.types_of(Category::Component).next().is_none() {
@@ -440,6 +464,12 @@ impl App {
             Action::New => {
                 if self.confirm_discard() {
                     self.replace_project(Project::new(), None);
+                }
+            }
+            Action::ImportDxf => {
+                let level = match self.view { ViewId::Plan(l) => l, _ => self.project.levels[0].id };
+                if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf", "DXF"]).pick_file() {
+                    self.import_dxf(level, &path);
                 }
             }
             Action::ExportDxf => {
@@ -936,6 +966,7 @@ impl App {
                 }
             }
         }
+        ends.extend(self.project.underlays.iter().filter(|u| u.level == level).flat_map(|u| u.lines.iter().flatten().copied()));
         ends.extend(self.points.iter().copied());
         for (list, name) in [(ends, tr("Endpoint", "끝점")), (mids, tr("Midpoint", "중간점"))] {
             if let Some(p) = list.into_iter().filter(|p| p.distance(raw) < tol).min_by(|a, b| a.distance(raw).total_cmp(&b.distance(raw))) {
@@ -1159,6 +1190,7 @@ impl App {
             let mut pts: Vec<DVec2> = self.project.prisms().iter().flat_map(|s| s.poly.clone()).collect();
             pts.extend(self.project.grids.iter().flat_map(|g| [g.a, g.b]));
             pts.extend(self.project.sections.iter().flat_map(|x| [x.a, x.b]));
+            pts.extend(self.project.underlays.iter().filter(|u| u.level == level).flat_map(|u| u.lines.iter().flatten().copied()));
             cam.fit(rect, &pts);
             self.need_fit = false;
         }
@@ -1191,6 +1223,12 @@ impl App {
         while y <= hi.y {
             painter.line_segment([at(DVec2::new(lo.x, y)), at(DVec2::new(hi.x, y))], faint);
             y += step;
+        }
+
+        for u in self.project.underlays.iter().filter(|u| u.level == level) {
+            for [a, b] in &u.lines {
+                painter.line_segment([at(*a), at(*b)], Stroke::new(1.0, Color32::from_rgb(92, 112, 128)));
+            }
         }
 
         // 지형 등고선 (1 m, 5 m마다 진하게)
@@ -1692,7 +1730,7 @@ impl App {
         let tool = self.tool;
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
-                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
+                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
                     if ui.button(label).clicked() {
                         actions.push(a);
                         ui.close();
@@ -2148,6 +2186,20 @@ impl App {
         }
         if let ViewId::Sheet(id) = self.view {
             self.sheet_properties(ui, id);
+        }
+        if let ViewId::Plan(level) = self.view {
+            let mut remove = None;
+            for u in self.project.underlays.iter().filter(|u| u.level == level) {
+                ui.horizontal(|ui| {
+                    ui.label(trf!("Underlay: {}", "밑그림: {}", u.name));
+                    if ui.button("×").clicked() {
+                        remove = Some(u.id);
+                    }
+                });
+            }
+            if let Some(id) = remove {
+                self.edit(|p| p.underlays.retain(|u| u.id != id));
+            }
         }
         // 선택이 없으면 현재 뷰의 특성
         if let ViewId::Plan(level) = self.view {

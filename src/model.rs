@@ -145,6 +145,8 @@ pub struct Project {
     pub rooms: Vec<Room>,
     #[serde(default)]
     pub sheets: Vec<Sheet>,
+    #[serde(default)]
+    pub underlays: Vec<Underlay>,
 }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
@@ -186,6 +188,10 @@ pub struct Sheet {
 impl Sheet {
     pub fn size(&self) -> DVec2 { if self.large { DVec2::new(841.0, 594.0) } else { DVec2::new(420.0, 297.0) } }
 }
+
+/// 가져온 DXF 밑그림. 평면에 흐리게 그리고 끝점에 스냅한다.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Underlay { pub id: u64, pub level: u64, pub name: String, pub lines: Vec<[DVec2; 2]> }
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
@@ -370,7 +376,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -458,6 +464,11 @@ impl Project {
         let n = (1..).find(|n| !self.sections.iter().any(|s| s.name == format!("Section {n}"))).unwrap_or(1);
         self.sections.push(Section { id, name: format!("Section {n}"), a, b });
         id
+    }
+
+    pub fn add_underlay(&mut self, level: u64, name: String, lines: Vec<[DVec2; 2]>) {
+        let id = self.take_id();
+        self.underlays.push(Underlay { id, level, name, lines });
     }
 
     pub fn add_sheet(&mut self) -> u64 {

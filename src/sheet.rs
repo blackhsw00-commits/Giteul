@@ -53,6 +53,26 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
         }
     }
     out.extend(prisms.iter().filter(|s| matches!(s.category, Category::Door | Category::Window)).map(|s| Prim::Polygon(s.poly.clone(), Some(1.0))));
+    // 문 열림 표시
+    for e in &p.elements {
+        let Kind::Opening { host, along, flip, hand, .. } = e.kind else { continue };
+        let (Some(w), Some((z0, z1)), Some(t)) = (p.wall_shape(host), p.wall_z(host), p.ty(e.type_id)) else { continue };
+        if t.category != Category::Door || z0 > z + 1200.0 || z1 <= z + 1.0 {
+            continue;
+        }
+        let normal = w.normal(along);
+        let side = if flip { -1.0 } else { 1.0 };
+        let l = w.point(along) - w.tangent(along) * (t.width / 2.0);
+        let r = w.point(along) + w.tangent(along) * (t.width / 2.0);
+        let (hinge, other) = if hand { (r, l) } else { (l, r) };
+        let h = hinge + normal * w.half * side;
+        let closed = other + normal * w.half * side - h;
+        let open = normal * side * t.width;
+        out.push(Prim::Line(h, h + open, 0.25));
+        let turn = closed.angle_to(open);
+        let at = |i: usize| h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed);
+        out.extend((0..16).map(|i| Prim::Line(at(i), at(i + 1), 0.1)));
+    }
     for g in &p.grids {
         out.push(Prim::Line(g.a, g.b, 0.1));
         out.push(Prim::Text(g.a, 3.5, g.name.clone()));
