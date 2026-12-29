@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod editor;
+mod family;
 mod model;
 mod view;
 
+use editor::Editor;
+use family::{Family, FamilyCategory};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use eframe::egui_wgpu;
 use glam::DVec2;
@@ -120,7 +124,10 @@ fn model_checks() -> Vec<Check> {
     let volume: f64 = prisms.iter().filter(|s| s.category == Category::Wall).map(Prism::volume).sum();
     // 8m x 6m 벽 4개(결합) - 문 1개, 창 4개
     let expected = (28_000.0 * 3000.0 - 900.0 * 2100.0 - 4.0 * 1200.0 * 1200.0) * 200.0;
+    let mut with_family = Project::new();
+    let family = with_family.load_family(&Family::template(FamilyCategory::Window));
     vec![
+        Check { name: "패밀리(.gfa) 로드", result: family.map(|_| format!("유형 {}개", with_family.types.iter().filter(|t| t.source != 0).count())) },
         Check {
             name: "프로젝트 파일(.gtl)",
             result: match file {
@@ -142,25 +149,25 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Roof, Grid, Move, Copy, Rotate, Mirror }
+enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Grid, Move, Copy, Rotate, Mirror }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Select => "선택 (MD)", Self::Wall => "벽 (WA)", Self::Door => "문 (DR)", Self::Window => "창 (WN)",
-            Self::Floor => "바닥 (SB)", Self::Roof => "지붕 (RF)", Self::Grid => "그리드 (GR)",
+            Self::Floor => "바닥 (SB)", Self::Roof => "지붕 (RF)", Self::Component => "구성요소 (CM)", Self::Grid => "그리드 (GR)",
             Self::Move => "이동 (MV)", Self::Copy => "복사 (CO)", Self::Rotate => "회전 (RO)", Self::Mirror => "대칭 (MM)",
         }
     }
     fn category(self) -> Option<Category> {
         match self {
             Self::Wall => Some(Category::Wall), Self::Door => Some(Category::Door), Self::Window => Some(Category::Window),
-            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), _ => None,
+            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), _ => None,
         }
     }
 }
 
-enum Action { New, Sample, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel }
+enum Action { New, Sample, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -171,7 +178,11 @@ struct App {
     path: Option<PathBuf>,
     tool: Tool,
     selection: Vec<u64>,
-    chosen: [u64; 5],
+    chosen: [u64; 6],
+    angle: f64,
+    editor: Option<Editor>,
+    /// 편집기를 화면에 표시 중인지 (프로젝트로 돌아가도 편집 내용은 유지)
+    in_editor: bool,
     location: LocationLine,
     wall_height: Option<f64>,
     points: Vec<DVec2>,
@@ -214,7 +225,10 @@ impl App {
             path: None,
             tool: Tool::Select,
             selection: vec![],
-            chosen: [0; 5],
+            chosen: [0; 6],
+            angle: 0.0,
+            editor: None,
+            in_editor: false,
             location: LocationLine::Center,
             wall_height: None,
             points: vec![],
@@ -250,6 +264,15 @@ impl App {
     }
 
     fn set_tool(&mut self, tool: Tool) {
+        if tool == Tool::Component {
+            if self.project.types_of(Category::Component).next().is_none() {
+                self.message = "먼저 '패밀리 로드' 또는 패밀리 편집기의 '프로젝트에 로드'를 사용하십시오".into();
+                return;
+            }
+            if self.project.ty(self.chosen[Category::Component as usize]).is_none() {
+                self.reset_types();
+            }
+        }
         if matches!(tool, Tool::Move | Tool::Copy | Tool::Rotate | Tool::Mirror) && self.selection.is_empty() {
             self.message = "먼저 객체를 선택하십시오".into();
             return;
@@ -395,6 +418,18 @@ impl App {
             Action::Fit => self.need_fit = true,
             Action::OpenView(v) => self.open_view(v),
             Action::Finish => self.finish_sketch(),
+            Action::EditFamily => {
+                self.editor.get_or_insert_with(|| Editor::new(FamilyCategory::Component));
+                self.in_editor = true;
+            }
+            Action::LoadFamily => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("기틀 패밀리", &["gfa"]).pick_file() {
+                    match Family::load(&path) {
+                        Ok(f) => self.load_family(&f),
+                        Err(e) => self.message = format!("열기 실패: {e}"),
+                    }
+                }
+            }
             Action::Cancel => {
                 if self.points.is_empty() {
                     self.tool = Tool::Select;
@@ -406,6 +441,23 @@ impl App {
                 self.dim_edit = None;
                 self.message.clear();
             }
+        }
+    }
+
+    /// 패밀리를 로드하고 바로 배치할 수 있게 해당 도구를 선택한다.
+    fn load_family(&mut self, f: &Family) {
+        match self.edit(|p| p.load_family(f)) {
+            Ok(type_id) => {
+                let Some(category) = self.project.ty(type_id).map(|t| t.category) else { return };
+                self.chosen[category as usize] = type_id;
+                self.set_tool(match category {
+                    Category::Door => Tool::Door,
+                    Category::Window => Tool::Window,
+                    _ => Tool::Component,
+                });
+                self.message = format!("'{}' 로드됨", f.name);
+            }
+            Err(e) => self.message = e,
         }
     }
 
@@ -464,6 +516,11 @@ impl App {
                 } else if last.is_none_or(|a| a.distance(p) >= 10.0) {
                     self.points.push(p);
                 }
+            }
+            Tool::Component => {
+                let type_id = self.chosen[Category::Component as usize];
+                let angle = self.angle;
+                self.edit(|pr| pr.add(type_id, Kind::Component { level, offset: 0.0, position: p, angle }));
             }
             Tool::Grid => {
                 if let Some(a) = last {
@@ -537,6 +594,7 @@ impl App {
                     mids.push((*a + *b) / 2.0);
                 }
                 Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
+                Kind::Component { level: l, position, .. } if *l == level => ends.push(*position),
                 _ => {}
             }
         }
@@ -587,6 +645,12 @@ impl App {
                         return Some(e.id);
                     }
                 }
+            }
+        }
+        let prisms = self.project.prisms();
+        for e in &self.project.elements {
+            if matches!(e.kind, Kind::Component { level: l, .. } if l == level) && prisms.iter().any(|s| s.owner == e.id && point_in_polygon(p, &s.poly)) {
+                return Some(e.id);
             }
         }
         for e in &self.project.elements {
@@ -672,12 +736,16 @@ impl App {
                 Key::Space => {
                     if matches!(self.tool, Tool::Door | Tool::Window) {
                         self.hand = !self.hand;
+                    } else if self.tool == Tool::Component {
+                        self.angle = (self.angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU;
                     } else {
                         let ids = self.selection.clone();
                         self.edit(|p| {
                             for id in ids {
-                                if let Some(Element { kind: Kind::Opening { flip, .. }, .. }) = p.element_mut(id) {
-                                    *flip = !*flip;
+                                match p.element_mut(id).map(|e| &mut e.kind) {
+                                    Some(Kind::Opening { flip, .. }) => *flip = !*flip,
+                                    Some(Kind::Component { angle, .. }) => *angle = (*angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU,
+                                    _ => {}
                                 }
                             }
                         });
@@ -704,6 +772,7 @@ impl App {
                                 "SB" => Some(Action::SetTool(Tool::Floor)),
                                 "RF" => Some(Action::SetTool(Tool::Roof)),
                                 "GR" => Some(Action::SetTool(Tool::Grid)),
+                                "CM" => Some(Action::SetTool(Tool::Component)),
                                 "MV" => Some(Action::SetTool(Tool::Move)),
                                 "CO" => Some(Action::SetTool(Tool::Copy)),
                                 "RO" => Some(Action::SetTool(Tool::Rotate)),
@@ -859,6 +928,19 @@ impl App {
             draw_opening(&painter, &s, along, t.width, t.category == Category::Door, flip, hand, color(e.id));
         }
 
+        // 가구 등 구성요소
+        let prisms = self.project.prisms();
+        for e in &self.project.elements {
+            if !matches!(e.kind, Kind::Component { level: l, .. } if l == level) {
+                continue;
+            }
+            for s in prisms.iter().filter(|s| s.owner == e.id) {
+                let mut outline: Vec<Pos2> = s.poly.iter().map(|p| at(*p)).collect();
+                outline.push(outline[0]);
+                painter.add(Shape::line(outline, Stroke::new(1.0, color(e.id))));
+            }
+        }
+
         // 그리드
         for g in &self.project.grids {
             let stroke = Stroke::new(1.0, if selected(g.id) { BLUE } else { Color32::from_rgb(140, 142, 165) });
@@ -893,6 +975,7 @@ impl App {
                         let mut found: Vec<u64> = self.project.elements.iter().filter(|e| match &e.kind {
                             Kind::Wall { a, b, .. } => self.visible_wall(e.id, elevation) && inside(&[*a, *b, (*a + *b) / 2.0]),
                             Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } => *l == level && inside(points),
+                            Kind::Component { level: l, position, .. } => *l == level && inside(&[*position]),
                             Kind::Opening { host, along, .. } => self.visible_wall(*host, elevation)
                                 && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.a + s.dir * *along])),
                         }).map(|e| e.id).collect();
@@ -948,6 +1031,15 @@ impl App {
                         }
                     }
                     cursor = Some(point);
+                    if self.tool == Tool::Component {
+                        let mut ghost = self.project.clone();
+                        let id = ghost.add(self.chosen[Category::Component as usize], Kind::Component { level, offset: 0.0, position: point, angle: self.angle });
+                        for s in ghost.prisms().iter().filter(|s| s.owner == id) {
+                            let mut outline: Vec<Pos2> = s.poly.iter().map(|p| at(*p)).collect();
+                            outline.push(outline[0]);
+                            painter.add(Shape::line(outline, Stroke::new(1.0, BLUE)));
+                        }
+                    }
                     if response.clicked() {
                         self.click_point(level, point);
                     }
@@ -1134,11 +1226,19 @@ impl App {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.strong("건축");
-            for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Grid] {
+            for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Component, Tool::Grid] {
                 tool_button(ui, t, actions);
             }
             if ui.button("레벨 (LL)").clicked() {
                 actions.push(Action::AddLevel);
+            }
+            ui.separator();
+            ui.strong("패밀리");
+            if ui.button("패밀리 편집기").clicked() {
+                actions.push(Action::EditFamily);
+            }
+            if ui.button("패밀리 로드").clicked() {
+                actions.push(Action::LoadFamily);
             }
             ui.separator();
             ui.strong("수정");
@@ -1184,6 +1284,14 @@ impl App {
                     ui.add(egui::DragValue::new(v).range(lo..=20000.0).speed(5.0).suffix(" mm").update_while_editing(false));
                 });
             };
+            if t.source != 0 {
+                ui.label(format!("폭 {:.0} / 높이 {:.0}", t.width, t.height));
+                if category != Category::Component {
+                    number(ui, "기본 씰 높이", &mut t.sill, 0.0);
+                }
+                ui.label("형상과 치수는 패밀리 편집기에서 수정");
+                return;
+            }
             if matches!(category, Category::Door | Category::Window) {
                 number(ui, "폭", &mut t.width, 100.0);
                 number(ui, "높이", &mut t.height, 100.0);
@@ -1311,6 +1419,17 @@ impl App {
                     ui.checkbox(flip, "안팎 반전 (Space)");
                     ui.checkbox(hand, "좌우 반전");
                 }
+                Kind::Component { level, offset, position: _, angle } => {
+                    level_combo(ui, "레벨", level);
+                    number(ui, "높이 간격띄우기", offset);
+                    ui.horizontal(|ui| {
+                        ui.label("회전");
+                        let mut degrees = angle.to_degrees();
+                        if ui.add(egui::DragValue::new(&mut degrees).suffix("°").update_while_editing(false)).changed() {
+                            *angle = degrees.to_radians();
+                        }
+                    });
+                }
                 Kind::Floor { level, offset, points } | Kind::Roof { level, offset, points } => {
                     level_combo(ui, "레벨", level);
                     number(ui, "높이 간격띄우기", offset);
@@ -1391,6 +1510,7 @@ impl App {
             (Tool::Door | Tool::Window, _) => "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기",
             (Tool::Floor | Tool::Roof, _) => "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료",
             (Tool::Grid, _) => "그리드의 두 점을 클릭하십시오",
+            (Tool::Component, _) => "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기",
             (Tool::Move | Tool::Copy, 0) => "기준점을 클릭하십시오",
             (Tool::Move | Tool::Copy, _) => "목적점 클릭 또는 거리 입력 후 Enter",
             (Tool::Rotate, 0) => "회전 중심을 클릭하십시오",
@@ -1462,7 +1582,7 @@ impl eframe::App for App {
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            if self.confirm_discard() {
+            if self.editor.as_mut().is_none_or(Editor::confirm_discard) && self.confirm_discard() {
                 self.allow_close = true;
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1475,6 +1595,22 @@ impl eframe::App for App {
         );
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
+        if self.in_editor {
+            if let Some(editor) = &mut self.editor {
+                match editor.ui(ui) {
+                    editor::Outcome::None => {}
+                    editor::Outcome::Close => {
+                        self.editor = None;
+                        self.in_editor = false;
+                    }
+                    editor::Outcome::Load(f) => {
+                        self.in_editor = false;
+                        self.load_family(&f);
+                    }
+                }
+                return;
+            }
+        }
         let mut actions = self.keyboard(&ctx);
         egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui, &mut actions));
         egui::Panel::bottom("status").show(ui, |ui| {

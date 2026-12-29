@@ -1,0 +1,391 @@
+//! 패밀리 편집기 화면
+
+use crate::family::*;
+use crate::model::{History, Kind, Project};
+use crate::view::{self, Camera3D};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Vec2};
+use eframe::egui_wgpu;
+use glam::DVec2;
+use std::path::PathBuf;
+
+const PLANE: Color32 = Color32::from_rgb(90, 200, 120);
+const INK: Color32 = Color32::from_rgb(222, 224, 228);
+const CANVAS: Color32 = Color32::from_rgb(30, 31, 34);
+const AXES: [&str; 3] = ["좌우 (X)", "앞뒤 (Y)", "높이 (Z)"];
+
+pub enum Outcome { None, Close, Load(Family) }
+
+pub struct Editor {
+    family: Family,
+    saved: Family,
+    history: History<Family>,
+    path: Option<PathBuf>,
+    current: usize,
+    cam: Camera3D,
+    need_fit: bool,
+    new_param: String,
+    new_plane_axis: usize,
+    message: String,
+}
+
+impl Editor {
+    pub fn new(category: FamilyCategory) -> Self {
+        let family = Family::template(category);
+        Self { saved: family.clone(), family, history: Default::default(), path: None, current: 0, cam: Camera3D::new(), need_fit: true, new_param: String::new(), new_plane_axis: 0, message: String::new() }
+    }
+
+    pub fn dirty(&self) -> bool { self.family != self.saved }
+
+    /// 저장하지 않은 내용이 있으면 확인한다. false면 작업을 중단한다.
+    pub fn confirm_discard(&mut self) -> bool {
+        if !self.dirty() { return true; }
+        match rfd::MessageDialog::new().set_title("기틀").set_description("패밀리 변경 내용을 저장하시겠습니까?").set_buttons(rfd::MessageButtons::YesNoCancel).show() {
+            rfd::MessageDialogResult::Yes => self.save(),
+            rfd::MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    fn save(&mut self) -> bool {
+        let path = self.path.clone().or_else(|| rfd::FileDialog::new().add_filter("기틀 패밀리", &["gfa"]).set_file_name(format!("{}.gfa", self.family.name)).save_file());
+        let Some(path) = path else { return false };
+        let path = path.with_extension("gfa");
+        match self.family.save(&path) {
+            Ok(()) => {
+                self.saved = self.family.clone();
+                self.message = format!("저장: {}", path.display());
+                self.path = Some(path);
+                true
+            }
+            Err(e) => { self.message = format!("저장 실패: {e}"); false }
+        }
+    }
+
+    fn replace(&mut self, family: Family, path: Option<PathBuf>) {
+        self.saved = family.clone();
+        self.family = family;
+        self.path = path;
+        self.history = Default::default();
+        self.current = 0;
+        self.need_fit = true;
+        self.message.clear();
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Outcome {
+        let ctx = ui.ctx().clone();
+        let typing = ctx.egui_wants_keyboard_input();
+        self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
+        let (mut undo, mut redo, mut save) = ctx.input(|i| {
+            let c = i.modifiers.command && !typing;
+            (c && !i.modifiers.shift && i.key_pressed(egui::Key::Z), c && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z))), i.modifiers.command && i.key_pressed(egui::Key::S))
+        });
+        let mut outcome = Outcome::None;
+
+        egui::Panel::top("family_ribbon").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("패밀리 편집기");
+                ui.menu_button("새 패밀리", |ui| {
+                    for c in FamilyCategory::ALL {
+                        if ui.button(c.label()).clicked() {
+                            ui.close();
+                            if self.confirm_discard() { self.replace(Family::template(c), None); }
+                        }
+                    }
+                });
+                if ui.button("열기").clicked() && self.confirm_discard() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("기틀 패밀리", &["gfa"]).pick_file() {
+                        match Family::load(&path) {
+                            Ok(f) => self.replace(f, Some(path)),
+                            Err(e) => self.message = format!("열기 실패: {e}"),
+                        }
+                    }
+                }
+                save |= ui.button("저장").clicked();
+                undo |= ui.button("되돌리기").clicked();
+                redo |= ui.button("다시 실행").clicked();
+                ui.separator();
+                if ui.button("프로젝트에 로드").clicked() {
+                    match self.family.validate() {
+                        Ok(()) => outcome = Outcome::Load(self.family.clone()),
+                        Err(e) => self.message = e,
+                    }
+                }
+                if ui.button("편집기 닫기").clicked() && self.confirm_discard() {
+                    outcome = Outcome::Close;
+                }
+            });
+        });
+        if undo { self.history.undo(&mut self.family); }
+        if redo { self.history.redo(&mut self.family); }
+        if save { self.save(); }
+        self.current = self.current.min(self.family.types.len().saturating_sub(1));
+
+        let error = self.family.validate().err();
+        egui::Panel::bottom("family_status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                match &error {
+                    Some(e) => ui.colored_label(Color32::from_rgb(255, 130, 110), e),
+                    None => ui.label(format!("{}{}", self.family.name, if self.dirty() { " *" } else { "" })),
+                };
+                if !self.message.is_empty() {
+                    ui.separator();
+                    ui.label(&self.message);
+                }
+            });
+        });
+        egui::Panel::left("family_side").default_size(370.0).show(ui, |ui| {
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                let mut f = self.family.clone();
+                self.side(ui, &mut f);
+                self.history.run(&mut self.family, |old| *old = f);
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| self.views(ui));
+        outcome
+    }
+
+    fn side(&mut self, ui: &mut egui::Ui, f: &mut Family) {
+        ui.horizontal(|ui| {
+            ui.label("이름");
+            ui.text_edit_singleline(&mut f.name);
+        });
+        ui.label(format!("분류: {}", f.category.label()));
+
+        ui.separator();
+        ui.strong("유형");
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("ftype").selected_text(f.types.get(self.current).map_or("없음", |t| t.name.as_str())).show_ui(ui, |ui| {
+                for (i, t) in f.types.iter().enumerate() {
+                    ui.selectable_value(&mut self.current, i, &t.name);
+                }
+            });
+            if ui.button("추가").clicked() {
+                let mut t = f.types.get(self.current).cloned().unwrap_or(TypeDef { name: "유형".into(), values: vec![] });
+                while f.types.iter().any(|o| o.name == t.name) { t.name += " 2"; }
+                f.types.push(t);
+                self.current = f.types.len() - 1;
+            }
+            if f.types.len() > 1 && ui.button("삭제").clicked() {
+                f.types.remove(self.current);
+                self.current = 0;
+            }
+        });
+        if let Some(name) = f.types.get(self.current).map(|t| t.name.clone()) {
+            let mut edited = name.clone();
+            ui.horizontal(|ui| {
+                ui.label("유형 이름");
+                ui.text_edit_singleline(&mut edited);
+            });
+            if edited != name && !f.types.iter().any(|t| t.name == edited) { f.types[self.current].name = edited; }
+        }
+
+        ui.separator();
+        ui.strong("파라미터 (mm)");
+        let values = f.values(f.types.get(self.current)).unwrap_or_default();
+        let mut remove = None;
+        egui::Grid::new("params").num_columns(4).striped(true).show(ui, |ui| {
+            ui.label("이름");
+            ui.label("값");
+            ui.label("수식");
+            ui.end_row();
+            for i in 0..f.params.len() {
+                let p = f.params[i].clone();
+                ui.label(&p.name);
+                if p.formula.trim().is_empty() {
+                    let mut v = values.get(&p.name).copied().unwrap_or(p.value);
+                    if ui.add(egui::DragValue::new(&mut v).speed(5.0).range(0.0..=100000.0).update_while_editing(false)).changed() {
+                        match f.types.get_mut(self.current) {
+                            Some(t) => match t.values.iter_mut().find(|x| x.0 == p.name) {
+                                Some(x) => x.1 = v,
+                                None => t.values.push((p.name.clone(), v)),
+                            },
+                            None => f.params[i].value = v,
+                        }
+                    }
+                } else {
+                    ui.label(values.get(&p.name).map_or("오류".into(), |v| format!("{v:.0}")));
+                }
+                ui.add(egui::TextEdit::singleline(&mut f.params[i].formula).desired_width(110.0));
+                if ui.small_button("×").clicked() { remove = Some(i); }
+                ui.end_row();
+            }
+        });
+        if let Some(i) = remove { f.params.remove(i); }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.new_param).hint_text("새 파라미터 이름").desired_width(150.0));
+            let name = self.new_param.trim().to_string();
+            let valid = name.chars().next().is_some_and(|c| c.is_alphabetic()) && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !f.params.iter().any(|p| p.name == name);
+            if ui.add_enabled(valid, egui::Button::new("추가")).clicked() {
+                f.params.push(Param { name, value: 100.0, formula: String::new() });
+                self.new_param.clear();
+            }
+        });
+
+        ui.separator();
+        ui.collapsing("참조 평면", |ui| {
+            let mut delete = None;
+            for axis in 0..3 {
+                ui.label(AXES[axis]);
+                for i in 0..f.planes.len() {
+                    if f.planes[i].axis != axis { continue; }
+                    let used = f.plane_in_use(f.planes[i].id);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut f.planes[i].name).desired_width(110.0));
+                        ui.label("=");
+                        ui.add(egui::TextEdit::singleline(&mut f.planes[i].expr).desired_width(130.0));
+                        if ui.add_enabled(!used, egui::Button::new("×").small()).on_disabled_hover_text("형상이 잠겨 있는 평면").clicked() { delete = Some(i); }
+                    });
+                }
+            }
+            if let Some(i) = delete { f.planes.remove(i); }
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("axis").selected_text(AXES[self.new_plane_axis]).show_ui(ui, |ui| {
+                    for (i, a) in AXES.iter().enumerate() {
+                        ui.selectable_value(&mut self.new_plane_axis, i, *a);
+                    }
+                });
+                if ui.button("평면 추가").clicked() {
+                    let n = format!("평면 {}", f.planes.len() + 1);
+                    f.add_plane(self.new_plane_axis, &n, "0");
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("EQ 평면 쌍:");
+                for p in f.params.clone() {
+                    let exists = f.planes.iter().any(|pl| pl.axis == self.new_plane_axis && pl.expr == format!("{}/2", p.name));
+                    if !exists && ui.small_button(&p.name).clicked() { f.add_symmetric(self.new_plane_axis, &p.name); }
+                }
+            });
+        });
+
+        ui.collapsing("솔리드·보이드 (면을 참조 평면에 잠금)", |ui| {
+            let planes = f.planes.clone();
+            let mut delete = None;
+            for (i, s) in f.solids.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(100.0));
+                        ui.checkbox(&mut s.void, "보이드");
+                        egui::ComboBox::from_id_salt("mat").selected_text(s.material.label()).show_ui(ui, |ui| {
+                            for m in Material::ALL {
+                                ui.selectable_value(&mut s.material, m, m.label());
+                            }
+                        });
+                        if ui.small_button("×").clicked() { delete = Some(i); }
+                    });
+                    for axis in 0..3 {
+                        ui.horizontal(|ui| {
+                            ui.label(["X", "Y", "Z"][axis]);
+                            for (side, value) in [("a", &mut s.min[axis]), ("b", &mut s.max[axis])] {
+                                let name = planes.iter().find(|p| p.id == *value).map_or("?", |p| p.name.as_str());
+                                egui::ComboBox::from_id_salt((axis, side)).width(110.0).selected_text(name).show_ui(ui, |ui| {
+                                    for p in planes.iter().filter(|p| p.axis == axis) {
+                                        ui.selectable_value(value, p.id, &p.name);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    ui.separator();
+                });
+            }
+            if let Some(i) = delete { f.solids.remove(i); }
+            if ui.button("돌출 추가").clicked() {
+                let mut ends = [(0, 0); 3];
+                for (axis, end) in ends.iter_mut().enumerate() {
+                    let mut ids = f.planes.iter().filter(|p| p.axis == axis).map(|p| p.id);
+                    let a = ids.next();
+                    let b = ids.next();
+                    match (a, b) {
+                        (Some(a), Some(b)) => *end = (a, b),
+                        _ => {
+                            self.message = format!("{} 방향의 참조 평면이 2개 이상 필요합니다", AXES[axis]);
+                            return;
+                        }
+                    }
+                }
+                let n = format!("돌출 {}", f.solids.len() + 1);
+                f.add_solid(&n, ends[0], ends[1], ends[2], false, Material::Wood);
+            }
+        });
+    }
+
+    fn views(&mut self, ui: &mut egui::Ui) {
+        let full = ui.available_size();
+        ui.label("3D 미리보기 (드래그: 회전, 휠: 확대)");
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(full.x, (full.y * 0.55).max(100.0)), Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 45));
+        let def = self.family.types.get(self.current);
+        // 임시 프로젝트에 현재 유형 하나만 배치해 미리본다.
+        let mut preview = Project::new();
+        if let Ok(first) = preview.load_family(&self.family) {
+            let type_id = def.and_then(|d| preview.types.iter().find(|t| t.source != 0 && t.name == d.name)).map_or(first, |t| t.id);
+            let level = preview.levels[0].id;
+            preview.add(type_id, Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
+        }
+        if self.need_fit {
+            self.cam.fit(&preview.prisms());
+            self.need_fit = false;
+        }
+        if response.dragged() { self.cam.orbit(ui.input(|i| i.pointer.delta())); }
+        if response.contains_pointer() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            self.cam.zoom(pinch as f64 * (scroll as f64 * 0.003).exp());
+        }
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&preview, &self.cam, rect, &[])));
+
+        let half = Vec2::new((full.x - 8.0) / 2.0, ui.available_height().max(80.0) - 20.0);
+        ui.horizontal(|ui| {
+            for (title, h, v) in [("정면 (X-Z)", 0, 2), ("평면 (X-Y)", 0, 1)] {
+                ui.vertical(|ui| {
+                    ui.label(title);
+                    self.drawing(ui, half, h, v);
+                });
+            }
+        });
+    }
+
+    /// 참조 평면(점선)과 치수를 표시하는 2D 도면
+    fn drawing(&self, ui: &mut egui::Ui, size: Vec2, h: usize, v: usize) {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, CANVAS);
+        let def = self.family.types.get(self.current);
+        let (Ok(positions), Ok(blocks)) = (self.family.plane_positions(def), self.family.blocks(def)) else { return };
+        let extent = |axis: usize| {
+            let values = self.family.planes.iter().filter(|p| p.axis == axis).filter_map(|p| positions.get(&p.id).copied());
+            values.fold((0.0f64, 100.0f64), |(lo, hi), x| (lo.min(x), hi.max(x)))
+        };
+        let ((x0, x1), (y0, y1)) = (extent(h), extent(v));
+        let scale = ((rect.width() as f64 - 130.0) / (x1 - x0)).min((rect.height() as f64 - 50.0) / (y1 - y0)).max(0.001);
+        let at = |x: f64, y: f64| Pos2::new(
+            rect.center().x - 40.0 + ((x - (x0 + x1) / 2.0) * scale) as f32,
+            rect.center().y + 8.0 - ((y - (y0 + y1) / 2.0) * scale) as f32,
+        );
+        for b in &blocks {
+            let c = b.material.color().map(|c| (c * 255.0) as u8);
+            let area = egui::Rect::from_two_pos(at(b.min[h], b.min[v]), at(b.max[h], b.max[v]));
+            painter.rect(area, 0.0, Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 70), Stroke::new(1.0, INK), egui::StrokeKind::Middle);
+        }
+        // 가까운 평면의 글자는 겹치지 않도록 한 줄씩 비킨다.
+        let mut planes: Vec<(&Plane, f64)> = self.family.planes.iter().filter_map(|p| Some((p, *positions.get(&p.id)?))).filter(|(p, _)| p.axis == h || p.axis == v).collect();
+        planes.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let stroke = Stroke::new(1.0, PLANE);
+        let (mut last_right, mut top_row, mut last_top, mut shift) = (f32::MIN, 0, f32::MAX, 0.0);
+        for (p, value) in planes {
+            if p.axis == h {
+                let x = at(value, y0).x;
+                painter.extend(Shape::dashed_line(&[Pos2::new(x, rect.top() + 30.0), Pos2::new(x, rect.bottom() - 4.0)], stroke, 6.0, 4.0));
+                top_row = if x - last_right < 34.0 { (top_row + 1) % 2 } else { 0 };
+                last_right = x;
+                painter.text(Pos2::new(x, rect.top() + 4.0 + 13.0 * top_row as f32), Align2::CENTER_TOP, format!("{value:.0}"), FontId::proportional(11.0), PLANE);
+            } else {
+                let y = at(x0, value).y;
+                painter.extend(Shape::dashed_line(&[Pos2::new(rect.left() + 4.0, y), Pos2::new(rect.right() - 90.0, y)], stroke, 6.0, 4.0));
+                shift = if last_top - y < 12.0 { shift + 12.0 - (last_top - y) } else { 0.0 };
+                last_top = y;
+                painter.text(Pos2::new(rect.right() - 86.0, y - shift), Align2::LEFT_CENTER, format!("{} {value:.0}", p.name), FontId::proportional(11.0), PLANE);
+            }
+        }
+    }
+}

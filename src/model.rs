@@ -1,6 +1,7 @@
 //! 데이터 구조와 형상 계산. 화면과 분리되어 있어 GitHub에서 자동 테스트한다.
 //! 길이 단위는 mm, 높이 축은 Z.
 
+use crate::family::{Family, FamilyCategory, Material};
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -10,12 +11,12 @@ const JOIN_TOL: f64 = 1.0;
 const UNDO_LIMIT: usize = 200;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category { Wall, Door, Window, Floor, Roof }
+pub enum Category { Wall, Door, Window, Floor, Roof, Component }
 
 impl Category {
-    pub const ALL: [Category; 5] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof];
+    pub const ALL: [Category; 6] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component];
     pub fn label(self) -> &'static str {
-        match self { Self::Wall => "벽", Self::Door => "문", Self::Window => "창", Self::Floor => "바닥", Self::Roof => "지붕" }
+        match self { Self::Wall => "벽", Self::Door => "문", Self::Window => "창", Self::Floor => "바닥", Self::Roof => "지붕", Self::Component => "가구·일반" }
     }
 }
 
@@ -30,7 +31,14 @@ pub struct FamilyType {
     pub width: f64,
     pub height: f64,
     pub sill: f64,
+    /// 로드한 패밀리의 id. 0이면 내장 유형.
+    #[serde(default)]
+    pub source: u64,
 }
+
+/// 프로젝트 안에 저장되는 로드한 패밀리의 사본
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LoadedFamily { pub id: u64, pub family: Family }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Level { pub id: u64, pub name: String, pub elevation: f64 }
@@ -62,6 +70,8 @@ pub enum Kind {
     Opening { host: u64, along: f64, sill: f64, flip: bool, hand: bool },
     Floor { level: u64, offset: f64, points: Vec<DVec2> },
     Roof { level: u64, offset: f64, points: Vec<DVec2> },
+    /// 가구 등 배치 구성요소. angle은 라디안.
+    Component { level: u64, offset: f64, position: DVec2, angle: f64 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -77,11 +87,13 @@ pub struct Project {
     pub types: Vec<FamilyType>,
     pub grids: Vec<Grid>,
     pub elements: Vec<Element>,
+    #[serde(default)]
+    pub families: Vec<LoadedFamily>,
 }
 
 /// 위·아래 높이가 있는 볼록 다각형 기둥. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
-pub struct Prism { pub owner: u64, pub category: Category, pub poly: Vec<DVec2>, pub z0: f64, pub z1: f64 }
+pub struct Prism { pub owner: u64, pub category: Category, pub poly: Vec<DVec2>, pub z0: f64, pub z1: f64, pub material: Option<Material> }
 
 impl Prism {
     pub fn volume(&self) -> f64 { polygon_area(&self.poly).abs() * (self.z1 - self.z0) }
@@ -203,7 +215,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "새 프로젝트".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![],
         };
         p.add_level("1층", 0.0);
         p.add_level("2층", 3000.0);
@@ -220,7 +232,7 @@ impl Project {
             (Roof, "기본 지붕", "평지붕 250mm", 250.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
-            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s });
+            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0 });
         }
         p
     }
@@ -375,7 +387,7 @@ impl Project {
                 Kind::Wall { .. } => {
                     let (Some(s), Some((z0, z1))) = (self.wall_shape(e.id), self.wall_z(e.id)) else { continue };
                     let mut push = |from: [DVec2; 2], to: [DVec2; 2], lo: f64, hi: f64| {
-                        if hi - lo > 0.5 { out.push(Prism { owner: e.id, category, poly: vec![from[1], to[1], to[0], from[0]], z0: lo, z1: hi }); }
+                        if hi - lo > 0.5 { out.push(Prism { owner: e.id, category, poly: vec![from[1], to[1], to[0], from[0]], z0: lo, z1: hi, material: None }); }
                     };
                     let mut prev = s.start;
                     let mut prev_s = 0.0;
@@ -393,22 +405,77 @@ impl Project {
                     let (Some(s), Some((z0, _))) = (self.wall_shape(*host), self.wall_z(*host)) else { continue };
                     // 문짝 또는 유리판
                     let side = if *flip { -1.0 } else { 1.0 };
+                    if t.source != 0 {
+                        // 로드한 문·창 패밀리: X는 벽 방향, Y는 벽 두께 방향
+                        let origin = s.a + s.dir * *along;
+                        out.extend(self.family_prisms(e.id, t, origin, s.dir, s.normal() * -side, z0 + sill));
+                        continue;
+                    }
                     let (depth, offset) = if category == Category::Door { (40.0, (s.half - 20.0) * side) } else { (24.0, 0.0) };
                     let c = s.a + s.dir * *along + s.normal() * offset;
                     let (h, d) = (s.dir * (t.width / 2.0 - 1.0), s.normal() * (depth / 2.0));
-                    out.push(Prism { owner: e.id, category, poly: vec![c - h - d, c + h - d, c + h + d, c - h + d], z0: z0 + sill, z1: z0 + sill + t.height - 1.0 });
+                    out.push(Prism { owner: e.id, category, poly: vec![c - h - d, c + h - d, c + h + d, c - h + d], z0: z0 + sill, z1: z0 + sill + t.height - 1.0, material: None });
                 }
                 Kind::Floor { level, offset, points } => {
                     let top = self.elevation(*level) + offset;
-                    out.push(Prism { owner: e.id, category, poly: points.clone(), z0: top - t.thickness, z1: top });
+                    out.push(Prism { owner: e.id, category, poly: points.clone(), z0: top - t.thickness, z1: top, material: None });
                 }
                 Kind::Roof { level, offset, points } => {
                     let bottom = self.elevation(*level) + offset;
-                    out.push(Prism { owner: e.id, category, poly: points.clone(), z0: bottom, z1: bottom + t.thickness });
+                    out.push(Prism { owner: e.id, category, poly: points.clone(), z0: bottom, z1: bottom + t.thickness, material: None });
+                }
+                Kind::Component { level, offset, position, angle } => {
+                    let dir = DVec2::from_angle(*angle);
+                    out.extend(self.family_prisms(e.id, t, *position, dir, dir.perp(), self.elevation(*level) + offset));
                 }
             }
         }
         out
+    }
+
+    fn family_prisms(&self, owner: u64, t: &FamilyType, origin: DVec2, x: DVec2, y: DVec2, z: f64) -> Vec<Prism> {
+        let Some(loaded) = self.families.iter().find(|f| f.id == t.source) else { return vec![] };
+        let def = loaded.family.types.iter().find(|d| d.name == t.name);
+        let at = |px: f64, py: f64| origin + x * px + y * py;
+        loaded.family.blocks(def).unwrap_or_default().into_iter().map(|b| Prism {
+            owner, category: t.category, material: Some(b.material),
+            poly: vec![at(b.min[0], b.min[1]), at(b.max[0], b.min[1]), at(b.max[0], b.max[1]), at(b.min[0], b.max[1])],
+            z0: z + b.min[2], z1: z + b.max[2],
+        }).collect()
+    }
+
+    /// 패밀리를 프로젝트에 로드한다. 같은 이름이 있으면 덮어쓰고 배치된 객체를 갱신한다.
+    /// 반환값은 첫 번째 유형의 id.
+    pub fn load_family(&mut self, family: &Family) -> Result<u64, String> {
+        family.validate()?;
+        let category = match family.category { FamilyCategory::Component => Category::Component, FamilyCategory::Door => Category::Door, FamilyCategory::Window => Category::Window };
+        let old = self.families.iter().position(|f| f.family.name == family.name);
+        if let Some(i) = old {
+            if self.families[i].family.category != family.category { return Err("같은 이름의 다른 분류 패밀리가 있습니다. 이름을 바꾸십시오".into()); }
+        }
+        let fid = match old { Some(i) => self.families[i].id, None => self.take_id() };
+        match old {
+            Some(i) => self.families[i].family = family.clone(),
+            None => self.families.push(LoadedFamily { id: fid, family: family.clone() }),
+        }
+        let previous: Vec<FamilyType> = self.types.iter().filter(|t| t.source == fid).cloned().collect();
+        self.types.retain(|t| t.source != fid);
+        let mut ids = Vec::new();
+        for def in &family.types {
+            let v = family.values(Some(def))?;
+            let id = match previous.iter().find(|t| t.name == def.name) { Some(t) => t.id, None => self.take_id() };
+            let sill = previous.iter().find(|t| t.id == id).map_or(if category == Category::Window { 900.0 } else { 0.0 }, |t| t.sill);
+            self.types.push(FamilyType {
+                id, category, family: family.name.clone(), name: def.name.clone(), thickness: 0.0,
+                width: v.get("폭").copied().unwrap_or(0.0), height: v.get("높이").copied().unwrap_or(0.0), sill, source: fid,
+            });
+            ids.push(id);
+        }
+        // 없어진 유형을 쓰던 객체는 첫 번째 유형으로 바꾼다.
+        for e in &mut self.elements {
+            if previous.iter().any(|t| t.id == e.type_id) && !ids.contains(&e.type_id) { e.type_id = ids[0]; }
+        }
+        Ok(ids[0])
     }
 
     /// 객체 삭제. 벽을 지우면 그 벽의 문·창도 함께 지운다.
@@ -437,6 +504,11 @@ impl Project {
                 Kind::Floor { points, .. } | Kind::Roof { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
                 // 대칭하면 벽의 왼쪽과 오른쪽이 바뀌므로 방향도 뒤집는다.
                 Kind::Opening { host, flip, .. } if mirrored && ids.contains(host) => *flip = !*flip,
+                Kind::Component { position, angle, .. } if ids.contains(&e.id) => {
+                    let moved = f(*position);
+                    *angle = (f(*position + DVec2::from_angle(*angle)) - moved).to_angle();
+                    *position = moved;
+                }
                 _ => {}
             }
             if let (Some((_, n)), Kind::Opening { along, .. }) = (moves.iter().find(|m| m.0 == e.id), &mut e.kind) { *along = *n; }
@@ -498,12 +570,15 @@ impl Project {
 }
 
 /// 되돌리기: 명령 하나마다 직전 상태를 보관한다.
-#[derive(Default)]
-pub struct History { undo: Vec<Project>, redo: Vec<Project>, hold: bool, open: bool }
+pub struct History<T = Project> { undo: Vec<T>, redo: Vec<T>, hold: bool, open: bool }
 
-impl History {
+impl<T> Default for History<T> {
+    fn default() -> Self { Self { undo: Vec::new(), redo: Vec::new(), hold: false, open: false } }
+}
+
+impl<T: Clone + PartialEq> History<T> {
     /// 명령을 실행한다. 내용이 바뀐 경우에만 기록한다.
-    pub fn run<T>(&mut self, project: &mut Project, f: impl FnOnce(&mut Project) -> T) -> T {
+    pub fn run<R>(&mut self, project: &mut T, f: impl FnOnce(&mut T) -> R) -> R {
         let before = project.clone();
         let out = f(project);
         if *project != before {
@@ -521,11 +596,11 @@ impl History {
         self.hold = active;
         if !active { self.open = false; }
     }
-    pub fn undo(&mut self, p: &mut Project) {
+    pub fn undo(&mut self, p: &mut T) {
         self.open = false;
         if let Some(prev) = self.undo.pop() { self.redo.push(std::mem::replace(p, prev)); }
     }
-    pub fn redo(&mut self, p: &mut Project) {
+    pub fn redo(&mut self, p: &mut T) {
         if let Some(next) = self.redo.pop() { self.undo.push(std::mem::replace(p, next)); }
     }
 }
@@ -632,6 +707,28 @@ mod tests {
         h.group(false);
         h.undo(&mut p);
         assert_eq!(p, empty);
+    }
+
+    #[test]
+    fn loaded_family_is_placed_and_reloaded() {
+        let mut p = Project::new();
+        let mut f = Family::template(FamilyCategory::Component);
+        let t = p.load_family(&f).unwrap();
+        let level = p.levels[0].id;
+        let id = p.add(t, Kind::Component { level, offset: 0.0, position: v(1000.0, 0.0), angle: 0.0 });
+        let right = |p: &Project| p.prisms().iter().filter(|s| s.owner == id).flat_map(|s| s.poly.clone()).map(|q| q.x).fold(f64::MIN, f64::max);
+        assert_eq!(right(&p), 1600.0);
+        f.types[0].values[0].1 = 2000.0;
+        assert_eq!(p.load_family(&f).unwrap(), t);
+        assert_eq!(right(&p), 2000.0);
+        assert_eq!(p.families.len(), 1);
+        p.transform(&[id], |q| v(-q.x, q.y));
+        assert!(right(&p).abs() < 1e-6);
+        let door = Family::template(FamilyCategory::Door);
+        let d = p.load_family(&door).unwrap();
+        let w = wall(&mut p, v(0.0, 3000.0), v(4000.0, 3000.0));
+        let o = p.add(d, Kind::Opening { host: w, along: 2000.0, sill: 0.0, flip: false, hand: false });
+        assert!(p.prisms().iter().any(|s| s.owner == o && s.material == Some(Material::Wood)));
     }
 
     #[test]

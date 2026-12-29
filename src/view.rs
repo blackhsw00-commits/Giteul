@@ -82,7 +82,7 @@ impl Camera3D {
         }
         if prisms.is_empty() { return; }
         self.target = (lo + hi) / 2.0;
-        self.distance = ((hi - lo).length() * 1.6).max(5000.0);
+        self.distance = ((hi - lo).length() * 1.6).max(2000.0);
     }
     /// 화면 좌표 -> 월드 좌표
     pub fn project(&self, r: Rect, p: DVec3) -> Option<Pos2> {
@@ -228,6 +228,7 @@ fn base_color(c: Category) -> [f32; 3] {
         Category::Window => [0.55, 0.74, 0.88],
         Category::Floor => [0.66, 0.66, 0.68],
         Category::Roof => [0.66, 0.36, 0.30],
+        Category::Component => [0.72, 0.70, 0.66],
     }
 }
 
@@ -244,7 +245,7 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
     };
     for s in project.prisms() {
         let selected = selection.contains(&s.owner);
-        let base = if selected { [0.31, 0.65, 1.0] } else { base_color(s.category) };
+        let base = if selected { [0.31, 0.65, 1.0] } else { s.material.map_or(base_color(s.category), |m| m.color()) };
         for (normal, tri) in s.triangles() {
             let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
             let color = base.map(|c| (c * k).min(1.0));
