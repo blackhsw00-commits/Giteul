@@ -86,3 +86,4 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - 룸 일람표: View > Schedules > Room
 - 천장(CG): 바닥처럼 경계를 그립니다. 레벨에서 2600 높이에 놓이며 속성에서 바꿉니다.
 - 재료 색: Edit Type > Material color
+- 시트: View > New Sheet. 속성에서 Add View로 평면·입면·단면을 배치하고 끌어서 옮깁니다. Export PDF는 영문·숫자만 출력합니다.

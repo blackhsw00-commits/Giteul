@@ -1,0 +1,295 @@
+//! 시트: 평면·입면·단면을 축척에 맞춰 종이에 배치하고 PDF로 내보낸다.
+//! 좌표는 종이 위 mm, 원점은 왼쪽 아래.
+
+use crate::model::*;
+use glam::{DVec2, DVec3};
+
+pub enum Prim {
+    /// 채움(0=검정, 1=흰색)과 외곽선 여부
+    Polygon(Vec<DVec2>, Option<f64>),
+    Line(DVec2, DVec2, f64),
+    /// 가운데 정렬 글자 (위치, 글자 높이 mm, 내용)
+    Text(DVec2, f64, String),
+}
+
+/// 모델 좌표를 뷰 평면의 좌표로 바꾼 그림. 먼 것부터 그린다.
+fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
+    match view {
+        SheetView::Plan(level) => plan(p, level),
+        SheetView::Elevation(i) => {
+            // 0=남, 1=동, 2=북, 3=서에서 바라본다.
+            let right = [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y][i % 4];
+            projected(p, DVec2::ZERO, right, None)
+        }
+        SheetView::Section(id) => match p.sections.iter().find(|s| s.id == id) {
+            Some(s) => {
+                let right = (s.b - s.a).normalize_or(DVec2::X);
+                projected(p, s.a, right, Some(s.a.distance(s.b)))
+            }
+            None => vec![],
+        },
+    }
+}
+
+fn plan(p: &Project, level: u64) -> Vec<Prim> {
+    let Some(z) = p.level(level).map(|l| l.elevation) else { return vec![] };
+    let mut prisms: Vec<Prism> = p.prisms().into_iter()
+        .filter(|s| s.z0 <= z + 1200.0 && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
+        .collect();
+    prisms.sort_by(|a, b| a.z1.total_cmp(&b.z1));
+    let mut out: Vec<Prim> = prisms.iter().filter(|s| s.category != Category::Wall).map(|s| Prim::Polygon(s.poly.clone(), Some(1.0))).collect();
+    // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
+    for e in &p.elements {
+        if let (Some(w), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) {
+            if z0 <= z + 1200.0 && z1 > z + 1.0 {
+                out.push(Prim::Polygon(w.footprint(), Some(0.75)));
+                for (from, to, low, _, _) in p.openings(e.id) {
+                    if low <= z + 1200.0 {
+                        let ([a, b], [c, d]) = (w.cross_section(from), w.cross_section(to));
+                        out.push(Prim::Polygon(vec![a, c, d, b], Some(1.0)));
+                    }
+                }
+            }
+        }
+    }
+    out.extend(prisms.iter().filter(|s| matches!(s.category, Category::Door | Category::Window)).map(|s| Prim::Polygon(s.poly.clone(), Some(1.0))));
+    for g in &p.grids {
+        out.push(Prim::Line(g.a, g.b, 0.1));
+        out.push(Prim::Text(g.a, 3.5, g.name.clone()));
+    }
+    for d in p.dimensions.iter().filter(|d| d.level == level) {
+        let (a, b) = d.line();
+        for (from, to) in [(a, b), (d.a, a), (d.b, b)] {
+            out.push(Prim::Line(from, to, 0.1));
+        }
+        out.push(Prim::Text((a + b) / 2.0, 2.5, format!("{:.0}", d.a.distance(d.b))));
+    }
+    for r in p.rooms.iter().filter(|r| r.level == level) {
+        out.push(Prim::Text(r.position, 3.0, r.name.clone()));
+    }
+    out
+}
+
+/// 한 평면의 삼각형 변 중에서 한 번만 덮인 구간이 외곽선이다. 대각선과 조각 이음선은 두 번 덮인다.
+fn outline(edges: &[(DVec2, DVec2)]) -> Vec<(DVec2, DVec2)> {
+    // 같은 직선 위의 변끼리: (방향, 원점에서의 거리)
+    let mut lines: std::collections::BTreeMap<(i64, i64, i64), (DVec2, DVec2, Vec<(f64, f64)>)> = Default::default();
+    for &(a, b) in edges {
+        let mut d = (b - a).normalize_or_zero();
+        if d.x < -1e-6 || (d.x.abs() <= 1e-6 && d.y < 0.0) {
+            d = -d;
+        }
+        let offset = d.perp().dot(a);
+        let line = lines.entry(((d.x * 1000.0).round() as i64, (d.y * 1000.0).round() as i64, offset.round() as i64)).or_insert((d, d.perp() * offset, vec![]));
+        let (s, t) = (a.dot(line.0), b.dot(line.0));
+        line.2.push((s.min(t), s.max(t)));
+    }
+    let mut out = Vec::new();
+    for (d, base, spans) in lines.into_values() {
+        let mut marks: Vec<(f64, i32)> = spans.iter().flat_map(|s| [(s.0, 1), (s.1, -1)]).collect();
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cover = 0;
+        for pair in marks.windows(2) {
+            cover += pair[0].1;
+            if cover == 1 && pair[1].0 - pair[0].0 > 1.0 {
+                out.push((base + d * pair[0].0, base + d * pair[1].0));
+            }
+        }
+    }
+    out
+}
+
+/// 면을 먼 것부터 흰색으로 덮어 가려진 선을 지운다. length가 있으면 단면.
+fn projected(p: &Project, origin: DVec2, right: DVec2, length: Option<f64>) -> Vec<Prim> {
+    // depth: 보는 방향으로 멀어지는 거리
+    let forward = right.perp();
+    // 같은 평면의 삼각형을 한 묶음으로: (깊이 합, 삼각형)
+    let mut planes: std::collections::BTreeMap<[i64; 4], (f64, Vec<Vec<DVec2>>)> = Default::default();
+    for s in p.prisms() {
+        for (_, triangle) in s.triangles() {
+            let depth = |v: DVec3| (v.truncate() - origin).dot(forward);
+            let d: Vec<f64> = triangle.iter().map(|v| depth(*v)).collect();
+            // 단면에서는 절단면 뒤쪽만 보인다.
+            if length.is_some() && d.iter().all(|d| *d < -1.0) {
+                continue;
+            }
+            let flat: Vec<DVec2> = triangle.iter().map(|v| DVec2::new((v.truncate() - origin).dot(right), v.z)).collect();
+            if (flat[1] - flat[0]).perp_dot(flat[2] - flat[0]).abs() < 1.0 {
+                continue;
+            }
+            let mut n = (triangle[1] - triangle[0]).cross(triangle[2] - triangle[0]).normalize();
+            if n.to_array().into_iter().find(|v| v.abs() > 1e-3).is_some_and(|v| v < 0.0) {
+                n = -n;
+            }
+            let key = [(n.x * 1000.0).round() as i64, (n.y * 1000.0).round() as i64, (n.z * 1000.0).round() as i64, n.dot(triangle[0]).round() as i64];
+            let group = planes.entry(key).or_default();
+            group.0 += d.iter().sum::<f64>() / 3.0;
+            group.1.push(flat);
+        }
+    }
+    let mut groups: Vec<(f64, Vec<Vec<DVec2>>)> = planes.into_values().map(|(sum, f)| (sum / f.len() as f64, f)).collect();
+    groups.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = Vec::new();
+    for (_, faces) in groups {
+        let edges: Vec<(DVec2, DVec2)> = faces.iter().flat_map(|f| (0..3).map(|k| (f[k], f[(k + 1) % 3]))).collect();
+        out.extend(faces.into_iter().map(|f| Prim::Polygon(f, Some(1.0 + 1e-9))));
+        out.extend(outline(&edges).into_iter().map(|(a, b)| Prim::Line(a, b, 0.18)));
+    }
+    if let Some(length) = length {
+        for s in p.prisms() {
+            for quad in crate::docs::cut_quads(&s, origin, right) {
+                out.push(Prim::Polygon(quad.iter().map(|(t, z)| DVec2::new(*t, *z)).collect(), Some(0.6)));
+            }
+        }
+        for prim in &mut out {
+            match prim {
+                Prim::Polygon(v, _) => v.iter_mut().for_each(|q| q.x = q.x.clamp(0.0, length)),
+                Prim::Line(a, b, _) => (a.x, b.x) = (a.x.clamp(0.0, length), b.x.clamp(0.0, length)),
+                Prim::Text(..) => {}
+            }
+        }
+    }
+    for l in &p.levels {
+        let xs = out.iter().flat_map(|q| match q { Prim::Polygon(v, _) => v.clone(), _ => vec![] });
+        let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v.x), hi.max(v.x)));
+        if lo < hi {
+            out.push(Prim::Line(DVec2::new(lo - 500.0, l.elevation), DVec2::new(hi + 1500.0, l.elevation), 0.1));
+            out.push(Prim::Text(DVec2::new(hi + 2200.0, l.elevation), 2.5, format!("{} {:.0}", l.name, l.elevation)));
+        }
+    }
+    out
+}
+
+/// 배치한 뷰가 차지하는 모델 좌표 범위의 중심
+fn center(drawing: &[Prim]) -> DVec2 {
+    let (mut lo, mut hi) = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
+    for prim in drawing {
+        if let Prim::Polygon(v, _) = prim {
+            for p in v {
+                (lo, hi) = (lo.min(*p), hi.max(*p));
+            }
+        }
+    }
+    if lo.x > hi.x { DVec2::ZERO } else { (lo + hi) / 2.0 }
+}
+
+pub fn view_title(p: &Project, view: SheetView) -> String {
+    match view {
+        SheetView::Plan(l) => format!("Plan - {}", p.level(l).map_or("?", |l| &l.name)),
+        SheetView::Elevation(i) => ["South", "East", "North", "West"][i % 4].to_string() + " Elevation",
+        SheetView::Section(id) => p.sections.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| s.name.clone()),
+    }
+}
+
+/// 시트 전체의 그림. 두 번째 값은 배치한 뷰마다의 영역(마우스로 옮길 때 사용).
+pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
+    let size = sheet.size();
+    let rect = |a: DVec2, b: DVec2| vec![a, DVec2::new(b.x, a.y), b, DVec2::new(a.x, b.y)];
+    let mut out = vec![Prim::Polygon(rect(DVec2::splat(10.0), size - DVec2::splat(10.0)), None)];
+    // 표제란
+    let block = DVec2::new(size.x - 110.0, 10.0);
+    out.push(Prim::Polygon(rect(block, DVec2::new(size.x - 10.0, 40.0)), None));
+    for (y, h, text) in [(32.0, 5.0, format!("{}  {}", sheet.number, sheet.name)), (22.0, 3.5, p.name.clone()), (15.0, 3.0, "Giteul".to_string())] {
+        out.push(Prim::Text(DVec2::new(size.x - 60.0, y), h, text));
+    }
+    let mut boxes = Vec::new();
+    for v in &sheet.viewports {
+        let drawing = view_drawing(p, v.view);
+        let middle = center(&drawing);
+        let place = |q: DVec2| v.position + (q - middle) / v.scale;
+        let (mut lo, mut hi) = (v.position, v.position);
+        for prim in drawing {
+            out.push(match prim {
+                Prim::Polygon(q, fill) => {
+                    let q: Vec<DVec2> = q.into_iter().map(place).collect();
+                    for p in &q {
+                        (lo, hi) = (lo.min(*p), hi.max(*p));
+                    }
+                    Prim::Polygon(q, fill)
+                }
+                Prim::Line(a, b, w) => Prim::Line(place(a), place(b), w),
+                Prim::Text(at, h, t) => Prim::Text(place(at), h, t),
+            });
+        }
+        out.push(Prim::Text(DVec2::new((lo.x + hi.x) / 2.0, lo.y - 8.0), 3.5, format!("{}  1:{:.0}", view_title(p, v.view), v.scale)));
+        boxes.push((lo, hi));
+    }
+    (out, boxes)
+}
+
+/// 한 쪽짜리 PDF. 글꼴은 Helvetica라서 영문·숫자만 나온다.
+pub fn pdf(prims: &[Prim], size: DVec2) -> Vec<u8> {
+    const PT: f64 = 72.0 / 25.4;
+    let mut c = String::from("1 J 1 j\n");
+    let xy = |p: DVec2| format!("{:.2} {:.2}", p.x * PT, p.y * PT);
+    for prim in prims {
+        match prim {
+            Prim::Polygon(v, fill) => {
+                let Some(first) = v.first() else { continue };
+                c += &format!("{} m ", xy(*first));
+                for p in &v[1..] {
+                    c += &format!("{} l ", xy(*p));
+                }
+                match fill {
+                    // 1보다 큰 값은 외곽선 없이 칠하기만 한다.
+                    Some(g) if *g > 1.0 => c += "h 1 g f\n",
+                    Some(g) => c += &format!("h {g:.2} g 0 G {:.2} w B\n", 0.25 * PT),
+                    None => c += &format!("h 0 G {:.2} w S\n", 0.35 * PT),
+                }
+            }
+            Prim::Line(a, b, w) => c += &format!("0 G {:.2} w {} m {} l S\n", w * PT, xy(*a), xy(*b)),
+            Prim::Text(at, h, t) => {
+                let font = h * PT * 1.4;
+                let text: String = t.chars().map(|ch| match ch {
+                    '(' | ')' | '\\' => format!("\\{ch}"),
+                    ch if ch.is_ascii() && !ch.is_control() => ch.to_string(),
+                    _ => "?".into(),
+                }).collect();
+                let width = t.chars().count() as f64 * font * 0.5;
+                c += &format!("BT 0 g /F1 {font:.2} Tf {:.2} {:.2} Td ({text}) Tj ET\n", at.x * PT - width / 2.0, at.y * PT - font * 0.35);
+            }
+        }
+    }
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", size.x * PT, size.y * PT),
+        format!("<< /Length {} >>\nstream\n{c}endstream", c.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let xref = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for o in offsets {
+        out += &format!("{o:010} 00000 n \n");
+    }
+    out += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1);
+    out.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sheet_exports_to_pdf() {
+        let mut p = crate::sample_project();
+        let level = p.levels[0].id;
+        let id = p.add_sheet();
+        let sheet = p.sheets.iter_mut().find(|s| s.id == id).unwrap();
+        sheet.viewports.push(Viewport { view: SheetView::Plan(level), position: DVec2::new(120.0, 180.0), scale: 100.0 });
+        sheet.viewports.push(Viewport { view: SheetView::Elevation(0), position: DVec2::new(300.0, 180.0), scale: 100.0 });
+        let sheet = sheet.clone();
+        let (prims, boxes) = compose(&p, &sheet);
+        // 8000mm 벽은 1:100에서 80mm 남짓
+        assert!((boxes[0].1.x - boxes[0].0.x - 82.0).abs() < 10.0);
+        let file = pdf(&prims, sheet.size());
+        assert!(file.starts_with(b"%PDF") && file.ends_with(b"%%EOF\n"));
+        std::fs::write(std::env::temp_dir().join("giteul_sheet.pdf"), file).unwrap();
+    }
+}

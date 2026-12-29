@@ -48,6 +48,122 @@ impl App {
         Some(cam)
     }
 
+    pub(crate) fn sheet_properties(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(mut s) = self.project.sheets.iter().find(|s| s.id == id).cloned() else { return };
+        let mut views: Vec<SheetView> = self.project.levels.iter().map(|l| SheetView::Plan(l.id)).collect();
+        views.extend((0..4).map(SheetView::Elevation));
+        views.extend(self.project.sections.iter().map(|x| SheetView::Section(x.id)));
+        ui.horizontal(|ui| {
+            ui.label(tr("Number", "번호"));
+            ui.text_edit_singleline(&mut s.number);
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Name", "이름"));
+            ui.text_edit_singleline(&mut s.name);
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Paper", "용지"));
+            ui.selectable_value(&mut s.large, false, "A3");
+            ui.selectable_value(&mut s.large, true, "A1");
+        });
+        ui.menu_button(tr("Add View", "뷰 추가"), |ui| {
+            for v in views {
+                if ui.button(sheet::view_title(&self.project, v)).clicked() {
+                    let position = s.size() / 2.0;
+                    s.viewports.push(Viewport { view: v, position, scale: 100.0 });
+                    ui.close();
+                }
+            }
+        });
+        let mut remove = None;
+        for (i, v) in s.viewports.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(sheet::view_title(&self.project, v.view));
+                ui.add(egui::DragValue::new(&mut v.scale).range(1.0..=2000.0).prefix("1:"));
+                if ui.button("×").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            s.viewports.remove(i);
+        }
+        if ui.button(tr("Export PDF…", "PDF 내보내기…")).clicked() {
+            if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", s.number)).save_file() {
+                let (prims, _) = sheet::compose(&self.project, &s);
+                self.message = match std::fs::write(&path, sheet::pdf(&prims, s.size())) {
+                    Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
+                    Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
+                };
+            }
+        }
+        if ui.button(tr("Delete Sheet", "시트 삭제")).clicked() {
+            self.edit(|p| p.sheets.retain(|x| x.id != id));
+            self.drop_missing_views();
+            return;
+        }
+        self.edit(|p| {
+            if let Some(old) = p.sheets.iter_mut().find(|o| o.id == id) {
+                *old = s;
+            }
+        });
+    }
+
+    /// 종이 위에 시트를 그린다. 배치한 뷰는 끌어서 옮긴다.
+    pub(crate) fn sheet_view(&mut self, ui: &mut egui::Ui, id: u64) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let Some(s) = self.project.sheets.iter().find(|s| s.id == id).cloned() else { return };
+        let size = s.size();
+        let zoom = (rect.width() as f64 / size.x).min(rect.height() as f64 / size.y) * 0.96;
+        let middle = rect.center();
+        let at = |p: DVec2| Pos2::new(middle.x + ((p.x - size.x / 2.0) * zoom) as f32, middle.y - ((p.y - size.y / 2.0) * zoom) as f32);
+        let back = |q: Pos2| DVec2::new((q.x - middle.x) as f64 / zoom + size.x / 2.0, (middle.y - q.y) as f64 / zoom + size.y / 2.0);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(Rect::from_two_pos(at(DVec2::ZERO), at(size)), 4.0, Color32::WHITE);
+        let (prims, boxes) = sheet::compose(&self.project, &s);
+        for prim in &prims {
+            match prim {
+                sheet::Prim::Polygon(v, fill) => {
+                    let points: Vec<Pos2> = v.iter().map(|p| at(*p)).collect();
+                    match fill {
+                        Some(g) if *g > 1.0 => { painter.add(Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE)); }
+                        Some(g) => {
+                            let gray = Color32::from_gray((g * 255.0) as u8);
+                            // 오목할 수 있으므로 삼각형으로 나누어 칠한다.
+                            for t in triangulate(v) {
+                                painter.add(Shape::convex_polygon(t.iter().map(|p| at(*p)).collect(), gray, Stroke::NONE));
+                            }
+                            painter.add(Shape::closed_line(points, Stroke::new(1.0, Color32::BLACK)));
+                        }
+                        None => { painter.add(Shape::closed_line(points, Stroke::new(1.0, Color32::BLACK))); }
+                    }
+                }
+                sheet::Prim::Line(a, b, w) => { painter.line_segment([at(*a), at(*b)], Stroke::new((w * zoom).max(0.5) as f32, Color32::BLACK)); }
+                sheet::Prim::Text(p, h, t) => { painter.text(at(*p), Align2::CENTER_CENTER, t, FontId::proportional((h * zoom * 1.3).max(6.0) as f32), Color32::BLACK); }
+            }
+        }
+        if response.drag_started() {
+            self.dragged = ui.input(|i| i.pointer.press_origin()).map(back)
+                .and_then(|p| boxes.iter().position(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
+        }
+        if let Some(i) = self.dragged {
+            if let Some((lo, hi)) = boxes.get(i) {
+                painter.rect_stroke(Rect::from_two_pos(at(*lo), at(*hi)), 0.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Outside);
+            }
+            let delta = response.drag_delta();
+            if delta != egui::Vec2::ZERO {
+                self.edit(|p| {
+                    if let Some(v) = p.sheets.iter_mut().find(|o| o.id == id).and_then(|o| o.viewports.get_mut(i)) {
+                        v.position += DVec2::new(delta.x as f64, -delta.y as f64) / zoom;
+                    }
+                });
+            }
+            if response.drag_stopped() {
+                self.dragged = None;
+            }
+        }
+    }
+
     /// 평면의 치수와 룸
     pub(crate) fn annotations(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
         for r in self.project.rooms.iter().filter(|r| r.level == level) {

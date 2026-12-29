@@ -143,6 +143,8 @@ pub struct Project {
     pub dimensions: Vec<Dimension>,
     #[serde(default)]
     pub rooms: Vec<Room>,
+    #[serde(default)]
+    pub sheets: Vec<Sheet>,
 }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
@@ -165,6 +167,25 @@ impl Dimension {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Room { pub id: u64, pub level: u64, pub name: String, pub position: DVec2 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum SheetView { Plan(u64), Elevation(usize), Section(u64) }
+
+/// 시트에 배치한 뷰. position은 뷰 중심의 종이 위 좌표(mm), scale은 축척의 분모.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Viewport { pub view: SheetView, pub position: DVec2, pub scale: f64 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Sheet {
+    pub id: u64, pub number: String, pub name: String,
+    /// A1이면 true, 아니면 A3
+    pub large: bool,
+    pub viewports: Vec<Viewport>,
+}
+
+impl Sheet {
+    pub fn size(&self) -> DVec2 { if self.large { DVec2::new(841.0, 594.0) } else { DVec2::new(420.0, 297.0) } }
+}
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
@@ -349,7 +370,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -436,6 +457,13 @@ impl Project {
         let id = self.take_id();
         let n = (1..).find(|n| !self.sections.iter().any(|s| s.name == format!("Section {n}"))).unwrap_or(1);
         self.sections.push(Section { id, name: format!("Section {n}"), a, b });
+        id
+    }
+
+    pub fn add_sheet(&mut self) -> u64 {
+        let id = self.take_id();
+        let n = (1..).find(|n| !self.sheets.iter().any(|s| s.number == format!("A{}", 100 + n))).unwrap_or(1);
+        self.sheets.push(Sheet { id, number: format!("A{}", 100 + n), name: "Sheet".into(), large: false, viewports: vec![] });
         id
     }
 

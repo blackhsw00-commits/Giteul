@@ -12,6 +12,7 @@ mod schedule;
 mod roof;
 mod annotate;
 mod modify;
+mod sheet;
 mod view;
 
 use crate::i18n::{tr, trf};
@@ -155,7 +156,7 @@ fn model_checks() -> Vec<Check> {
 // ---------------------------------------------------------------- 상태
 
 #[derive(Clone, Copy, PartialEq)]
-enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule }
+enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset }
@@ -186,7 +187,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
+enum Action { New, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -231,6 +232,8 @@ struct App {
     cam3: Camera3D,
     elev: [Camera3D; 4],
     cam_section: std::collections::HashMap<u64, Camera3D>,
+    /// 시트에서 끌고 있는 뷰의 번호
+    dragged: Option<usize>,
     need_fit: bool,
     box_start: Option<Pos2>,
     dim_edit: Option<String>,
@@ -291,6 +294,7 @@ impl App {
             cam3: Camera3D::new(),
             elev: [0, 1, 2, 3].map(Camera3D::elevation),
             cam_section: Default::default(),
+            dragged: None,
             need_fit: auto_exit,
             box_start: None,
             dim_edit: None,
@@ -467,6 +471,10 @@ impl App {
                     }
                 }
             }
+            Action::NewSheet => {
+                let id = self.edit(Project::add_sheet);
+                self.open_view(ViewId::Sheet(id));
+            }
             Action::Sample => {
                 if self.confirm_discard() {
                     self.replace_project(sample_project(), None);
@@ -558,6 +566,7 @@ impl App {
         self.tabs.retain(|v| match v {
             ViewId::Plan(l) => project.level(*l).is_some(),
             ViewId::Section(id) => project.sections.iter().any(|s| s.id == *id),
+            ViewId::Sheet(id) => project.sheets.iter().any(|s| s.id == *id),
             _ => true,
         });
         if !self.tabs.contains(&self.view) {
@@ -1743,6 +1752,9 @@ impl App {
                     tool_button(ui, Tool::Dimension, actions);
                     tool_button(ui, Tool::Room, actions);
                     tool_button(ui, Tool::Section, actions);
+                    if theme::tool(ui, false, tr("New Sheet", "새 시트")).clicked() {
+                        actions.push(Action::NewSheet);
+                    }
                     if theme::tool(ui, false, tr("3D View", "3D 뷰")).clicked() {
                         actions.push(Action::OpenView(ViewId::ThreeD));
                     }
@@ -2134,6 +2146,9 @@ impl App {
             });
             return;
         }
+        if let ViewId::Sheet(id) = self.view {
+            self.sheet_properties(ui, id);
+        }
         // 선택이 없으면 현재 뷰의 특성
         if let ViewId::Plan(level) = self.view {
             if let Some(mut l) = self.project.level(level).cloned() {
@@ -2164,6 +2179,7 @@ impl App {
             ViewId::Section(id) => self.project.sections.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| s.name.clone()),
             ViewId::Schedule(c) => trf!("Schedule: {}", "일람표: {}", c.label()),
             ViewId::RoomSchedule => tr("Schedule: Rooms", "일람표: 룸").into(),
+            ViewId::Sheet(id) => self.project.sheets.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| format!("{} {}", s.number, s.name)),
         }
     }
 
@@ -2194,6 +2210,11 @@ impl App {
             item(ui, ViewId::RoomSchedule, tr("Room", "룸").into());
             for c in Category::ALL {
                 item(ui, ViewId::Schedule(c), c.label().into());
+            }
+        });
+        egui::CollapsingHeader::new(tr("Sheets", "시트")).default_open(true).show(ui, |ui| {
+            for x in &self.project.sheets {
+                item(ui, ViewId::Sheet(x.id), format!("{} {}", x.number, x.name));
             }
         });
         ui.collapsing(tr("Family", "패밀리"), |ui| {
@@ -2394,6 +2415,7 @@ impl eframe::App for App {
             match self.view {
                 ViewId::Plan(level) => self.plan_view(ui, level),
                 ViewId::Schedule(_) | ViewId::RoomSchedule => self.schedule_view(ui),
+                ViewId::Sheet(id) => self.sheet_view(ui, id),
                 v => self.model_view(ui, v),
             }
         });
