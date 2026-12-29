@@ -37,6 +37,7 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         Floor | Roof | Pad => vec![tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
         Component => vec![tr("Height Offset (mm)", "높이 간격띄우기 (mm)")],
         Column => vec![tr("Height (mm)", "높이 (mm)"), tr("Volume (m³)", "체적 (m³)")],
+        Railing => vec![tr("Length (mm)", "길이 (mm)")],
         Stair => vec![tr("Risers", "챌판 수"), tr("Riser (mm)", "챌판 높이 (mm)"), tr("Tread (mm)", "디딤판 (mm)")],
     });
     // 합계를 내는 열
@@ -76,6 +77,7 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                 row.extend([level(*l), mm(p.rise(*l))]);
                 add(&mut row, volume(e.id));
             }
+            Kind::Railing { level: l, points, .. } => row.extend([level(*l), mm(points.windows(2).map(|w| w[0].distance(w[1])).sum())]),
             Kind::Stair { level: l, .. } => {
                 let (n, riser) = p.stair_steps(*l);
                 row.extend([level(*l), n.to_string(), format!("{riser:.1}"), mm(TREAD)]);

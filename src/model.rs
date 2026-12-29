@@ -19,16 +19,16 @@ const JOIN_TOL: f64 = 1.0;
 const UNDO_LIMIT: usize = 200;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad, Column, Stair }
+pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad, Column, Stair, Railing }
 
 impl Category {
-    pub const ALL: [Category; 9] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad, Category::Column, Category::Stair];
+    pub const ALL: [Category; 10] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad, Category::Column, Category::Stair, Category::Railing];
     /// 파일 내보내기에 쓰는 이름
     pub fn english(self) -> &'static str {
-        match self { Self::Wall => "Wall", Self::Door => "Door", Self::Window => "Window", Self::Floor => "Floor", Self::Roof => "Roof", Self::Pad => "Pad", Self::Component => "Component", Self::Column => "Column", Self::Stair => "Stair" }
+        match self { Self::Wall => "Wall", Self::Door => "Door", Self::Window => "Window", Self::Floor => "Floor", Self::Roof => "Roof", Self::Pad => "Pad", Self::Component => "Component", Self::Column => "Column", Self::Stair => "Stair", Self::Railing => "Railing" }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Column => tr("Column", "기둥"), Self::Stair => tr("Stair", "계단"), Self::Component => tr("Furniture/Generic", "가구·일반") }
+        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Column => tr("Column", "기둥"), Self::Stair => tr("Stair", "계단"), Self::Railing => tr("Railing", "난간"), Self::Component => tr("Furniture/Generic", "가구·일반") }
     }
 }
 
@@ -106,7 +106,14 @@ pub enum Kind {
     /// 기둥: 레벨에서 바로 위 레벨까지
     Column { level: u64, offset: f64, position: DVec2, angle: f64 },
     /// 직선 계단: start에서 end 방향으로 바로 위 레벨까지 오른다.
-    Stair { level: u64, offset: f64, start: DVec2, end: DVec2 },
+    Stair {
+        level: u64, offset: f64, start: DVec2, end: DVec2,
+        /// end 다음에 이어지는 꺾임 점. 꺾이는 곳에는 참이 생긴다.
+        #[serde(default)]
+        turns: Vec<DVec2>,
+    },
+    /// 열린 경로를 따라가는 난간
+    Railing { level: u64, offset: f64, points: Vec<DVec2> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -136,7 +143,12 @@ pub struct Project {
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Dimension { pub id: u64, pub level: u64, pub a: DVec2, pub b: DVec2, pub place: DVec2 }
+pub struct Dimension {
+    pub id: u64, pub level: u64, pub a: DVec2, pub b: DVec2, pub place: DVec2,
+    /// 잰 점이 붙은 객체와 점 번호. 객체가 움직이면 치수도 따라간다.
+    #[serde(default)]
+    pub anchors: [Option<(u64, u8)>; 2],
+}
 
 impl Dimension {
     /// 치수선의 두 끝
@@ -377,6 +389,45 @@ impl Project {
         id
     }
 
+    /// 치수를 붙일 수 있는 점: 벽·그리드의 양 끝, 기둥·구성요소의 위치
+    fn anchor_points(&self) -> Vec<((u64, u8), DVec2)> {
+        let mut out = Vec::new();
+        for e in &self.elements {
+            match e.kind {
+                Kind::Wall { a, b, .. } => out.extend([((e.id, 0), a), ((e.id, 1), b)]),
+                Kind::Column { position, .. } | Kind::Component { position, .. } => out.push(((e.id, 0), position)),
+                _ => {}
+            }
+        }
+        for g in &self.grids {
+            out.extend([((g.id, 0), g.a), ((g.id, 1), g.b)]);
+        }
+        out
+    }
+
+    pub fn anchor_at(&self, p: DVec2) -> Option<(u64, u8)> {
+        self.anchor_points().into_iter().find(|x| x.1.distance(p) < 1.0).map(|x| x.0)
+    }
+
+    /// 연결된 치수의 측정점을 현재 객체 위치로 맞춘다.
+    pub fn update_dimensions(&mut self) {
+        if self.dimensions.is_empty() {
+            return;
+        }
+        let points = self.anchor_points();
+        let at = |anchor: Option<(u64, u8)>| anchor.and_then(|a| points.iter().find(|x| x.0 == a)).map(|x| x.1);
+        for d in &mut self.dimensions {
+            if let Some(p) = at(d.anchors[0]) {
+                // 치수선은 측정점과 함께 움직인다.
+                d.place += p - d.a;
+                d.a = p;
+            }
+            if let Some(p) = at(d.anchors[1]) {
+                d.b = p;
+            }
+        }
+    }
+
     pub fn add_section(&mut self, a: DVec2, b: DVec2) -> u64 {
         let id = self.take_id();
         let n = (1..).find(|n| !self.sections.iter().any(|s| s.name == format!("Section {n}"))).unwrap_or(1);
@@ -581,7 +632,7 @@ impl Project {
                     let bottom = self.elevation(*level) + offset;
                     out.push(Prism::new(e.id, category, points.clone(), bottom, bottom + t.thickness));
                     // 처마판 위에 경사면을 쌓는다. 볼록하지 않은 경계는 평지붕으로 남는다.
-                    for (low, high, z0, z1) in roof::sloped(points, *slope, gables).unwrap_or_default() {
+                    for (low, high, z0, z1) in roof::build(points, *slope, gables).unwrap_or_default() {
                         let base = bottom + t.thickness;
                         out.push(Prism { top: Some(high), ..Prism::new(e.id, category, low, base + z0, base + z1) });
                     }
@@ -600,15 +651,27 @@ impl Project {
                         out.push(Prism::new(e.id, category, vec![*position - w - d, *position + w - d, *position + w + d, *position - w + d], z0, z1));
                     }
                 }
-                Kind::Stair { level, offset, start, end } => {
+                Kind::Stair { level, offset, start, end, turns } => {
                     let z0 = self.elevation(*level) + offset;
-                    let (steps, riser) = self.stair_steps(*level);
-                    let dir = (*end - *start).normalize_or(DVec2::X);
-                    let side = dir.perp() * (t.width / 2.0);
-                    // 마지막 챌판은 위층 바닥이 받는다.
-                    for i in 0..steps - 1 {
-                        let (a, b) = (*start + dir * (TREAD * i as f64), *start + dir * (TREAD * (i + 1) as f64));
-                        out.push(Prism::new(e.id, category, vec![a - side, b - side, b + side, a + side], z0, z0 + riser * (i + 1) as f64));
+                    let path: Vec<DVec2> = [*start, *end].into_iter().chain(turns.iter().copied()).collect();
+                    for (poly, rise) in self.stair_parts(*level, &path, t.width) {
+                        out.push(Prism::new(e.id, category, poly, z0, z0 + rise));
+                    }
+                }
+                Kind::Railing { level, offset, points } => {
+                    let z = self.elevation(*level) + offset;
+                    let square = |c: DVec2, x: DVec2, half_x: f64| {
+                        let (u, v) = (x * half_x, x.perp() * 25.0);
+                        vec![c - u - v, c + u - v, c + u + v, c - u + v]
+                    };
+                    for w in points.windows(2) {
+                        let (dir, length) = ((w[1] - w[0]).normalize_or(DVec2::X), w[0].distance(w[1]));
+                        out.push(Prism::new(e.id, category, square((w[0] + w[1]) / 2.0, dir, length / 2.0), z + 1050.0, z + 1100.0));
+                        // 1m를 넘지 않는 간격의 기둥
+                        let n = (length / 1000.0).ceil().max(1.0) as usize;
+                        for i in 0..=n {
+                            out.push(Prism::new(e.id, category, square(w[0] + dir * (length * i as f64 / n as f64), dir, 25.0), z, z + 1050.0));
+                        }
                     }
                 }
                 Kind::Pad { level, offset, points } => {
@@ -637,6 +700,38 @@ impl Project {
         (n, rise / n as f64)
     }
 
+    /// 계단을 이루는 (평면 다각형, 바닥에서 윗면까지 높이). 마지막 챌판은 위층 바닥이 받는다.
+    pub fn stair_parts(&self, level: u64, path: &[DVec2], width: f64) -> Vec<(Vec<DVec2>, f64)> {
+        let (steps, riser) = self.stair_steps(level);
+        let half = width / 2.0;
+        let quad = |a: DVec2, b: DVec2, side: DVec2| vec![a - side, b - side, b + side, a + side];
+        let mut out = Vec::new();
+        let mut used = 0;
+        let count = path.len().saturating_sub(1);
+        for i in 0..count {
+            if used >= steps - 1 {
+                break;
+            }
+            let dir = (path[i + 1] - path[i]).normalize_or(DVec2::X);
+            let side = dir.perp() * half;
+            let last = i + 1 == count;
+            // 참이 차지하는 길이를 빼고 디딤판을 놓는다.
+            let from = path[i] + dir * if i == 0 { 0.0 } else { half };
+            let room = path[i].distance(path[i + 1]) - if i == 0 { 0.0 } else { half } - half;
+            let treads = if last { steps - 1 - used } else { ((room / TREAD).floor().max(0.0) as usize).min(steps - 1 - used) };
+            for k in 0..treads {
+                let (a, b) = (from + dir * (TREAD * k as f64), from + dir * (TREAD * (k + 1) as f64));
+                out.push((quad(a, b, side), riser * (used + k + 1) as f64));
+            }
+            used += treads;
+            if !last && used < steps - 1 {
+                used += 1;
+                out.push((quad(path[i + 1] - dir * half, path[i + 1] + dir * half, side), riser * used as f64));
+            }
+        }
+        out
+    }
+
     /// 이전 버전 파일에 없는 기본 유형을 넣는다.
     pub fn ensure_types(&mut self) {
         for (category, family, name, t, width) in [
@@ -644,6 +739,7 @@ impl Project {
             (Category::Column, "Rectangular Column", "400 x 400", 400.0, 400.0),
             (Category::Column, ROUND_COLUMN, "400 dia", 400.0, 400.0),
             (Category::Stair, "Stair", "Width 1200", 0.0, 1200.0),
+            (Category::Railing, "Railing", "1100mm", 0.0, 0.0),
         ] {
             if !self.types.iter().any(|x| x.category == category && x.family == family) {
                 let id = self.take_id();
@@ -822,7 +918,11 @@ impl Project {
                     if mirrored { *bulge = -*bulge; }
                 }
                 Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
-                Kind::Stair { start, end, .. } if ids.contains(&e.id) => (*start, *end) = (f(*start), f(*end)),
+                Kind::Stair { start, end, turns, .. } if ids.contains(&e.id) => {
+                    (*start, *end) = (f(*start), f(*end));
+                    turns.iter_mut().for_each(|p| *p = f(*p));
+                }
+                Kind::Railing { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
                 // 대칭하면 벽의 왼쪽과 오른쪽이 바뀌므로 방향도 뒤집는다.
                 Kind::Opening { host, flip, .. } if mirrored && ids.contains(host) => *flip = !*flip,
                 Kind::Component { position, angle, .. } | Kind::Column { position, angle, .. } if ids.contains(&e.id) => {

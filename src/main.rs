@@ -157,21 +157,21 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Dimension, Room, Move, Copy, Rotate, Mirror }
+enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
-            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
+            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Railing => tr("Railing (RL)", "난간 (RL)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
             Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"),
         }
     }
     fn category(self) -> Option<Category> {
         match self {
             Self::Wall => Some(Category::Wall), Self::Door => Some(Category::Door), Self::Window => Some(Category::Window),
-            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), Self::Pad => Some(Category::Pad), Self::Column => Some(Category::Column), Self::Stair => Some(Category::Stair), _ => None,
+            Self::Floor => Some(Category::Floor), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), Self::Pad => Some(Category::Pad), Self::Column => Some(Category::Column), Self::Stair => Some(Category::Stair), Self::Railing => Some(Category::Railing), _ => None,
         }
     }
 }
@@ -195,7 +195,7 @@ struct App {
     path: Option<PathBuf>,
     tool: Tool,
     selection: Vec<u64>,
-    chosen: [u64; 9],
+    chosen: [u64; 10],
     tab: Tab,
     brush: Brush,
     brush_radius: f64,
@@ -214,6 +214,8 @@ struct App {
     in_editor: bool,
     location: LocationLine,
     wall_height: Option<f64>,
+    /// 꺾인 계단을 그리는 중인지
+    turned_stair: bool,
     points: Vec<DVec2>,
     typed: String,
     keys: String,
@@ -256,7 +258,7 @@ impl App {
             path: None,
             tool: Tool::Select,
             selection: vec![],
-            chosen: [0; 9],
+            chosen: [0; 10],
             tab: Tab::Architecture,
             brush: Brush::Raise,
             brush_radius: 8000.0,
@@ -270,6 +272,7 @@ impl App {
             editor: None,
             in_editor: false,
             location: LocationLine::Center,
+            turned_stair: false,
             wall_height: None,
             points: vec![],
             typed: String::new(),
@@ -315,7 +318,7 @@ impl App {
                 self.reset_types();
             }
         }
-        if let Some(c) = tool.category().filter(|c| matches!(c, Category::Pad | Category::Column | Category::Stair)) {
+        if let Some(c) = tool.category().filter(|c| matches!(c, Category::Pad | Category::Column | Category::Stair | Category::Railing)) {
             // 이전 버전에서 저장한 프로젝트에는 없는 유형이 있다.
             if self.project.types_of(c).next().is_none() {
                 self.edit(Project::ensure_types);
@@ -573,8 +576,28 @@ impl App {
         }
     }
 
+    /// 난간과 꺾인 계단처럼 열린 경로를 확정한다.
+    fn finish_path(&mut self, level: u64) {
+        if self.points.len() < 2 {
+            self.message = tr("Click at least two points", "두 점 이상 클릭하십시오").into();
+            return;
+        }
+        let points = std::mem::take(&mut self.points);
+        let type_id = self.chosen[self.tool.category().unwrap() as usize];
+        let kind = if self.tool == Tool::Railing {
+            Kind::Railing { level, offset: 0.0, points }
+        } else {
+            Kind::Stair { level, offset: 0.0, start: points[0], end: points[1], turns: points[2..].to_vec() }
+        };
+        self.edit(|p| p.add(type_id, kind));
+    }
+
     fn finish_sketch(&mut self) {
         let ViewId::Plan(level) = self.view else { return };
+        if self.tool == Tool::Railing || (self.tool == Tool::Stair && self.turned_stair) {
+            self.finish_path(level);
+            return;
+        }
         if !matches!(self.tool, Tool::Floor | Tool::Roof | Tool::Pad) {
             return;
         }
@@ -697,11 +720,21 @@ impl App {
                 let angle = self.angle;
                 self.edit(|pr| pr.add(type_id, Kind::Column { level, offset: 0.0, position: p, angle }));
             }
+            Tool::Railing => {
+                if last.is_none_or(|a| a.distance(p) >= 100.0) {
+                    self.points.push(p);
+                }
+            }
+            Tool::Stair if self.turned_stair => {
+                if last.is_none_or(|a| a.distance(p) >= 100.0) {
+                    self.points.push(p);
+                }
+            }
             Tool::Stair => {
                 if let Some(a) = last {
                     if a.distance(p) >= 100.0 {
                         let type_id = self.chosen[Category::Stair as usize];
-                        self.edit(|pr| pr.add(type_id, Kind::Stair { level, offset: 0.0, start: a, end: p }));
+                        self.edit(|pr| pr.add(type_id, Kind::Stair { level, offset: 0.0, start: a, end: p, turns: vec![] }));
                         self.points.clear();
                     }
                 } else {
@@ -746,7 +779,8 @@ impl App {
                     let (a, b) = (self.points[0], self.points[1]);
                     self.edit(|pr| {
                         let id = pr.take_id();
-                        pr.dimensions.push(Dimension { id, level, a, b, place: p });
+                        let anchors = [pr.anchor_at(a), pr.anchor_at(b)];
+                        pr.dimensions.push(Dimension { id, level, a, b, place: p, anchors });
                     });
                     self.points.clear();
                 }
@@ -823,6 +857,7 @@ impl App {
                 Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
                 Kind::Component { level: l, position, .. } | Kind::Column { level: l, position, .. } if *l == level => ends.push(*position),
                 Kind::Stair { level: l, start, .. } if *l == level => ends.push(*start),
+                Kind::Railing { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
                 _ => {}
             }
         }
@@ -877,7 +912,7 @@ impl App {
         }
         let prisms = self.project.prisms();
         for e in &self.project.elements {
-            if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } if l == level) && prisms.iter().any(|s| s.owner == e.id && point_in_polygon(p, &s.poly)) {
+            if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level) && prisms.iter().any(|s| s.owner == e.id && point_in_polygon(p, &s.poly)) {
                 return Some(e.id);
             }
         }
@@ -1014,6 +1049,7 @@ impl App {
                                 "CM" => Some(Action::SetTool(Tool::Component)),
                                 "CL" => Some(Action::SetTool(Tool::Column)),
                                 "ST" => Some(Action::SetTool(Tool::Stair)),
+                                "RL" => Some(Action::SetTool(Tool::Railing)),
                                 "DI" => Some(Action::SetTool(Tool::Dimension)),
                                 "RM" => Some(Action::SetTool(Tool::Room)),
                                 "MV" => Some(Action::SetTool(Tool::Move)),
@@ -1191,7 +1227,7 @@ impl App {
         // 가구 등 구성요소
         let prisms = self.project.prisms();
         for e in &self.project.elements {
-            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } if l == level) {
+            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level) {
                 continue;
             }
             for s in prisms.iter().filter(|s| s.owner == e.id) {
@@ -1202,16 +1238,26 @@ impl App {
                 painter.add(Shape::closed_line(points, Stroke::new(1.0, color(e.id))));
             }
             // 계단의 오르는 방향
-            if let Kind::Stair { start, end, .. } = e.kind {
+            if let Kind::Stair { start, end, ref turns, .. } = e.kind {
                 let dir = (end - start).normalize_or(DVec2::X);
                 let (steps, _) = self.project.stair_steps(level);
-                let tip = start + dir * (TREAD * (steps - 1) as f64);
                 let stroke = Stroke::new(1.0, color(e.id));
-                painter.line_segment([at(start), at(tip)], stroke);
+                // 마지막 구간의 끝이 화살표 위치
+                let (dir_tip, tip) = if turns.is_empty() {
+                    (dir, start + dir * (TREAD * (steps - 1) as f64))
+                } else {
+                    let path: Vec<DVec2> = [start, end].into_iter().chain(turns.iter().copied()).collect();
+                    ((path[path.len() - 1] - path[path.len() - 2]).normalize_or(dir), path[path.len() - 1])
+                };
+                for w in [start, end].into_iter().chain(turns.iter().copied()).collect::<Vec<_>>().windows(2) {
+                    let to = if turns.is_empty() { tip } else { w[1] };
+                    painter.line_segment([at(w[0]), at(to)], stroke);
+                }
+                let dir = dir_tip;
                 for side in [dir.perp(), -dir.perp()] {
                     painter.line_segment([at(tip), at(tip - dir * 250.0 + side * 120.0)], stroke);
                 }
-                painter.text(at(start - dir * 300.0), Align2::CENTER_CENTER, "UP", FontId::proportional(12.0), color(e.id));
+                painter.text(at(start - (end - start).normalize_or(DVec2::X) * 300.0), Align2::CENTER_CENTER, "UP", FontId::proportional(12.0), color(e.id));
             }
         }
 
@@ -1274,6 +1320,7 @@ impl App {
                             Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } => *l == level && inside(points),
                             Kind::Component { level: l, position, .. } | Kind::Column { level: l, position, .. } => *l == level && inside(&[*position]),
                             Kind::Stair { level: l, start, end, .. } => *l == level && inside(&[*start, *end]),
+                            Kind::Railing { level: l, points, .. } => *l == level && inside(points),
                             Kind::Opening { host, along, .. } => self.visible_wall(*host, elevation)
                                 && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.point(*along)])),
                         }).map(|e| e.id).collect();
@@ -1349,7 +1396,7 @@ impl App {
                         self.click_point(level, point);
                     }
                     if self.tool == Tool::Dimension && self.points.len() == 2 {
-                        self.draw_dimension(&painter, rect, &cam, &Dimension { id: 0, level, a: self.points[0], b: self.points[1], place: point }, BLUE);
+                        self.draw_dimension(&painter, rect, &cam, &Dimension { id: 0, level, a: self.points[0], b: self.points[1], place: point, anchors: [None; 2] }, BLUE);
                     }
                     let c = at(point);
                     painter.circle_stroke(c, 5.0, Stroke::new(1.5, BLUE));
@@ -1608,7 +1655,7 @@ impl App {
             };
             match self.tab {
                 Tab::Architecture => {
-                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Column, Tool::Stair, Tool::Component, Tool::Grid] {
+                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Column, Tool::Stair, Tool::Railing, Tool::Component, Tool::Grid] {
                         tool_button(ui, t, actions);
                     }
                     if theme::tool(ui, false, tr("Level (LL)", "레벨 (LL)")).clicked() {
@@ -1657,7 +1704,7 @@ impl App {
                     }
                 }
             }
-            if matches!(tool, Tool::Floor | Tool::Roof | Tool::Pad) {
+            if matches!(tool, Tool::Floor | Tool::Roof | Tool::Pad | Tool::Railing) || (tool == Tool::Stair && self.turned_stair) {
                 ui.add_space(24.0);
                 if ui.add(egui::Button::new(egui::RichText::new(tr("Finish", "완료")).color(Color32::WHITE)).fill(BLUE)).clicked() {
                     actions.push(Action::Finish);
@@ -1784,6 +1831,16 @@ impl App {
                 if self.draw != before {
                     self.points.clear();
                     self.arc_end = None;
+                }
+            }
+            if self.tool == Tool::Stair {
+                let before = self.turned_stair;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.turned_stair, false, tr("Straight", "직선"));
+                    ui.selectable_value(&mut self.turned_stair, true, tr("With landings", "꺾임 (참)"));
+                });
+                if before != self.turned_stair {
+                    self.points.clear();
                 }
             }
             if self.tool == Tool::Wall {
@@ -1930,6 +1987,11 @@ impl App {
                         }
                     });
                 }
+                Kind::Railing { level, offset, points } => {
+                    level_combo(ui, tr("Level", "레벨"), level);
+                    number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
+                    ui.label(trf!("Length: {:.0} mm", "길이: {:.0} mm", points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()));
+                }
                 Kind::Stair { level, offset, .. } => {
                     level_combo(ui, tr("Base Level", "베이스 레벨"), level);
                     number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
@@ -1944,8 +2006,8 @@ impl App {
                         ui.add(egui::DragValue::new(slope).range(0.0..=75.0).speed(0.5).suffix("°").update_while_editing(false));
                     });
                     if *slope > 0.0 {
-                        if roof::sloped(points, *slope, gables).is_none() {
-                            ui.label(tr("A sloped roof needs a convex boundary with at least one sloped edge on opposite sides.", "경사 지붕은 볼록한 경계와, 마주 보는 쪽의 경사 변이 필요합니다."));
+                        if roof::build(points, *slope, gables).is_none() {
+                            ui.label(tr("A sloped roof needs a convex or right-angled boundary with sloped edges on opposite sides.", "경사 지붕은 볼록하거나 직각으로 꺾인 경계와, 마주 보는 쪽의 경사 변이 필요합니다."));
                         }
                         ui.label(tr("Edges that define slope", "경사를 만드는 변"));
                         for i in 0..points.len() {
@@ -2072,6 +2134,8 @@ impl App {
             (Tool::Dimension, _) => tr("Click where to place the dimension line", "치수선 위치를 클릭하십시오"),
             (Tool::Room, _) => tr("Click inside walls to place a room / Esc: end", "벽 안쪽을 클릭해 룸을 배치하십시오 / Esc: 끝내기"),
             (Tool::Column, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
+            (Tool::Railing, _) => tr("Click path points, press Enter to finish", "경로 점을 클릭하고 Enter로 완료"),
+            (Tool::Stair, _) if self.turned_stair => tr("Click the bottom, then each corner and the top; press Enter", "시작점, 꺾이는 점, 끝점을 클릭하고 Enter"),
             (Tool::Stair, 0) => tr("Click the bottom of the stair", "계단 시작점(아래)을 클릭하십시오"),
             (Tool::Stair, _) => tr("Click the direction going up", "올라가는 방향을 클릭하십시오"),
             (Tool::Component, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
@@ -2230,6 +2294,10 @@ impl eframe::App for App {
         });
         for a in actions {
             self.apply(a);
+        }
+        // 객체가 움직였으면 연결된 치수를 맞춘다.
+        if !self.project.dimensions.is_empty() && self.project != self.saved {
+            self.project.update_dimensions();
         }
         // Revit처럼 객체를 선택하면 수정 탭을 연다.
         if before.is_empty() && !self.selection.is_empty() && self.tool == Tool::Select {

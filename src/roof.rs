@@ -88,6 +88,57 @@ pub fn sloped(points: &[DVec2], degrees: f64, gables: &[usize]) -> Option<Vec<Sl
     (!slabs.is_empty()).then_some(slabs)
 }
 
+/// 볼록한 경계는 `sloped`, 직각으로만 꺾인 오목한 경계는 안에 들어가는 큰 직사각형들의 지붕을 겹쳐 만든다.
+pub fn build(points: &[DVec2], degrees: f64, gables: &[usize]) -> Option<Vec<Slab>> {
+    if let Some(slabs) = sloped(points, degrees, gables) {
+        return Some(slabs);
+    }
+    let n = points.len();
+    let edges: Vec<(DVec2, DVec2)> = (0..n).map(|i| (points[i], points[(i + 1) % n])).collect();
+    if n < 6 || !(1.0..=75.0).contains(&degrees) || edges.iter().any(|(a, b)| (a.x - b.x).abs() > 1.0 && (a.y - b.y).abs() > 1.0) {
+        return None;
+    }
+    let axis = |values: Vec<f64>| {
+        let mut v = values;
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() <= 1.0);
+        v
+    };
+    let (xs, ys) = (axis(points.iter().map(|p| p.x).collect()), axis(points.iter().map(|p| p.y).collect()));
+    let inside = |i: usize, j: usize| crate::model::point_in_polygon(DVec2::new((xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0), points);
+    let full = |x0: usize, x1: usize, y0: usize, y1: usize| (x0..x1).all(|i| (y0..y1).all(|j| inside(i, j)));
+    let mut slabs = Vec::new();
+    for x0 in 0..xs.len() - 1 {
+        for x1 in x0 + 1..xs.len() {
+            for y0 in 0..ys.len() - 1 {
+                for y1 in y0 + 1..ys.len() {
+                    // 어느 방향으로도 더 키울 수 없는 직사각형만
+                    if !full(x0, x1, y0, y1)
+                        || (x0 > 0 && full(x0 - 1, x1, y0, y1)) || (x1 + 1 < xs.len() && full(x0, x1 + 1, y0, y1))
+                        || (y0 > 0 && full(x0, x1, y0 - 1, y1)) || (y1 + 1 < ys.len() && full(x0, x1, y0, y1 + 1))
+                    {
+                        continue;
+                    }
+                    let (l, r, b, t) = (xs[x0], xs[x1], ys[y0], ys[y1]);
+                    let rect = [DVec2::new(l, b), DVec2::new(r, b), DVec2::new(r, t), DVec2::new(l, t)];
+                    let ends: Vec<usize> = (0..4).filter(|&k| {
+                        let (p, q) = (rect[k], rect[(k + 1) % 4]);
+                        gables.iter().filter_map(|g| edges.get(*g)).any(|(a, c)| {
+                            if k % 2 == 0 {
+                                (a.y - p.y).abs() <= 1.0 && (c.y - p.y).abs() <= 1.0 && a.x.min(c.x) < p.x.max(q.x) && a.x.max(c.x) > p.x.min(q.x)
+                            } else {
+                                (a.x - p.x).abs() <= 1.0 && (c.x - p.x).abs() <= 1.0 && a.y.min(c.y) < p.y.max(q.y) && a.y.max(c.y) > p.y.min(q.y)
+                            }
+                        })
+                    }).collect();
+                    slabs.extend(sloped(&rect, degrees, &ends)?);
+                }
+            }
+        }
+    }
+    (!slabs.is_empty()).then_some(slabs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +165,14 @@ mod tests {
             assert!((height - 3000.0).abs() < 1e-6);
             assert!(top.iter().any(|p| p.x.abs() < 1e-6) && top.iter().any(|p| (p.x - 8000.0).abs() < 1e-6));
         }
+    }
+
+    #[test]
+    fn l_shaped_roof_is_built_from_rectangles() {
+        let l = [(0.0, 0.0), (8000.0, 0.0), (8000.0, 3000.0), (3000.0, 3000.0), (3000.0, 6000.0), (0.0, 6000.0)].map(|(x, y)| DVec2::new(x, y));
+        let slabs = build(&l, 45.0, &[]).unwrap();
+        let top = slabs.iter().map(|s| s.3).fold(0.0, f64::max);
+        assert!((top - 1500.0).abs() < 1e-6);
     }
 
     #[test]
