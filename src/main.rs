@@ -16,6 +16,7 @@ mod modify;
 mod clip;
 mod group;
 mod ifc;
+mod render;
 mod hole;
 mod sheet;
 mod view;
@@ -201,6 +202,7 @@ enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc,
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
 struct App {
+    render: Option<render::Window>,
     project: Project,
     saved: Project,
     history: History,
@@ -309,6 +311,7 @@ impl App {
             cam_section: Default::default(),
             dragged: None,
             hidden: Default::default(),
+            render: None,
             clipboard: None,
             need_fit: auto_exit,
             box_start: None,
@@ -1956,6 +1959,9 @@ impl App {
                     ui.selectable_value(&mut s.style, style, name(style));
                 }
             });
+            if !flat && ui.button(tr("Render…", "렌더링…")).clicked() {
+                self.render.get_or_insert_with(render::Window::new);
+            }
             if !flat {
                 ui.checkbox(&mut self.cam3.ortho, tr("Orthographic", "직교 투영"));
                 ui.checkbox(&mut s.shadows, tr("Shadows", "그림자"));
@@ -2737,6 +2743,12 @@ impl eframe::App for App {
         self.run_measure(&ctx, frame);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
+        if let Some(mut window) = self.render.take() {
+            let settings = self.project.view_settings.get("3d").copied().unwrap_or_default();
+            if window.show(&ctx, self.cam3, || render::Model::new(&self.project, &settings, &self.hidden)) {
+                self.render = Some(window);
+            }
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             if self.editor.as_mut().is_none_or(Editor::confirm_discard) && self.confirm_discard() {

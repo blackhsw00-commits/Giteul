@@ -261,7 +261,7 @@ pub fn init_gpu(state: &egui_wgpu::RenderState) {
     state.renderer.write().callback_resources.insert(gpu);
 }
 
-fn base_color(c: Category) -> [f32; 3] {
+pub fn base_color(c: Category) -> [f32; 3] {
     match c {
         Category::Wall => [0.82, 0.80, 0.76],
         Category::Door => [0.62, 0.45, 0.28],
