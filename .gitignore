@@ -1,0 +1,5 @@
+/target
+report.txt
+.DS_Store
+*.dwg
+*.dxf

@@ -1,0 +1,95 @@
+name: build
+
+# 일반 push는 요금이 싼 Linux 테스트만 실행하고, v로 시작하는 태그에서만 실행 파일을 만든다.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 50MB 초과 파일 검사
+        run: |
+          big=$(git ls-files -z | xargs -0 -I{} find "{}" -size +50M)
+          if [ -n "$big" ]; then echo "50MB 초과: $big"; exit 1; fi
+      - run: cargo test --locked
+
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: 실행 확인
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/giteul.exe out/Giteul.exe
+          $p = Start-Process out/Giteul.exe -ArgumentList "--auto-exit" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Output "90초 안에 끝나지 않음" }
+          if (Test-Path out/report.txt) { Get-Content -Encoding utf8 out/report.txt } else { Write-Output "report.txt 없음"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out/Giteul.exe, retention-days: 1 }
+
+  mac:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-apple-darwin
+      - run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: 앱 묶음 만들기
+        run: |
+          mkdir -p out/Giteul.app/Contents/MacOS
+          cp target/x86_64-apple-darwin/release/giteul out/Giteul.app/Contents/MacOS/Giteul
+          cat > out/Giteul.app/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>Giteul</string>
+          <key>CFBundleIdentifier</key><string>io.github.blackhsw00-commits.giteul</string>
+          <key>CFBundleName</key><string>Giteul</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
+          <key>LSMinimumSystemVersion</key><string>11.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          EOF
+          plutil -lint out/Giteul.app/Contents/Info.plist
+          codesign --force --sign - out/Giteul.app
+          lipo -archs out/Giteul.app/Contents/MacOS/Giteul
+          cd out && ditto -c -k --keepParent Giteul.app Giteul-mac-intel.zip
+      - name: 실행 확인 (서버 GPU 제한 때문에 실패해도 계속)
+        continue-on-error: true
+        run: |
+          out/Giteul.app/Contents/MacOS/Giteul --auto-exit & pid=$!
+          for i in $(seq 90); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          kill $pid 2>/dev/null || true
+          cat out/report.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: out/Giteul-mac-intel.zip, retention-days: 1 }
+
+  release:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" Giteul.exe Giteul-mac-intel.zip --repo "$GITHUB_REPOSITORY" --title "기틀 $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip"
+        env:
+          GH_TOKEN: ${{ github.token }}
