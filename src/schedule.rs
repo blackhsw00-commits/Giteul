@@ -40,6 +40,7 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         Railing => vec![tr("Length (mm)", "길이 (mm)")],
         Stair => vec![tr("Risers", "챌판 수"), tr("Riser (mm)", "챌판 높이 (mm)"), tr("Tread (mm)", "디딤판 (mm)")],
     });
+    headers.extend([tr("Mark", "마크"), tr("Comments", "주석")]);
     // 합계를 내는 열
     let summed: &[usize] = match category { Wall => &[2, 4, 5], Floor | Roof | Pad | Ceiling => &[2, 3], Column => &[3], _ => &[] };
     let mut sums = vec![0.0; headers.len()];
@@ -89,6 +90,8 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                 }
             }
         }
+        let remark = p.remarks.get(&e.id).cloned().unwrap_or_default();
+        row.extend([remark.mark, remark.comments]);
         rows.push((e.id, row));
     }
     let total = (0..headers.len()).map(|i| {

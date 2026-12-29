@@ -1,0 +1,82 @@
+//! 선택한 벽·그리드·선의 끝점을 끌어 옮기는 손잡이
+
+use crate::model::{Kind, Project};
+use crate::{view::Camera2D, App, ViewId};
+use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
+use glam::DVec2;
+
+impl Project {
+    /// 끌 수 있는 두 끝점 (직선 벽, 그리드, 단면선, 상세선, 참조 평면)
+    pub fn end_points(&self, id: u64) -> Option<[DVec2; 2]> {
+        if self.pinned.contains(&id) { return None; }
+        if let Some(g) = self.grids.iter().find(|g| g.id == id) { return Some([g.a, g.b]); }
+        if let Some(x) = self.sections.iter().find(|x| x.id == id) { return Some([x.a, x.b]); }
+        if let Some(l) = self.lines.iter().find(|l| l.id == id) { return Some([l.a, l.b]); }
+        match self.element(id)?.kind {
+            Kind::Wall { a, b, bulge, .. } if bulge == 0.0 => Some([a, b]),
+            _ => None,
+        }
+    }
+
+    pub fn move_end(&mut self, id: u64, end: usize, to: DVec2) {
+        let Some(mut points) = self.end_points(id) else { return };
+        points[end] = to;
+        let [a, b] = points;
+        if a.distance(b) < 10.0 { return; }
+        if let Some(g) = self.grids.iter_mut().find(|g| g.id == id) { (g.a, g.b) = (a, b); }
+        else if let Some(x) = self.sections.iter_mut().find(|x| x.id == id) { (x.a, x.b) = (a, b); }
+        else if let Some(l) = self.lines.iter_mut().find(|l| l.id == id) { (l.a, l.b) = (a, b); }
+        else { self.set_ends(id, a, b); }
+    }
+}
+
+impl App {
+    /// 손잡이를 그리고 끌기를 처리한다. 손잡이를 잡고 있으면 true (상자 선택을 하지 않는다).
+    pub(crate) fn end_handles(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, response: &egui::Response) -> bool {
+        let ViewId::Plan(level) = self.view else { return false };
+        let [id] = self.selection[..] else {
+            self.drag_end = None;
+            return false;
+        };
+        let Some(points) = self.project.end_points(id) else { return false };
+        let screen = points.map(|p| cam.to_screen(rect, p));
+        let (pointer, origin, shift) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin(), i.modifiers.shift));
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.drag_end = origin.and_then(|o| (0..2).find(|&i| screen[i].distance(o) < 9.0)).map(|i| (id, i));
+        }
+        for (i, at) in screen.iter().enumerate() {
+            let active = self.drag_end == Some((id, i));
+            painter.circle(*at + Vec2::new(0.0, if self.project.grids.iter().any(|g| g.id == id) { 17.0 * (screen[1 - i].y - at.y).signum() } else { 0.0 }), 5.0, if active { Color32::from_rgb(10, 132, 255) } else { Color32::TRANSPARENT }, Stroke::new(1.5, Color32::from_rgb(10, 132, 255)));
+        }
+        let Some((held, end)) = self.drag_end.filter(|d| d.0 == id) else { return false };
+        if let Some(p) = pointer {
+            // 반대쪽 끝을 기준으로 직교 스냅한다.
+            let saved = std::mem::replace(&mut self.points, vec![points[1 - end]]);
+            let (to, _) = self.snap(level, cam.to_world(rect, p), cam.scale, shift);
+            self.points = saved;
+            painter.line_segment([cam.to_screen(rect, points[1 - end]), cam.to_screen(rect, to)], Stroke::new(1.5, Color32::from_rgb(10, 132, 255)));
+            painter.text(cam.to_screen(rect, to) + Vec2::new(10.0, -10.0), egui::Align2::LEFT_BOTTOM, format!("{:.0}", points[1 - end].distance(to)), egui::FontId::proportional(13.0), Color32::from_rgb(10, 132, 255));
+            if response.drag_stopped() {
+                self.edit(|pr| pr.move_end(held, end, to));
+                self.drag_end = None;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragging_a_grid_end() {
+        let mut p = Project::new();
+        p.add_grid(DVec2::ZERO, DVec2::new(1000.0, 0.0));
+        let id = p.grids[0].id;
+        p.move_end(id, 1, DVec2::new(5000.0, 0.0));
+        assert_eq!(p.end_points(id), Some([DVec2::ZERO, DVec2::new(5000.0, 0.0)]));
+        p.move_end(id, 1, DVec2::ZERO);
+        assert_eq!(p.grids[0].b, DVec2::new(5000.0, 0.0));
+    }
+}

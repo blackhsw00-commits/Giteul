@@ -591,6 +591,24 @@ impl Project {
         id
     }
 
+    /// 어떤 객체도 쓰지 않는 유형을 지운다. 분류·패밀리마다 하나는 남긴다. 지운 개수를 돌려준다.
+    pub fn purge_unused(&mut self) -> usize {
+        let used: std::collections::HashSet<u64> = self.elements.iter().map(|e| e.type_id).collect();
+        let before = self.types.len();
+        let mut kept: Vec<(Category, String)> = self.types.iter().filter(|t| used.contains(&t.id)).map(|t| (t.category, t.family.clone())).collect();
+        self.types.retain(|t| {
+            if used.contains(&t.id) { return true; }
+            // 내장 패밀리는 그리기에 필요하므로 유형 하나를 남긴다.
+            let key = (t.category, t.family.clone());
+            if t.source == 0 && !kept.contains(&key) {
+                kept.push(key);
+                return true;
+            }
+            false
+        });
+        before - self.types.len()
+    }
+
     pub fn add_line(&mut self, level: u64, a: DVec2, b: DVec2, reference: bool) -> u64 {
         let id = self.take_id();
         self.lines.push(DetailLine { id, level, a, b, reference });

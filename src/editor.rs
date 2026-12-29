@@ -69,6 +69,12 @@ impl Editor {
         Self { saved: family.clone(), family, history: Default::default(), path: None, current: 0, cam: Camera3D::new(), need_fit: true, new_param: String::new(), new_plane_axis: 0, message: String::new() }
     }
 
+    /// 프로젝트에 들어 있는 패밀리를 편집한다.
+    pub fn edit(family: Family) -> Self {
+        let category = family.category;
+        Self { saved: family.clone(), family, ..Self::new(category) }
+    }
+
     pub fn dirty(&self) -> bool { self.family != self.saved }
 
     /// 저장하지 않은 내용이 있으면 확인한다. false면 작업을 중단한다.

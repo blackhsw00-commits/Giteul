@@ -16,7 +16,7 @@ impl Project {
     }
 
     /// 벽 끝점을 바꾼다. 문·창은 제자리를 지키고, 벽 밖으로 벗어나면 지운다.
-    fn set_ends(&mut self, id: u64, new_a: DVec2, new_b: DVec2) {
+    pub(crate) fn set_ends(&mut self, id: u64, new_a: DVec2, new_b: DVec2) {
         let Ok((a, b)) = self.straight(id) else { return };
         let shift = (new_a - a).dot((b - a).normalize_or_zero());
         if let Some(Kind::Wall { a, b, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
@@ -126,6 +126,22 @@ impl Project {
         for (id, old, new) in [(first, c1, a), (second, c2, b)] {
             if old.is_arc() { self.set_arc(id, old, new); } else { self.set_ends(id, new.a, new.b); }
         }
+        Ok(())
+    }
+
+    /// boundary까지 target 벽만 늘리거나 자른다. keep은 남길 쪽.
+    pub fn extend_to(&mut self, boundary: u64, target: u64, keep: DVec2) -> Result<(), String> {
+        let (c1, c2) = (self.wall_curve(boundary)?.0, self.wall_curve(target)?.0);
+        let cost = |x: &DVec2| c2.a.distance(*x).min(c2.b.distance(*x));
+        let found = if boundary == target { vec![] } else { intersections(&c1, &c2) };
+        let Some(x) = found.into_iter().min_by(|p, q| cost(p).total_cmp(&cost(q))) else {
+            return Err(tr("The walls do not meet", "두 벽이 만나지 않습니다").into());
+        };
+        if self.movable(&[target]).is_empty() {
+            return Err(pinned());
+        }
+        let new = trimmed(&c2, keep, x).ok_or_else(|| tr("Click the part of the wall to keep", "벽에서 남길 쪽을 클릭하십시오").to_string())?;
+        if c2.is_arc() { self.set_arc(target, c2, new); } else { self.set_ends(target, new.a, new.b); }
         Ok(())
     }
 

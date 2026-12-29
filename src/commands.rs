@@ -61,6 +61,42 @@ impl App {
         self.hidden.extend(self.by_category.iter().copied());
     }
 
+    /// 선택한 객체가 로드한 패밀리면 그 패밀리
+    pub(crate) fn instance_family(&self) -> Option<crate::family::Family> {
+        let e = self.project.element(*self.selection.first()?)?;
+        let source = self.project.ty(e.type_id)?.source;
+        self.project.families.iter().find(|f| f.id == source).map(|f| f.family.clone())
+    }
+
+    pub(crate) fn edit_instance_family(&mut self) {
+        let Some(family) = self.instance_family() else {
+            self.message = tr("Select a loaded family instance", "로드한 패밀리의 객체를 선택하십시오").into();
+            return;
+        };
+        if self.editor.as_mut().is_none_or(crate::editor::Editor::confirm_discard) {
+            self.editor = Some(crate::editor::Editor::edit(family));
+            self.in_editor = true;
+        }
+    }
+
+    /// 3D 뷰의 방향 버튼
+    pub(crate) fn view_directions(&mut self, ui: &mut egui::Ui) {
+        use std::f64::consts::FRAC_PI_2;
+        let views = [
+            (tr("Top", "위"), -FRAC_PI_2, 1.5), (tr("Front", "앞"), -FRAC_PI_2, 0.0), (tr("Right", "오른쪽"), 0.0, 0.0),
+            (tr("Back", "뒤"), FRAC_PI_2, 0.0), (tr("Left", "왼쪽"), 2.0 * FRAC_PI_2, 0.0), (tr("Iso", "등각"), -2.2, 0.55),
+        ];
+        ui.menu_button(tr("Orient", "방향"), |ui| {
+            for (name, yaw, pitch) in views {
+                if ui.button(name).clicked() {
+                    (self.cam3.yaw, self.cam3.pitch) = (yaw, pitch);
+                    self.need_fit = true;
+                    ui.close();
+                }
+            }
+        });
+    }
+
     pub(crate) fn select_instances(&mut self) {
         let found = self.project.all_instances(&self.selection);
         if found.is_empty() {
@@ -128,6 +164,9 @@ impl App {
                 if item(ui, tr("Select Wall Chain", "연결된 벽 선택"), "") {
                     self.selection = self.project.wall_chain(id);
                 }
+            }
+            if self.instance_family().is_some() && item(ui, tr("Edit Family", "패밀리 편집"), "") {
+                chosen = Some(Action::EditInstanceFamily);
             }
             if item(ui, tr("Copy to Clipboard", "클립보드에 복사"), "Ctrl+C") {
                 chosen = Some(Action::Copy);

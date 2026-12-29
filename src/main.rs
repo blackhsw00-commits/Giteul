@@ -17,6 +17,7 @@ mod modify;
 mod clip;
 mod commands;
 mod group;
+mod handles;
 mod ifc;
 mod ifc_import;
 mod render;
@@ -168,7 +169,7 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot, Extend }
 
 impl Tool {
     fn label(self) -> &'static str {
@@ -176,6 +177,7 @@ impl Tool {
             Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
             Self::Paste => tr("Paste", "붙여넣기"),
             Self::Opening => tr("Floor Opening (SO)", "바닥 개구부 (SO)"),
+            Self::Extend => tr("Trim/Extend Single (ET)", "단일 연장/자르기 (ET)"),
             Self::DetailLine => tr("Detail Line (DL)", "상세선 (DL)"), Self::RefPlane => tr("Reference Plane (RP)", "참조 평면 (RP)"), Self::Spot => tr("Spot Elevation (EL)", "지정점 표고 (EL)"),
             Self::Text => tr("Text (TX)", "문자 (TX)"), Self::Measure => tr("Measure (ME)", "측정 (ME)"),
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
@@ -201,11 +203,12 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
 struct App {
+    drag_end: Option<(u64, usize)>,
     last_tool: Option<Tool>,
     previous: Vec<u64>,
     by_category: std::collections::HashSet<u64>,
@@ -323,6 +326,7 @@ impl App {
             dragged: None,
             hidden: Default::default(),
             render: None,
+            drag_end: None,
             last_tool: None,
             previous: vec![],
             by_category: Default::default(),
@@ -691,6 +695,11 @@ impl App {
             Action::SelectAll => self.select_instances(),
             Action::CreateSimilar => self.create_similar(),
             Action::Visibility => self.visibility_open = true,
+            Action::Purge => {
+                let removed = self.edit(|p| p.purge_unused());
+                self.message = trf!("Purged {removed} unused types", "사용하지 않는 유형 {removed}개를 제거했습니다");
+            }
+            Action::EditInstanceFamily => self.edit_instance_family(),
             Action::EditFamily => {
                 self.editor.get_or_insert_with(|| Editor::new(FamilyCategory::Component));
                 self.in_editor = true;
@@ -1058,6 +1067,25 @@ impl App {
                 // 원본은 첫 클릭 위치로 다시 찾는다.
                 match last.and_then(|first| self.hit(level, first, 250.0)) {
                     Some(source) => self.message = self.edit(|pr| pr.match_type(source, id)).err().unwrap_or_default(),
+                    None => self.points = vec![p],
+                }
+            }
+            Tool::Extend => {
+                let Some(id) = self.wall_at(level, p) else {
+                    self.message = tr("Click a wall", "벽을 클릭하십시오").into();
+                    return;
+                };
+                match last.and_then(|a| self.wall_at(level, a)) {
+                    Some(boundary) => {
+                        let mut next = self.project.clone();
+                        match next.extend_to(boundary, id, p) {
+                            Ok(()) => {
+                                self.edit(|pr| *pr = next);
+                                self.message.clear();
+                            }
+                            Err(e) => self.message = e,
+                        }
+                    }
                     None => self.points = vec![p],
                 }
             }
@@ -1432,6 +1460,8 @@ impl App {
                                 "CS" => Some(Action::CreateSimilar),
                                 "VV" | "VG" => Some(Action::Visibility),
                                 "DL" => Some(Action::SetTool(Tool::DetailLine)),
+                                "ET" => Some(Action::SetTool(Tool::Extend)),
+                                "PU" => Some(Action::Purge),
                                 "RP" => Some(Action::SetTool(Tool::RefPlane)),
                                 "EL" => Some(Action::SetTool(Tool::Spot)),
                                 "KS" | "OP" => Some(Action::Options),
@@ -1692,6 +1722,10 @@ impl App {
             }
             painter.text(at(x.a) - d * 14.0, Align2::CENTER_CENTER, &x.name, FontId::proportional(13.0), color);
         }
+        // 로드한 패밀리의 객체를 두 번 클릭하면 패밀리 편집기를 연다.
+        if self.tool == Tool::Select && response.double_clicked() && self.instance_family().is_some() {
+            self.apply(Action::EditInstanceFamily);
+        }
         // 단면선이나 머리를 두 번 클릭하면 단면 뷰를 연다.
         let mut open_section = None;
         if self.tool == Tool::Select && response.double_clicked() {
@@ -1715,7 +1749,10 @@ impl App {
                     }
                 }
                 response.context_menu(|ui| self.context_actions(ui));
-                if response.drag_started_by(egui::PointerButton::Primary) {
+                let holding = self.end_handles(ui, &painter, rect, &cam, &response);
+                if holding {
+                    self.box_start = None;
+                } else if response.drag_started_by(egui::PointerButton::Primary) {
                     self.box_start = ui.input(|i| i.pointer.press_origin());
                 }
                 if let (Some(start), Some(now)) = (self.box_start, pointer) {
@@ -1794,7 +1831,7 @@ impl App {
             _ => {
                 if let Some(p) = raw {
                     // 객체를 고르는 도구는 격자에 맞추지 않은 위치를 쓴다.
-                    let (mut point, label) = if matches!(self.tool, Tool::Align | Tool::Match | Tool::Trim) { (p, "") } else { self.snap(level, p, cam.scale, shift) };
+                    let (mut point, label) = if matches!(self.tool, Tool::Align | Tool::Match | Tool::Trim | Tool::Extend) { (p, "") } else { self.snap(level, p, cam.scale, shift) };
                     // 입력한 길이가 있으면 마우스 방향으로 그 길이만큼
                     if let (Some(&from), Ok(length)) = (self.points.last(), self.typed.parse::<f64>()) {
                         let dir = (point - from).normalize_or(DVec2::X);
@@ -2063,6 +2100,9 @@ impl App {
                     ui.selectable_value(&mut s.style, style, name(style));
                 }
             });
+            if !flat {
+                self.view_directions(ui);
+            }
             if !flat && ui.button(tr("Render…", "렌더링…")).clicked() {
                 self.render.get_or_insert_with(render::Window::new);
             }
@@ -2106,7 +2146,7 @@ impl App {
         let tool = self.tool;
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
-                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc), (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
+                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc), (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover), (tr("Purge Unused", "사용하지 않는 항목 제거"), Action::Purge)] {
                     if ui.button(label).clicked() {
                         actions.push(a);
                         ui.close();
@@ -2200,7 +2240,7 @@ impl App {
                     }
                 }
                 Tab::Modify => {
-                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Align, Tool::Trim, Tool::Split, Tool::Offset, Tool::Match] {
+                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Align, Tool::Trim, Tool::Extend, Tool::Split, Tool::Offset, Tool::Match] {
                         tool_button(ui, t, actions);
                     }
                     for (label, a) in [(tr("Delete (DE)", "삭제 (DE)"), Action::Delete), (tr("Copy to Clipboard (Ctrl+C)", "클립보드에 복사 (Ctrl+C)"), Action::Copy), (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
@@ -2772,6 +2812,8 @@ impl App {
             (Tool::Rotate, _) => tr("Click the target direction", "목표 방향을 클릭하십시오"),
             (Tool::Array, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
             (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),
+            (Tool::Extend, 0) => tr("Click the boundary wall", "기준이 될 벽을 클릭하십시오"),
+            (Tool::Extend, _) => tr("Click walls to extend or trim / Esc: finish", "연장하거나 자를 벽을 클릭하십시오 / Esc: 끝내기"),
             (Tool::Trim, 0) => tr("Click the part of the first wall to keep", "첫 번째 벽의 남길 부분을 클릭하십시오"),
             (Tool::Trim, _) => tr("Click the part of the second wall to keep", "두 번째 벽의 남길 부분을 클릭하십시오"),
             (Tool::Opening, 0) => tr("Click the first corner of the opening", "개구부의 첫 모서리를 클릭하십시오"),
