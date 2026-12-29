@@ -10,8 +10,7 @@ use glam::DVec2;
 use std::path::PathBuf;
 
 const PLANE: Color32 = Color32::from_rgb(90, 200, 120);
-const INK: Color32 = Color32::from_rgb(222, 224, 228);
-const CANVAS: Color32 = Color32::from_rgb(30, 31, 34);
+use crate::theme::{self, CANVAS, INK};
 fn axes() -> [&'static str; 3] { [tr("Left/Right (X)", "좌우 (X)"), tr("Front/Back (Y)", "앞뒤 (Y)"), tr("Height (Z)", "높이 (Z)")] }
 
 pub enum Outcome { None, Close, Load(Family) }
@@ -117,7 +116,7 @@ impl Editor {
         });
         let mut outcome = Outcome::None;
 
-        egui::Panel::top("family_ribbon").show(ui, |ui| {
+        egui::Panel::top("family_ribbon").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(tr("Family Editor", "패밀리 편집기"));
                 ui.menu_button(tr("New Family", "새 패밀리"), |ui| {
@@ -161,7 +160,7 @@ impl Editor {
         self.current = self.current.min(self.family.types.len().saturating_sub(1));
 
         let error = self.family.validate().err();
-        egui::Panel::bottom("family_status").show(ui, |ui| {
+        egui::Panel::bottom("family_status").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 4))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 match &error {
                     Some(e) => ui.colored_label(Color32::from_rgb(255, 130, 110), e),
@@ -173,14 +172,14 @@ impl Editor {
                 }
             });
         });
-        egui::Panel::left("family_side").default_size(370.0).show(ui, |ui| {
+        egui::Panel::left("family_side").default_size(370.0).frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(16))).show(ui, |ui| {
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 let mut f = self.family.clone();
                 self.side(ui, &mut f);
                 self.history.run(&mut self.family, |old| *old = f);
             });
         });
-        egui::CentralPanel::default().show(ui, |ui| self.views(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(8))).show(ui, |ui| self.views(ui));
         outcome
     }
 
@@ -395,7 +394,7 @@ impl Editor {
         let full = ui.available_size();
         ui.label(tr("3D preview (drag: orbit, wheel: zoom)", "3D 미리보기 (드래그: 회전, 휠: 확대)"));
         let (rect, response) = ui.allocate_exact_size(Vec2::new(full.x, (full.y * 0.55).max(100.0)), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 45));
+        ui.painter().rect_filled(rect, 0.0, theme::SKY);
         let def = self.family.types.get(self.current);
         // 임시 프로젝트에 현재 유형 하나만 배치해 미리본다.
         let mut preview = Project::new();

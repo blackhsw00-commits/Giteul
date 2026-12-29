@@ -6,6 +6,7 @@ mod family;
 mod i18n;
 mod model;
 mod terrain;
+mod theme;
 mod view;
 
 use crate::i18n::{tr, trf};
@@ -28,9 +29,7 @@ const MEASURE_SECS: f64 = 4.0;
 const CUT_HEIGHT: f64 = 1200.0;
 fn elevation_names() -> [&'static str; 4] { [tr("South", "남쪽 입면"), tr("East", "동쪽 입면"), tr("North", "북쪽 입면"), tr("West", "서쪽 입면")] }
 // 다크 모드 색상
-const BLUE: Color32 = Color32::from_rgb(80, 165, 255);
-const INK: Color32 = Color32::from_rgb(222, 224, 228);
-const CANVAS: Color32 = Color32::from_rgb(30, 31, 34);
+use theme::{ACCENT as BLUE, CANVAS, INK};
 
 // ---------------------------------------------------------------- 점검과 report.txt
 
@@ -173,6 +172,10 @@ impl Tool {
     }
 }
 
+/// 리본 탭
+#[derive(Clone, Copy, PartialEq)]
+enum Tab { Architecture, Site, Family, Modify }
+
 /// 벽·바닥·지붕을 그리는 방법
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
@@ -189,6 +192,7 @@ struct App {
     tool: Tool,
     selection: Vec<u64>,
     chosen: [u64; 7],
+    tab: Tab,
     brush: Brush,
     brush_radius: f64,
     /// 브러시 세기 (1~10)
@@ -233,7 +237,7 @@ impl App {
             fonts.families.entry(family).or_default().insert(0, "nanum".into());
         }
         cc.egui_ctx.set_fonts(fonts);
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        theme::apply(&cc.egui_ctx);
         if let Some(state) = &cc.wgpu_render_state {
             view::init_gpu(state);
         }
@@ -247,6 +251,7 @@ impl App {
             tool: Tool::Select,
             selection: vec![],
             chosen: [0; 7],
+            tab: Tab::Architecture,
             brush: Brush::Raise,
             brush_radius: 8000.0,
             brush_strength: 4.0,
@@ -923,7 +928,7 @@ impl App {
     fn plan_view(&mut self, ui: &mut egui::Ui, level: u64) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, CANVAS);
+        painter.rect_filled(rect, 12.0, CANVAS);
         let Some(elevation) = self.project.level(level).map(|l| l.elevation) else { return };
         let mut cam = *self.cam2.entry(level).or_insert(Camera2D { center: DVec2::ZERO, scale: 0.06 });
         if self.need_fit {
@@ -951,7 +956,7 @@ impl App {
         // 배경 격자
         let step = if cam.scale > 0.02 { 1000.0 } else { 10000.0 };
         let (lo, hi) = (cam.to_world(rect, rect.left_bottom()), cam.to_world(rect, rect.right_top()));
-        let faint = Stroke::new(1.0, Color32::from_gray(44));
+        let faint = Stroke::new(1.0, Color32::from_gray(24));
         let mut x = (lo.x / step).floor() * step;
         while x <= hi.x {
             painter.line_segment([at(DVec2::new(x, lo.y)), at(DVec2::new(x, hi.y))], faint);
@@ -1301,7 +1306,7 @@ impl App {
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return;
         }
-        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(38, 40, 45));
+        ui.painter().rect_filled(rect, 12.0, theme::SKY);
         let prisms = self.project.prisms();
         let mut cam = match elevation_view {
             Some(i) => self.elev[i],
@@ -1393,98 +1398,94 @@ impl App {
 
     // ------------------------------------------------------------ 리본, 특성, 탐색기
 
+    /// 위쪽 막대: 파일 메뉴와 탭, 아래 줄에는 선택한 탭의 도구만 보인다.
     fn ribbon(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let tool = self.tool;
-        let tool_button = |ui: &mut egui::Ui, t: Tool, actions: &mut Vec<Action>| {
-            if ui.selectable_label(tool == t, t.label()).clicked() {
-                actions.push(Action::SetTool(t));
-            }
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(tr("File", "파일"));
-            for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open", "열기"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As", "다른 이름"), Action::SaveAs), (tr("Sample", "예제"), Action::Sample)] {
-                if ui.button(label).clicked() {
-                    actions.push(a);
+        ui.horizontal(|ui| {
+            ui.menu_button(tr("File", "파일"), |ui| {
+                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample)] {
+                    if ui.button(label).clicked() {
+                        actions.push(a);
+                        ui.close();
+                    }
                 }
-            }
-            if ui.button(tr("Undo", "되돌리기")).clicked() {
-                actions.push(Action::Undo);
-            }
-            if ui.button(tr("Redo", "다시 실행")).clicked() {
-                actions.push(Action::Redo);
-            }
-            ui.separator();
-            ui.strong(tr("View", "뷰"));
-            if ui.button("3D").clicked() {
-                actions.push(Action::OpenView(ViewId::ThreeD));
-            }
-            if ui.button(tr("Zoom Fit (ZF)", "전체 보기 (ZF)")).clicked() {
-                actions.push(Action::Fit);
-            }
-            ui.separator();
-            let mut korean = i18n::korean();
-            egui::ComboBox::from_id_salt("language").selected_text(if korean { "한국어" } else { "English" }).show_ui(ui, |ui| {
+                ui.separator();
+                let mut korean = i18n::korean();
+                ui.label(tr("Language", "언어"));
                 ui.selectable_value(&mut korean, false, "English");
                 ui.selectable_value(&mut korean, true, "한국어");
+                if korean != i18n::korean() {
+                    i18n::set_korean(korean);
+                    // 다음 실행에도 유지한다.
+                    let _ = std::fs::write(output_dir().join(LANGUAGE_FILE), if korean { "ko" } else { "en" });
+                }
             });
-            if korean != i18n::korean() {
-                i18n::set_korean(korean);
-                // 다음 실행에도 유지한다.
-                let _ = std::fs::write(output_dir().join(LANGUAGE_FILE), if korean { "ko" } else { "en" });
+            ui.add_space(16.0);
+            for (tab, label) in [(Tab::Architecture, tr("Architecture", "건축")), (Tab::Site, tr("Site", "대지")), (Tab::Family, tr("Family", "패밀리")), (Tab::Modify, tr("Modify", "수정"))] {
+                if theme::tool(ui, self.tab == tab, label).clicked() {
+                    self.tab = tab;
+                }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (label, a) in [("3D", Action::OpenView(ViewId::ThreeD)), (tr("Zoom Fit (ZF)", "전체 보기 (ZF)"), Action::Fit), (tr("Redo", "다시 실행"), Action::Redo), (tr("Undo", "되돌리기"), Action::Undo)] {
+                    if theme::tool(ui, false, label).clicked() {
+                        actions.push(a);
+                    }
+                }
+            });
         });
         ui.separator();
-        // 이미 지형이 있으면 바로 덮어쓰지 않고 특성에서 다시 생성하게 한다.
-        let mut tool_button_message = false;
         ui.horizontal_wrapped(|ui| {
-            ui.strong(tr("Architecture", "건축"));
-            for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Component, Tool::Grid] {
-                tool_button(ui, t, actions);
-            }
-            if ui.button(tr("Level (LL)", "레벨 (LL)")).clicked() {
-                actions.push(Action::AddLevel);
-            }
-            ui.separator();
-            ui.strong(tr("Site", "대지"));
-            if ui.button(tr("Terrain", "지형 생성")).clicked() {
-                if self.project.terrain.is_some() {
-                    tool_button_message = true;
-                } else {
-                    actions.push(Action::MakeTerrain);
+            let tool_button = |ui: &mut egui::Ui, t: Tool, actions: &mut Vec<Action>| {
+                if theme::tool(ui, tool == t, t.label()).clicked() {
+                    actions.push(Action::SetTool(t));
                 }
-            }
-            for t in [Tool::Sculpt, Tool::Pad] {
-                tool_button(ui, t, actions);
-            }
-            ui.separator();
-            ui.strong(tr("Family", "패밀리"));
-            if ui.button(tr("Family Editor", "패밀리 편집기")).clicked() {
-                actions.push(Action::EditFamily);
-            }
-            if ui.button(tr("Load Family", "패밀리 로드")).clicked() {
-                actions.push(Action::LoadFamily);
-            }
-            ui.separator();
-            ui.strong(tr("Modify", "수정"));
-            for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror] {
-                tool_button(ui, t, actions);
-            }
-            if ui.button(tr("Delete (DE)", "삭제 (DE)")).clicked() {
-                actions.push(Action::Delete);
+            };
+            match self.tab {
+                Tab::Architecture => {
+                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Roof, Tool::Component, Tool::Grid] {
+                        tool_button(ui, t, actions);
+                    }
+                    if theme::tool(ui, false, tr("Level (LL)", "레벨 (LL)")).clicked() {
+                        actions.push(Action::AddLevel);
+                    }
+                }
+                Tab::Site => {
+                    // 이미 지형이 있으면 덮어쓰지 않고 특성에서 다시 생성하게 한다.
+                    if theme::tool(ui, false, tr("Terrain", "지형 생성")).clicked() {
+                        actions.push(if self.project.terrain.is_some() { Action::SetTool(Tool::Sculpt) } else { Action::MakeTerrain });
+                    }
+                    for t in [Tool::Sculpt, Tool::Pad] {
+                        tool_button(ui, t, actions);
+                    }
+                }
+                Tab::Family => {
+                    if theme::tool(ui, false, tr("Family Editor", "패밀리 편집기")).clicked() {
+                        actions.push(Action::EditFamily);
+                    }
+                    if theme::tool(ui, false, tr("Load Family", "패밀리 로드")).clicked() {
+                        actions.push(Action::LoadFamily);
+                    }
+                }
+                Tab::Modify => {
+                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror] {
+                        tool_button(ui, t, actions);
+                    }
+                    if theme::tool(ui, false, tr("Delete (DE)", "삭제 (DE)")).clicked() {
+                        actions.push(Action::Delete);
+                    }
+                }
             }
             if matches!(tool, Tool::Floor | Tool::Roof | Tool::Pad) {
-                ui.separator();
-                if ui.button(tr("✔ Finish", "✔ 완료")).clicked() {
+                ui.add_space(24.0);
+                if ui.add(egui::Button::new(egui::RichText::new(tr("Finish", "완료")).color(Color32::WHITE)).fill(BLUE)).clicked() {
                     actions.push(Action::Finish);
                 }
-                if ui.button(tr("✖ Cancel", "✖ 취소")).clicked() {
+                if theme::tool(ui, false, tr("Cancel", "취소")).clicked() {
                     actions.push(Action::SetTool(Tool::Select));
                 }
             }
         });
-        if tool_button_message {
-            actions.push(Action::SetTool(Tool::Sculpt));
-        }
     }
 
     /// 유형 선택과 유형 특성 (같은 유형의 모든 객체에 적용)
@@ -1892,9 +1893,10 @@ impl eframe::App for App {
                 return;
             }
         }
+        let before = self.selection.clone();
         let mut actions = self.keyboard(&ctx);
-        egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui, &mut actions));
-        egui::Panel::bottom("status").show(ui, |ui| {
+        egui::Panel::top("ribbon").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| self.ribbon(ui, &mut actions));
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 4))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(self.prompt());
                 if !self.message.is_empty() {
@@ -1903,25 +1905,24 @@ impl eframe::App for App {
                 }
             });
         });
-        egui::Panel::left("side").default_size(250.0).show(ui, |ui| {
+        egui::Panel::left("side").default_size(272.0).frame(egui::Frame::new().fill(theme::PANEL).inner_margin(12)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                self.properties(ui);
-                ui.add_space(16.0);
-                ui.separator();
-                self.browser(ui, &mut actions);
+                theme::card(ui, |ui| self.properties(ui));
+                ui.add_space(8.0);
+                theme::card(ui, |ui| self.browser(ui, &mut actions));
             });
         });
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(8))).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let mut close = None;
                 for v in self.tabs.clone() {
-                    if ui.selectable_label(self.view == v, self.view_name(v)).clicked() {
+                    if theme::tool(ui, self.view == v, &self.view_name(v)).clicked() {
                         actions.push(Action::OpenView(v));
                     }
-                    if self.tabs.len() > 1 && ui.small_button("×").clicked() {
+                    if self.tabs.len() > 1 && ui.add(egui::Button::new("×").frame_when_inactive(false)).clicked() {
                         close = Some(v);
                     }
-                    ui.separator();
+                    ui.add_space(8.0);
                 }
                 if let Some(v) = close {
                     self.tabs.retain(|t| *t != v);
@@ -1938,6 +1939,11 @@ impl eframe::App for App {
         });
         for a in actions {
             self.apply(a);
+        }
+        // Revit처럼 객체를 선택하면 수정 탭을 연다.
+        if before.is_empty() && !self.selection.is_empty() && self.tool == Tool::Select {
+            self.tab = Tab::Modify;
+            ctx.request_repaint();
         }
     }
 }
