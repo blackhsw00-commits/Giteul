@@ -76,6 +76,14 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
     for u in p.underlays.iter().filter(|u| u.level == level) {
         out.extend(u.lines.iter().map(|[a, b]| Prim::Line(*a, *b, 0.09)));
     }
+    for n in p.notes.iter().filter(|n| n.level == level) {
+        out.push(Prim::Text(n.position, n.height / 100.0, n.text.clone()));
+    }
+    if p.tags {
+        for (_, at, mark) in p.opening_tags(level) {
+            out.push(Prim::Text(at, 2.5, mark));
+        }
+    }
     for g in &p.grids {
         out.push(Prim::Line(g.a, g.b, 0.1));
         out.push(Prim::Text(g.a, 3.5, g.name.clone()));

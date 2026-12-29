@@ -152,6 +152,11 @@ pub struct Project {
     /// 고정한 객체
     #[serde(default)]
     pub pinned: std::collections::BTreeSet<u64>,
+    #[serde(default)]
+    pub notes: Vec<Note>,
+    /// 평면에 문·창 태그를 표시
+    #[serde(default)]
+    pub tags: bool,
 }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
@@ -246,6 +251,10 @@ pub struct ViewSettings {
 impl Default for ViewSettings {
     fn default() -> Self { Self { style: Style::Shaded, shadows: false, azimuth: 150.0, altitude: 40.0, section_box: None } }
 }
+
+/// 평면의 문자 주석. height는 모델 좌표의 글자 높이.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Note { pub id: u64, pub level: u64, pub position: DVec2, pub text: String, pub height: f64 }
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
@@ -430,7 +439,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(),
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false,
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -530,6 +539,29 @@ impl Project {
         let n = (1..).find(|n| !self.sheets.iter().any(|s| s.number == format!("A{}", 100 + n))).unwrap_or(1);
         self.sheets.push(Sheet { id, number: format!("A{}", 100 + n), name: "Sheet".into(), large: false, viewports: vec![] });
         id
+    }
+
+    pub fn add_note(&mut self, level: u64, position: DVec2) -> u64 {
+        let id = self.take_id();
+        self.notes.push(Note { id, level, position, text: "Text".into(), height: 250.0 });
+        id
+    }
+
+    /// 문·창 태그의 글자와 위치. 번호는 분류 안에서 유형의 순서다.
+    pub fn opening_tags(&self, level: u64) -> Vec<(u64, DVec2, String)> {
+        let z = self.elevation(level) + 1200.0;
+        self.elements.iter().filter_map(|e| {
+            let Kind::Opening { host, along, flip, .. } = e.kind else { return None };
+            let (w, (z0, z1), t) = (self.wall_shape(host)?, self.wall_z(host)?, self.ty(e.type_id)?);
+            if z0 > z || z1 <= self.elevation(level) + 1.0 {
+                return None;
+            }
+            let n = self.types_of(t.category).position(|x| x.id == t.id)? + 1;
+            let mark = if t.category == Category::Door { "D" } else { "W" };
+            // 문이 열리는 반대쪽에 단다.
+            let side = if flip { 1.0 } else { -1.0 };
+            Some((e.id, w.point(along) + w.normal(along) * side * (w.half + 350.0), format!("{mark}{n}")))
+        }).collect()
     }
 
     pub fn add_room(&mut self, level: u64, position: DVec2) -> u64 {
@@ -1040,11 +1072,15 @@ impl Project {
         self.sections.retain(|s| !ids.contains(&s.id));
         self.dimensions.retain(|d| !ids.contains(&d.id));
         self.rooms.retain(|r| !ids.contains(&r.id));
+        self.notes.retain(|n| !ids.contains(&n.id));
     }
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.
     pub fn transform(&mut self, ids: &[u64], f: impl Fn(DVec2) -> DVec2) {
         let ids = &self.movable(ids)[..];
+        for n in self.notes.iter_mut().filter(|n| ids.contains(&n.id)) {
+            n.position = f(n.position);
+        }
         let mirrored = (f(DVec2::X) - f(DVec2::ZERO)).perp_dot(f(DVec2::Y) - f(DVec2::ZERO)) < 0.0;
         let mut moves = Vec::new();
         for e in &self.elements {

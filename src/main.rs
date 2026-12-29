@@ -161,13 +161,14 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
             Self::Paste => tr("Paste", "붙여넣기"),
+            Self::Text => tr("Text (TX)", "문자 (TX)"), Self::Measure => tr("Measure (ME)", "측정 (ME)"),
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
             Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Railing => tr("Railing (RL)", "난간 (RL)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
@@ -191,7 +192,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64) }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -386,7 +387,7 @@ impl App {
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level));
         }
-        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::Room) {
+        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::Room | Tool::Text | Tool::Measure) {
             self.selection.clear();
         }
         self.tool = tool;
@@ -557,7 +558,7 @@ impl App {
                 if !self.selection.is_empty() {
                     let p = &self.project;
                     let all = p.elements.iter().map(|e| e.id).chain(p.grids.iter().map(|g| g.id)).chain(p.sections.iter().map(|x| x.id))
-                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id));
+                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id)).chain(p.notes.iter().map(|n| n.id));
                     // 고른 문·창의 벽과 고른 벽의 문·창도 함께 남긴다.
                     let keep = |id: u64| self.selection.contains(&id) || p.elements.iter().any(|e| match e.kind {
                         Kind::Opening { host, .. } => (e.id == id && self.selection.contains(&host)) || (host == id && self.selection.contains(&e.id)),
@@ -567,6 +568,7 @@ impl App {
                 }
             }
             Action::Unhide => self.hidden.clear(),
+            Action::ToggleTags => self.edit(|p| p.tags = !p.tags),
             Action::Pin | Action::Unpin => {
                 let (ids, pin) = (self.selection.clone(), matches!(action, Action::Pin));
                 self.edit(|p| {
@@ -901,6 +903,26 @@ impl App {
                 let done = self.edit(|pr| if tool == Tool::Split { pr.split_wall(id, p) } else { pr.offset_wall(id, distance, p) });
                 self.message = done.err().unwrap_or_default();
             }
+            Tool::Text => {
+                let id = self.edit(|pr| pr.add_note(level, p));
+                self.tool = Tool::Select;
+                self.selection = vec![id];
+            }
+            Tool::Measure => {
+                self.points.push(p);
+                if self.points.len() > 1 {
+                    let total: f64 = self.points.windows(2).map(|w| w[0].distance(w[1])).sum();
+                    let segment = self.points[self.points.len() - 2].distance(p);
+                    // 시작점으로 돌아오면 면적을 알려 준다.
+                    if self.points.len() > 3 && self.points[0].distance(p) < 1.0 {
+                        let area = polygon_area(&self.points[..self.points.len() - 1]).abs() / 1e6;
+                        self.message = trf!("Perimeter {total:.0} mm, area {area:.2} m²", "둘레 {total:.0} mm, 면적 {area:.2} m²");
+                        self.points.clear();
+                    } else {
+                        self.message = trf!("Segment {segment:.0} mm, total {total:.0} mm", "구간 {segment:.0} mm, 합계 {total:.0} mm");
+                    }
+                }
+            }
             Tool::Paste => {
                 if let Some((source, ids)) = self.clipboard.clone() {
                     let offset = p - source.group_center(&ids);
@@ -1111,6 +1133,9 @@ impl App {
         if let Some(d) = self.project.dimensions.iter().find(|d| !self.hidden.contains(&d.id) && d.level == level && { let (a, b) = d.line(); segment_distance(p, a, b) < tol }) {
             return Some(d.id);
         }
+        if let Some(n) = self.project.notes.iter().find(|n| !self.hidden.contains(&n.id) && n.level == level && (p.x - n.position.x).abs() <= n.height * n.text.chars().count() as f64 * 0.35 + tol && (p.y - n.position.y).abs() <= n.height * 0.7 + tol) {
+            return Some(n.id);
+        }
         if let Some(r) = self.project.rooms.iter().find(|r| !self.hidden.contains(&r.id) && r.level == level && r.position.distance(p) < tol * 5.0) {
             return Some(r.id);
         }
@@ -1260,6 +1285,8 @@ impl App {
                                 "RO" => Some(Action::SetTool(Tool::Rotate)),
                                 "MM" => Some(Action::SetTool(Tool::Mirror)),
                                 "MD" => Some(Action::SetTool(Tool::Select)),
+                                "TX" => Some(Action::SetTool(Tool::Text)),
+                                "ME" => Some(Action::SetTool(Tool::Measure)),
                                 "HH" => Some(Action::Hide),
                                 "HI" => Some(Action::Isolate),
                                 "HR" => Some(Action::Unhide),
@@ -1560,6 +1587,7 @@ impl App {
                         found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
                         found.extend(self.project.sections.iter().filter(|x| inside(&[x.a, x.b])).map(|x| x.id));
                         found.extend(self.project.dimensions.iter().filter(|d| d.level == level && inside(&[d.line().0, d.line().1])).map(|d| d.id));
+                        found.extend(self.project.notes.iter().filter(|n| n.level == level && inside(&[n.position])).map(|n| n.id));
                         found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
                         found.retain(|id| !self.hidden.contains(id));
                         self.selection = found;
@@ -1966,6 +1994,11 @@ impl App {
                 Tab::View => {
                     tool_button(ui, Tool::Dimension, actions);
                     tool_button(ui, Tool::Room, actions);
+                    tool_button(ui, Tool::Text, actions);
+                    if theme::tool(ui, self.project.tags, tr("Tag All", "모두 태그")).clicked() {
+                        actions.push(Action::ToggleTags);
+                    }
+                    tool_button(ui, Tool::Measure, actions);
                     tool_button(ui, Tool::Section, actions);
                     if theme::tool(ui, false, tr("New Sheet", "새 시트")).clicked() {
                         actions.push(Action::NewSheet);
@@ -2413,6 +2446,22 @@ impl App {
         if self.selection.iter().any(|id| self.project.pinned.contains(id)) {
             ui.label(tr("Pinned (UP to unpin)", "고정됨 (UP으로 해제)"));
         }
+        if let [id] = self.selection[..] {
+            if let Some(mut note) = self.project.notes.iter().find(|n| n.id == id).cloned() {
+                ui.label(tr("Text", "문자"));
+                ui.text_edit_multiline(&mut note.text);
+                ui.horizontal(|ui| {
+                    ui.label(tr("Height", "글자 높이"));
+                    ui.add(egui::DragValue::new(&mut note.height).range(50.0..=5000.0).speed(5.0).suffix(" mm"));
+                });
+                self.edit(|p| {
+                    if let Some(old) = p.notes.iter_mut().find(|n| n.id == id) {
+                        *old = note;
+                    }
+                });
+                return;
+            }
+        }
         // 선택이 없으면 현재 뷰의 특성
         if let ViewId::Plan(level) = self.view {
             if let Some(mut l) = self.project.level(level).cloned() {
@@ -2532,6 +2581,9 @@ impl App {
             (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),
             (Tool::Trim, 0) => tr("Click the part of the first wall to keep", "첫 번째 벽의 남길 부분을 클릭하십시오"),
             (Tool::Trim, _) => tr("Click the part of the second wall to keep", "두 번째 벽의 남길 부분을 클릭하십시오"),
+            (Tool::Text, _) => tr("Click where to place the text", "문자를 놓을 위치를 클릭하십시오"),
+            (Tool::Measure, 0 | 1) => tr("Click two or more points to measure / Esc: end", "잴 점을 차례로 클릭하십시오 / Esc: 끝내기"),
+            (Tool::Measure, _) => "",
             (Tool::Paste, _) => tr("Click where to place the copy", "붙여넣을 위치를 클릭하십시오"),
             (Tool::Align, 0) => tr("Click the reference line (wall face, grid or underlay)", "기준선(벽 면·그리드·밑그림)을 클릭하십시오"),
             (Tool::Align, _) => tr("Click the wall face to align", "맞출 벽 면을 클릭하십시오"),
