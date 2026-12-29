@@ -155,7 +155,7 @@ fn model_checks() -> Vec<Check> {
 // ---------------------------------------------------------------- 상태
 
 #[derive(Clone, Copy, PartialEq)]
-enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category) }
+enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset }
@@ -324,9 +324,9 @@ impl App {
                 self.reset_types();
             }
         }
-        if let Some(c) = tool.category().filter(|c| matches!(c, Category::Pad | Category::Column | Category::Stair | Category::Railing)) {
+        if let Some(c) = tool.category().filter(|c| matches!(c, Category::Wall | Category::Pad | Category::Column | Category::Stair | Category::Railing)) {
             // 이전 버전에서 저장한 프로젝트에는 없는 유형이 있다.
-            if self.project.types_of(c).next().is_none() {
+            if self.project.types_of(c).next().is_none() || (c == Category::Wall && !self.project.types_of(c).any(|t| t.family == CURTAIN)) {
                 self.edit(Project::ensure_types);
                 self.reset_types();
             }
@@ -1743,6 +1743,10 @@ impl App {
                         actions.push(Action::OpenView(ViewId::ThreeD));
                     }
                     ui.menu_button(tr("Schedules", "일람표"), |ui| {
+                        if ui.button(tr("Room", "룸")).clicked() {
+                            actions.push(Action::OpenView(ViewId::RoomSchedule));
+                            ui.close();
+                        }
                         for c in Category::ALL {
                             if ui.button(c.label()).clicked() {
                                 actions.push(Action::OpenView(ViewId::Schedule(c)));
@@ -1821,6 +1825,8 @@ impl App {
                 if t.family != ROUND_COLUMN {
                     number(ui, tr("Depth", "깊이"), &mut t.thickness, 50.0);
                 }
+            } else if t.family == CURTAIN {
+                number(ui, tr("Grid spacing", "그리드 간격"), &mut t.width, 200.0);
             } else if category == Category::Stair {
                 number(ui, tr("Width", "폭"), &mut t.width, 600.0);
             } else {
@@ -2144,6 +2150,7 @@ impl App {
             ViewId::Elevation(i) => elevation_names()[i].into(),
             ViewId::Section(id) => self.project.sections.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| s.name.clone()),
             ViewId::Schedule(c) => trf!("Schedule: {}", "일람표: {}", c.label()),
+            ViewId::RoomSchedule => tr("Schedule: Rooms", "일람표: 룸").into(),
         }
     }
 
@@ -2171,6 +2178,7 @@ impl App {
             }
         });
         ui.collapsing(tr("Schedules", "일람표"), |ui| {
+            item(ui, ViewId::RoomSchedule, tr("Room", "룸").into());
             for c in Category::ALL {
                 item(ui, ViewId::Schedule(c), c.label().into());
             }
@@ -2372,7 +2380,7 @@ impl eframe::App for App {
             });
             match self.view {
                 ViewId::Plan(level) => self.plan_view(ui, level),
-                ViewId::Schedule(c) => self.schedule_view(ui, c),
+                ViewId::Schedule(_) | ViewId::RoomSchedule => self.schedule_view(ui),
                 v => self.model_view(ui, v),
             }
         });

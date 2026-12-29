@@ -93,6 +93,19 @@ pub fn schedule(p: &Project, category: Category) -> Table {
     Table { headers, rows, total }
 }
 
+/// 룸 일람표
+pub fn rooms(p: &Project) -> Table {
+    let mut sum = 0.0;
+    let rows: Vec<(u64, Vec<String>)> = p.rooms.iter().map(|r| {
+        let level = p.level(r.level).map_or(String::new(), |l| l.name.clone());
+        let area = crate::annotate::room_boundary(p, r.level, r.position).map(|b| polygon_area(&b) / 1e6);
+        sum += area.unwrap_or(0.0);
+        (r.id, vec![r.name.clone(), level, area.map_or_else(|| tr("Not enclosed", "닫히지 않음").into(), |a| format!("{a:.2}"))])
+    }).collect();
+    let total = vec![format!("{} {}", tr("Total:", "합계:"), rows.len()), String::new(), format!("{sum:.2}")];
+    Table { headers: vec![tr("Name", "이름"), tr("Level", "레벨"), tr("Area (m²)", "면적 (m²)")], rows, total }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

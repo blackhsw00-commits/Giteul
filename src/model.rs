@@ -6,6 +6,7 @@ use crate::curve::Curve;
 use crate::family::{Family, FamilyCategory, Material};
 use crate::terrain::{self, Terrain};
 use glam::{DVec2, DVec3};
+pub const CURTAIN: &str = "Curtain Wall";
 pub const ROUND_COLUMN: &str = "Round Column";
 pub const TREAD: f64 = 280.0;
 pub const MAX_RISER: f64 = 180.0;
@@ -576,6 +577,7 @@ impl Project {
             let category = self.category_of(e);
             let Some(t) = self.ty(e.type_id) else { continue };
             match &e.kind {
+                Kind::Wall { .. } if t.family == CURTAIN => out.extend(self.curtain_prisms(e.id, t)),
                 Kind::Wall { .. } => {
                     let (Some(s), Some((z0, z1))) = (self.wall_shape(e.id), self.wall_z(e.id)) else { continue };
                     let openings = self.openings(e.id);
@@ -735,6 +737,7 @@ impl Project {
     /// 이전 버전 파일에 없는 기본 유형을 넣는다.
     pub fn ensure_types(&mut self) {
         for (category, family, name, t, width) in [
+            (Category::Wall, CURTAIN, "1500 Grid", 100.0, 1500.0),
             (Category::Pad, "Building Pad", "Generic 300mm", 300.0, 0.0),
             (Category::Column, "Rectangular Column", "400 x 400", 400.0, 400.0),
             (Category::Column, ROUND_COLUMN, "400 dia", 400.0, 400.0),
@@ -746,6 +749,52 @@ impl Project {
                 self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0 });
             }
         }
+    }
+
+    /// 커튼월: 간격(type.width)을 넘지 않게 나눈 유리판과 멀리언
+    fn curtain_prisms(&self, id: u64, t: &FamilyType) -> Vec<Prism> {
+        let (Some(s), Some((z0, z1))) = (self.wall_shape(id), self.wall_z(id)) else { return vec![] };
+        let spacing = t.width.max(200.0);
+        let (columns, rows) = ((s.length / spacing).ceil().max(1.0) as usize, ((z1 - z0) / spacing).ceil().max(1.0) as usize);
+        let (dx, dz) = (s.length / columns as f64, (z1 - z0) / rows as f64);
+        let openings = self.openings(id);
+        // from..to 구간을 두께 depth의 다각형으로
+        let slab = |from: f64, to: f64, depth: f64| {
+            let (a, b) = (s.point(from), s.point(to));
+            let (m, n) = (s.normal(from) * (depth / 2.0), s.normal(to) * (depth / 2.0));
+            vec![a - m, b - n, b + n, a + m]
+        };
+        let open = |at: f64, z: f64| openings.iter().any(|o| o.0 < at && at < o.1 && o.2 < z && z < o.3);
+        let mut out = Vec::new();
+        let mut push = |category, from: f64, to: f64, depth: f64, lo: f64, hi: f64| {
+            if to - from > 1.0 && hi - lo > 1.0 && !open((from + to) / 2.0, (lo + hi) / 2.0) {
+                out.push(Prism::new(id, category, slab(from, to, depth), lo, hi));
+            }
+        };
+        for i in 0..columns {
+            let (from, to) = (dx * i as f64, dx * (i + 1) as f64);
+            // 곡선 벽은 한 칸을 다시 잘게 나눈다.
+            let pieces = if s.curve.is_arc() { 4 } else { 1 };
+            for k in 0..pieces {
+                let (p, q) = (from + (to - from) * k as f64 / pieces as f64, from + (to - from) * (k + 1) as f64 / pieces as f64);
+                for j in 0..rows {
+                    let base = z0 + dz * j as f64;
+                    push(Category::Window, p, q, 20.0, base, base + dz);
+                }
+                for j in 0..=rows {
+                    let y = (z0 + dz * j as f64 - 25.0).clamp(z0, z1 - 50.0);
+                    push(Category::Railing, p, q, t.thickness, y, y + 50.0);
+                }
+            }
+        }
+        for i in 0..=columns {
+            let at = (dx * i as f64 - 25.0).clamp(0.0, (s.length - 50.0).max(0.0));
+            for j in 0..rows {
+                let base = z0 + dz * j as f64;
+                push(Category::Railing, at, at + 50.0, t.thickness + 10.0, base, base + dz);
+            }
+        }
+        out
     }
 
     fn family_prisms(&self, owner: u64, t: &FamilyType, origin: DVec2, x: DVec2, y: DVec2, z: f64) -> Vec<Prism> {
@@ -1068,6 +1117,16 @@ impl<T: Clone + PartialEq> History<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn curtain_wall_has_panels_and_mullions() {
+        let mut p = super::Project::new();
+        let t = p.types.iter().find(|t| t.family == super::CURTAIN).unwrap().id;
+        let base = p.levels[0].id;
+        p.add(t, super::Kind::Wall { a: glam::DVec2::ZERO, b: glam::DVec2::new(6000.0, 0.0), location: super::LocationLine::Center, base, base_offset: 0.0, top: super::WallTop::Unconnected(3000.0), bulge: 0.0 });
+        let panels = p.prisms().iter().filter(|s| s.category == super::Category::Window).count();
+        assert_eq!(panels, 8);
+    }
+
     use super::*;
 
     fn v(x: f64, y: f64) -> DVec2 { DVec2::new(x, y) }

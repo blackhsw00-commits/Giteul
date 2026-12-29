@@ -152,14 +152,17 @@ impl App {
         }
     }
 
-    pub(crate) fn schedule_view(&mut self, ui: &mut egui::Ui, category: Category) {
-        let table = schedule::schedule(&self.project, category);
+    pub(crate) fn schedule_view(&mut self, ui: &mut egui::Ui) {
+        let (table, file) = match self.view {
+            ViewId::Schedule(c) => (schedule::schedule(&self.project, c), c.english()),
+            _ => (schedule::rooms(&self.project), "Rooms"),
+        };
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(self.view_name(ViewId::Schedule(category)));
+                ui.heading(self.view_name(self.view));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr("Export CSV…", "CSV 내보내기…")).clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{}.csv", category.label().replace('/', "-"))).save_file() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{file}.csv")).save_file() {
                             self.message = match std::fs::write(&path, table.to_csv()) {
                                 Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
                                 Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
