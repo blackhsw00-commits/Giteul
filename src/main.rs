@@ -16,6 +16,7 @@ mod modify;
 mod clip;
 mod group;
 mod ifc;
+mod ifc_import;
 mod render;
 mod hole;
 mod sheet;
@@ -197,7 +198,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -582,6 +583,25 @@ impl App {
                         Ok(()) => tr("Exported", "내보냈습니다").into(),
                         Err(e) => e.to_string(),
                     };
+                }
+            }
+            Action::ImportIfc => {
+                let level = match self.view { ViewId::Plan(l) => l, _ => self.project.levels[0].id };
+                if let Some(path) = rfd::FileDialog::new().add_filter("IFC", &["ifc", "IFC"]).pick_file() {
+                    let name = path.file_name().map_or_else(|| "IFC".into(), |n| n.to_string_lossy().into_owned());
+                    let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| ifc_import::parse(&String::from_utf8_lossy(&bytes)));
+                    match read {
+                        Ok(mesh) => {
+                            let count = mesh.len();
+                            let lines = ifc_import::plan_lines(&mesh);
+                            self.edit(|p| {
+                                p.add_underlay(level, name, lines, vec![]);
+                                if let Some(u) = p.underlays.last_mut() { u.mesh = mesh; }
+                            });
+                            self.message = trf!("Linked IFC: {count} triangles", "IFC 링크: 삼각형 {count}개");
+                        }
+                        Err(e) => self.message = e,
+                    }
                 }
             }
             Action::Group => {
@@ -1863,7 +1883,13 @@ impl App {
             _ => self.cam3,
         };
         if self.need_fit && section_view.is_none() {
-            cam.fit(&prisms);
+            // IFC 링크도 화면에 들어오게 한다.
+            let mut all = prisms.to_vec();
+            all.extend(self.project.underlays.iter().flat_map(|u| &u.mesh).map(|t| {
+                let (z0, z1) = (t[0].z.min(t[1].z).min(t[2].z), t[0].z.max(t[1].z).max(t[2].z));
+                model::Prism::new(0, Category::Component, t.iter().map(|p| p.truncate()).collect(), z0, z1)
+            }));
+            cam.fit(&all);
         }
         self.need_fit = false;
         let (pointer, scroll, pinch, shift, delta) = ui.input(|i| {
@@ -2002,7 +2028,7 @@ impl App {
         let tool = self.tool;
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
-                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
+                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc), (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
                     if ui.button(label).clicked() {
                         actions.push(a);
                         ui.close();

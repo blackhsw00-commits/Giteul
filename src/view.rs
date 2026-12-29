@@ -305,6 +305,23 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
     if settings.shadows && style != Style::Wireframe && project.terrain.is_none() && !(cam.ortho && cam.pitch == 0.0) {
         shadows(&mut scene, &prisms, settings, &rel);
     }
+    // IFC 링크
+    for t in project.underlays.iter().flat_map(|u| &u.mesh) {
+        let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+        let base = [0.62f32, 0.66, 0.72];
+        let color = match style {
+            Style::Wireframe => continue,
+            Style::HiddenLine => [1.0; 3],
+            Style::Consistent => base,
+            Style::Shaded => base.map(|c| c * (0.62 + 0.38 * normal.dot(light).abs()) as f32),
+        };
+        scene.triangles.extend(t.map(|p| rel(p, color)));
+    }
+    for u in project.underlays.iter().filter(|u| !u.mesh.is_empty()) {
+        for edge in crate::ifc_import::feature_edges(&u.mesh) {
+            scene.lines.extend(edge.map(|p| rel(p, ink)));
+        }
+    }
     for s in &prisms {
         let selected = selection.contains(&s.owner);
         let base = if selected { [0.31, 0.65, 1.0] } else { s.material.map_or_else(|| painted.get(&s.owner).copied().unwrap_or(base_color(s.category)), |m| m.color()) };

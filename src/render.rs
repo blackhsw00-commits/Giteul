@@ -81,6 +81,11 @@ impl Model {
                 push(points, normals, surface);
             }
         }
+        let linked = Surface { color: linear([0.62, 0.66, 0.72]), pattern: 0, glass: false };
+        for t in project.underlays.iter().flat_map(|u| &u.mesh) {
+            let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+            push(*t, [normal; 3], linked);
+        }
         let ground = project.ground();
         if let Some(heights) = &ground {
             let surface = Surface { color: linear([0.36, 0.46, 0.27]), pattern: 0, glass: false };
@@ -96,7 +101,7 @@ impl Model {
             None
         } else {
             // 가장 낮은 객체의 바로 아래에 바닥을 둔다.
-            Some(prisms.iter().map(|p| p.z0).min_by(f64::total_cmp).unwrap_or(0.0) - 5.0)
+            Some(prisms.iter().map(|p| p.z0).chain(project.underlays.iter().flat_map(|u| u.mesh.iter().flatten().map(|p| p.z))).min_by(f64::total_cmp).unwrap_or(0.0) - 5.0)
         };
         let (azimuth, altitude) = (settings.azimuth.to_radians(), settings.altitude.clamp(5.0, 89.0).to_radians());
         let sun = DVec3::new(azimuth.sin() * altitude.cos(), azimuth.cos() * altitude.cos(), altitude.sin());

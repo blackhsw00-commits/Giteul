@@ -218,6 +218,9 @@ pub struct Underlay {
     /// 모델 위에 그릴지 여부. 레빗처럼 기본은 뒤(배경).
     #[serde(default)]
     pub front: bool,
+    /// IFC 링크의 3D 형상 (mm)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mesh: Vec<[DVec3; 3]>,
 }
 
 impl Underlay {
@@ -234,6 +237,7 @@ impl Underlay {
         let map = |p: DVec2| center + turn.rotate(p - old);
         self.lines.iter_mut().flatten().for_each(|p| *p = map(*p));
         self.texts.iter_mut().for_each(|t| t.0 = map(t.0));
+        self.mesh.iter_mut().flatten().for_each(|p| *p = map(p.truncate()).extend(p.z));
         self.angle = angle;
     }
 }
@@ -545,7 +549,7 @@ impl Project {
 
     pub fn add_underlay(&mut self, level: u64, name: String, lines: Vec<[DVec2; 2]>, texts: Vec<(DVec2, f64, String)>) {
         let id = self.take_id();
-        self.underlays.push(Underlay { id, level, name, lines, texts, angle: 0.0, front: false });
+        self.underlays.push(Underlay { id, level, name, lines, texts, angle: 0.0, front: false, mesh: vec![] });
     }
 
     pub fn add_sheet(&mut self) -> u64 {
