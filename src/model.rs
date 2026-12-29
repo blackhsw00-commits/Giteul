@@ -49,6 +49,10 @@ pub struct Level { pub id: u64, pub name: String, pub elevation: f64 }
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Grid { pub id: u64, pub name: String, pub a: DVec2, pub b: DVec2 }
 
+/// 단면선. a에서 b를 보고 왼쪽을 바라본다.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Section { pub id: u64, pub name: String, pub a: DVec2, pub b: DVec2 }
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationLine { Center, Exterior, Interior }
 
@@ -101,6 +105,8 @@ pub struct Project {
     pub families: Vec<LoadedFamily>,
     #[serde(default)]
     pub terrain: Option<Terrain>,
+    #[serde(default)]
+    pub sections: Vec<Section>,
 }
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
@@ -286,7 +292,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None,
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -327,6 +333,13 @@ impl Project {
         let mut n = self.grids.len() + 1;
         while self.grids.iter().any(|g| g.name == n.to_string()) { n += 1; }
         self.grids.push(Grid { id, name: n.to_string(), a, b });
+        id
+    }
+
+    pub fn add_section(&mut self, a: DVec2, b: DVec2) -> u64 {
+        let id = self.take_id();
+        let n = (1..).find(|n| !self.sections.iter().any(|s| s.name == format!("Section {n}"))).unwrap_or(1);
+        self.sections.push(Section { id, name: format!("Section {n}"), a, b });
         id
     }
 
@@ -670,6 +683,7 @@ impl Project {
     pub fn delete(&mut self, ids: &[u64]) {
         self.elements.retain(|e| !ids.contains(&e.id) && !matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)));
         self.grids.retain(|g| !ids.contains(&g.id));
+        self.sections.retain(|s| !ids.contains(&s.id));
     }
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.
@@ -708,6 +722,13 @@ impl Project {
         for g in &mut self.grids {
             if ids.contains(&g.id) { g.a = f(g.a); g.b = f(g.b); }
         }
+        for s in &mut self.sections {
+            if ids.contains(&s.id) {
+                (s.a, s.b) = (f(s.a), f(s.b));
+                // 대칭하면 보는 방향도 대칭되도록 끝점을 바꾼다.
+                if mirrored { std::mem::swap(&mut s.a, &mut s.b); }
+            }
+        }
     }
 
     /// 복사본을 만들고 새 id 목록을 돌려준다. 벽을 복사하면 문·창도 복사한다.
@@ -727,6 +748,8 @@ impl Project {
         let grids: Vec<Grid> = self.grids.iter().filter(|g| ids.contains(&g.id)).cloned().collect();
         let mut new: Vec<u64> = map.values().copied().collect();
         for g in grids { new.push(self.add_grid(g.a, g.b)); }
+        let sections: Vec<Section> = self.sections.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
+        for s in sections { new.push(self.add_section(s.a, s.b)); }
         new
     }
 

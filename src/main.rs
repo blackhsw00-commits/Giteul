@@ -7,6 +7,8 @@ mod i18n;
 mod model;
 mod terrain;
 mod theme;
+mod docs;
+mod schedule;
 mod view;
 
 use crate::i18n::{tr, trf};
@@ -150,17 +152,17 @@ fn model_checks() -> Vec<Check> {
 // ---------------------------------------------------------------- 상태
 
 #[derive(Clone, Copy, PartialEq)]
-enum ViewId { Plan(u64), ThreeD, Elevation(usize) }
+enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Move, Copy, Rotate, Mirror }
+enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Move, Copy, Rotate, Mirror }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
-            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"),
+            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"),
             Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"),
         }
     }
@@ -174,7 +176,7 @@ impl Tool {
 
 /// 리본 탭
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Architecture, Site, Family, Modify }
+enum Tab { Architecture, Site, View, Family, Modify }
 
 /// 벽·바닥·지붕을 그리는 방법
 #[derive(Clone, Copy, PartialEq)]
@@ -220,6 +222,7 @@ struct App {
     cam2: std::collections::HashMap<u64, Camera2D>,
     cam3: Camera3D,
     elev: [Camera3D; 4],
+    cam_section: std::collections::HashMap<u64, Camera3D>,
     need_fit: bool,
     box_start: Option<Pos2>,
     dim_edit: Option<String>,
@@ -275,6 +278,7 @@ impl App {
             cam2: Default::default(),
             cam3: Camera3D::new(),
             elev: [0, 1, 2, 3].map(Camera3D::elevation),
+            cam_section: Default::default(),
             need_fit: auto_exit,
             box_start: None,
             dim_edit: None,
@@ -333,7 +337,7 @@ impl App {
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level));
         }
-        if tool.category().is_some() || tool == Tool::Grid {
+        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section) {
             self.selection.clear();
         }
         self.tool = tool;
@@ -407,6 +411,7 @@ impl App {
         self.points.clear();
         self.arc_end = None;
         self.cam2.clear();
+        self.cam_section.clear();
         let level = self.project.levels.first().map_or(0, |l| l.id);
         self.tabs = vec![ViewId::Plan(level), ViewId::ThreeD];
         self.view = ViewId::Plan(level);
@@ -450,18 +455,15 @@ impl App {
                     self.history.redo(&mut self.project);
                 }
                 let project = &self.project;
-                self.selection.retain(|id| project.element(*id).is_some() || project.grids.iter().any(|g| g.id == *id));
-                self.tabs.retain(|v| !matches!(v, ViewId::Plan(l) if project.level(*l).is_none()));
-                if !self.tabs.contains(&self.view) {
-                    self.view = ViewId::ThreeD;
-                    self.open_view(ViewId::ThreeD);
-                }
+                self.selection.retain(|id| project.element(*id).is_some() || project.grids.iter().any(|g| g.id == *id) || project.sections.iter().any(|x| x.id == *id));
+                self.drop_missing_views();
                 self.points.clear();
         self.arc_end = None;
             }
             Action::Delete => {
                 let ids = std::mem::take(&mut self.selection);
                 self.edit(|p| p.delete(&ids));
+                self.drop_missing_views();
             }
             Action::SetTool(t) => self.set_tool(t),
             Action::AddLevel => {
@@ -506,6 +508,19 @@ impl App {
                 self.dim_edit = None;
                 self.message.clear();
             }
+        }
+    }
+
+    /// 없어진 레벨·단면의 뷰 탭을 닫는다.
+    fn drop_missing_views(&mut self) {
+        let project = &self.project;
+        self.tabs.retain(|v| match v {
+            ViewId::Plan(l) => project.level(*l).is_some(),
+            ViewId::Section(id) => project.sections.iter().any(|s| s.id == *id),
+            _ => true,
+        });
+        if !self.tabs.contains(&self.view) {
+            self.open_view(ViewId::ThreeD);
         }
     }
 
@@ -661,6 +676,17 @@ impl App {
                     self.points.push(p);
                 }
             }
+            Tool::Section => {
+                if let Some(a) = last {
+                    if a.distance(p) >= 500.0 {
+                        let id = self.edit(|pr| pr.add_section(a, p));
+                        self.set_tool(Tool::Select);
+                        self.selection = vec![id];
+                    }
+                } else {
+                    self.points.push(p);
+                }
+            }
             Tool::Move | Tool::Copy => {
                 if let Some(a) = last {
                     let d = p - a;
@@ -794,6 +820,9 @@ impl App {
         }
         if let Some(g) = self.project.grids.iter().find(|g| segment_distance(p, g.a, g.b) < tol) {
             return Some(g.id);
+        }
+        if let Some(x) = self.project.sections.iter().find(|x| segment_distance(p, x.a, x.b) < tol) {
+            return Some(x.id);
         }
         for e in self.project.elements.iter().rev() {
             match &e.kind {
@@ -934,6 +963,7 @@ impl App {
         if self.need_fit {
             let mut pts: Vec<DVec2> = self.project.prisms().iter().flat_map(|s| s.poly.clone()).collect();
             pts.extend(self.project.grids.iter().flat_map(|g| [g.a, g.b]));
+            pts.extend(self.project.sections.iter().flat_map(|x| [x.a, x.b]));
             cam.fit(rect, &pts);
             self.need_fit = false;
         }
@@ -1100,6 +1130,27 @@ impl App {
             }
         }
 
+        // 단면선과 보는 방향 표시
+        for x in &self.project.sections {
+            let color = if selected(x.id) { BLUE } else { INK };
+            let stroke = Stroke::new(1.5, color);
+            painter.extend(Shape::dashed_line(&[at(x.a), at(x.b)], stroke, 18.0, 8.0));
+            let d = docs::section_direction(x);
+            let d = egui::vec2(d.x as f32, -d.y as f32);
+            for end in [at(x.a), at(x.b)] {
+                let side = egui::vec2(-d.y, d.x);
+                painter.add(Shape::convex_polygon(vec![end + d * 18.0, end + side * 8.0, end - side * 8.0], color, Stroke::NONE));
+            }
+            painter.text(at(x.a) - d * 14.0, Align2::CENTER_CENTER, &x.name, FontId::proportional(13.0), color);
+        }
+        // 단면선이나 머리를 두 번 클릭하면 단면 뷰를 연다.
+        let mut open_section = None;
+        if self.tool == Tool::Select && response.double_clicked() {
+            if let Some(p) = hover.map(|p| cam.to_world(rect, p)) {
+                open_section = self.project.sections.iter().find(|x| segment_distance(p, x.a, x.b) < 8.0 / cam.scale).map(|x| x.id);
+            }
+        }
+
         // ---- 입력 처리
         let raw = hover.map(|p| cam.to_world(rect, p));
         let tol = 6.0 / cam.scale;
@@ -1128,6 +1179,7 @@ impl App {
                                 && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.point(*along)])),
                         }).map(|e| e.id).collect();
                         found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
+                        found.extend(self.project.sections.iter().filter(|x| inside(&[x.a, x.b])).map(|x| x.id));
                         self.selection = found;
                         self.box_start = None;
                     }
@@ -1236,6 +1288,9 @@ impl App {
         }
 
         self.temporary_dimension(ui, &painter, rect, &cam);
+        if let Some(id) = open_section {
+            self.open_view(ViewId::Section(id));
+        }
     }
 
     /// 선택한 벽의 길이, 문·창의 위치를 표시하고 클릭하면 값을 입력한다.
@@ -1301,28 +1356,37 @@ impl App {
 
     // ------------------------------------------------------------ 3D·입면 뷰
 
-    fn model_view(&mut self, ui: &mut egui::Ui, elevation_view: Option<usize>) {
+    fn model_view(&mut self, ui: &mut egui::Ui, view: ViewId) {
+        let elevation_view = match view { ViewId::Elevation(i) => Some(i), _ => None };
+        let section_view = match view { ViewId::Section(id) => Some(id), _ => None };
+        let flat = elevation_view.is_some() || section_view.is_some();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return;
         }
         ui.painter().rect_filled(rect, 12.0, theme::SKY);
         let prisms = self.project.prisms();
-        let mut cam = match elevation_view {
-            Some(i) => self.elev[i],
-            None => self.cam3,
-        };
         if self.need_fit {
-            cam.fit(&prisms);
-            self.need_fit = false;
+            if let Some(id) = section_view {
+                self.cam_section.remove(&id);
+            }
         }
+        let mut cam = match (elevation_view, section_view) {
+            (Some(i), _) => self.elev[i],
+            (_, Some(id)) => match self.section_camera(id, rect) { Some(c) => c, None => return },
+            _ => self.cam3,
+        };
+        if self.need_fit && section_view.is_none() {
+            cam.fit(&prisms);
+        }
+        self.need_fit = false;
         let (pointer, scroll, pinch, shift, delta) = ui.input(|i| {
             (i.pointer.hover_pos(), i.smooth_scroll_delta.y, i.zoom_delta(), i.modifiers.shift, i.pointer.delta())
         });
         if response.contains_pointer() {
             cam.zoom(pinch as f64 * (scroll as f64 * 0.003).exp());
         }
-        let sculpting = self.tool == Tool::Sculpt && elevation_view.is_none();
+        let sculpting = self.tool == Tool::Sculpt && !flat;
         let mut ring = None;
         if sculpting {
             let ground = pointer.filter(|p| rect.contains(*p) && response.contains_pointer()).and_then(|p| {
@@ -1355,7 +1419,7 @@ impl App {
         let middle = response.dragged_by(egui::PointerButton::Middle);
         let right = response.dragged_by(egui::PointerButton::Secondary);
         let left = response.dragged_by(egui::PointerButton::Primary) && !sculpting;
-        if elevation_view.is_some() {
+        if flat {
             if middle || right || left {
                 cam.pan(delta, rect.height());
             }
@@ -1378,21 +1442,13 @@ impl App {
             }).collect();
             painter.add(Shape::line(points, Stroke::new(2.0, BLUE)));
         }
-        // 입면에는 레벨 선을 표시한다.
-        if elevation_view.is_some() {
-            let painter = ui.painter_at(rect);
-            for l in &self.project.levels {
-                let p = cam.target.with_z(l.elevation);
-                if let Some(s) = cam.project(rect, p) {
-                    let stroke = Stroke::new(1.0, Color32::from_rgb(150, 152, 185));
-                    painter.extend(Shape::dashed_line(&[Pos2::new(rect.left() + 10.0, s.y), Pos2::new(rect.right() - 110.0, s.y)], stroke, 12.0, 6.0));
-                    painter.text(Pos2::new(rect.right() - 105.0, s.y), Align2::LEFT_CENTER, format!("{}  {:.0}", l.name, l.elevation), FontId::proportional(13.0), INK);
-                }
-            }
+        if flat {
+            self.datum_overlay(ui, rect, &cam, section_view);
         }
-        match elevation_view {
-            Some(i) => self.elev[i] = cam,
-            None => self.cam3 = cam,
+        match (elevation_view, section_view) {
+            (Some(i), _) => self.elev[i] = cam,
+            (_, Some(id)) => { self.cam_section.insert(id, cam); }
+            _ => self.cam3 = cam,
         }
     }
 
@@ -1421,7 +1477,7 @@ impl App {
                 }
             });
             ui.add_space(16.0);
-            for (tab, label) in [(Tab::Architecture, tr("Architecture", "건축")), (Tab::Site, tr("Site", "대지")), (Tab::Family, tr("Family", "패밀리")), (Tab::Modify, tr("Modify", "수정"))] {
+            for (tab, label) in [(Tab::Architecture, tr("Architecture", "건축")), (Tab::Site, tr("Site", "대지")), (Tab::View, tr("View", "뷰")), (Tab::Family, tr("Family", "패밀리")), (Tab::Modify, tr("Modify", "수정"))] {
                 if theme::tool(ui, self.tab == tab, label).clicked() {
                     self.tab = tab;
                 }
@@ -1458,6 +1514,20 @@ impl App {
                     for t in [Tool::Sculpt, Tool::Pad] {
                         tool_button(ui, t, actions);
                     }
+                }
+                Tab::View => {
+                    tool_button(ui, Tool::Section, actions);
+                    if theme::tool(ui, false, tr("3D View", "3D 뷰")).clicked() {
+                        actions.push(Action::OpenView(ViewId::ThreeD));
+                    }
+                    ui.menu_button(tr("Schedules", "일람표"), |ui| {
+                        for c in Category::ALL {
+                            if ui.button(c.label()).clicked() {
+                                actions.push(Action::OpenView(ViewId::Schedule(c)));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 Tab::Family => {
                     if theme::tool(ui, false, tr("Family Editor", "패밀리 편집기")).clicked() {
@@ -1632,6 +1702,25 @@ impl App {
                 });
                 return;
             }
+            if let Some(mut x) = self.project.sections.iter().find(|x| x.id == id).cloned() {
+                ui.label(tr("Section", "단면"));
+                ui.horizontal(|ui| {
+                    ui.label(tr("Name", "이름"));
+                    ui.text_edit_singleline(&mut x.name);
+                });
+                if ui.button(tr("Flip direction", "방향 반전")).clicked() {
+                    std::mem::swap(&mut x.a, &mut x.b);
+                }
+                if self.view != ViewId::Section(id) && ui.button(tr("Open view", "뷰 열기")).clicked() {
+                    self.open_view(ViewId::Section(id));
+                }
+                self.edit(|p| {
+                    if let Some(old) = p.sections.iter_mut().find(|o| o.id == id) {
+                        *old = x;
+                    }
+                });
+                return;
+            }
             let Some(mut e) = self.project.element(id).cloned() else { return };
             let category = self.project.category_of(&e);
             ui.label(category.label());
@@ -1742,6 +1831,8 @@ impl App {
             ViewId::Plan(l) => trf!("Plan: {}", "평면: {}", self.project.level(l).map_or("?", |l| &l.name)),
             ViewId::ThreeD => "3D".into(),
             ViewId::Elevation(i) => elevation_names()[i].into(),
+            ViewId::Section(id) => self.project.sections.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| s.name.clone()),
+            ViewId::Schedule(c) => trf!("Schedule: {}", "일람표: {}", c.label()),
         }
     }
 
@@ -1761,6 +1852,16 @@ impl App {
         egui::CollapsingHeader::new(tr("Elevation", "입면도")).default_open(true).show(ui, |ui| {
             for (i, name) in elevation_names().iter().enumerate() {
                 item(ui, ViewId::Elevation(i), name.to_string());
+            }
+        });
+        egui::CollapsingHeader::new(tr("Sections", "단면도")).default_open(true).show(ui, |ui| {
+            for x in &self.project.sections {
+                item(ui, ViewId::Section(x.id), x.name.clone());
+            }
+        });
+        ui.collapsing(tr("Schedules", "일람표"), |ui| {
+            for c in Category::ALL {
+                item(ui, ViewId::Schedule(c), c.label().into());
             }
         });
         ui.collapsing(tr("Family", "패밀리"), |ui| {
@@ -1793,6 +1894,8 @@ impl App {
             (Tool::Floor | Tool::Roof | Tool::Pad, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
             (Tool::Sculpt, _) => tr("Drag: sculpt / Right drag: orbit / Wheel: zoom / Esc: end", "드래그: 지형 편집 / 오른쪽 드래그: 회전 / 휠: 확대 / Esc: 끝내기"),
             (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
+            (Tool::Section, 0) => tr("Click the section start point (view looks to the left of the line)", "단면 시작점을 클릭하십시오 (선의 왼쪽을 바라봅니다)"),
+            (Tool::Section, _) => tr("Click the section end point", "단면 끝점을 클릭하십시오"),
             (Tool::Component, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
             (Tool::Move | Tool::Copy, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
             (Tool::Move | Tool::Copy, _) => tr("Click the target, or type a distance and press Enter", "목적점 클릭 또는 거리 입력 후 Enter"),
@@ -1933,8 +2036,8 @@ impl eframe::App for App {
             });
             match self.view {
                 ViewId::Plan(level) => self.plan_view(ui, level),
-                ViewId::ThreeD => self.model_view(ui, None),
-                ViewId::Elevation(i) => self.model_view(ui, Some(i)),
+                ViewId::Schedule(c) => self.schedule_view(ui, c),
+                v => self.model_view(ui, v),
             }
         });
         for a in actions {

@@ -34,10 +34,12 @@ impl Camera2D {
 }
 
 #[derive(Clone, Copy)]
-pub struct Camera3D { pub target: DVec3, pub yaw: f64, pub pitch: f64, pub distance: f64, pub ortho: bool }
+pub struct Camera3D { pub target: DVec3, pub yaw: f64, pub pitch: f64, pub distance: f64, pub ortho: bool,
+    /// 목표점을 지나는 면보다 앞쪽을 잘라낸다 (단면).
+    pub cut: bool }
 
 impl Camera3D {
-    pub fn new() -> Self { Self { target: DVec3::new(0.0, 0.0, 1500.0), yaw: -2.2, pitch: 0.55, distance: 20000.0, ortho: false } }
+    pub fn new() -> Self { Self { target: DVec3::new(0.0, 0.0, 1500.0), yaw: -2.2, pitch: 0.55, distance: 20000.0, ortho: false, cut: false } }
     /// 입면: direction은 0=남, 1=동, 2=북, 3=서 (해당 방향에서 바라봄)
     pub fn elevation(direction: usize) -> Self {
         use std::f64::consts::FRAC_PI_2;
@@ -56,7 +58,7 @@ impl Camera3D {
         let far = self.distance * 20.0 + 500_000.0;
         let proj = if self.ortho {
             let h = self.distance * 0.35;
-            DMat4::orthographic_rh(-h * aspect, h * aspect, -h, h, -far, far)
+            DMat4::orthographic_rh(-h * aspect, h * aspect, -h, h, if self.cut { self.distance } else { -far }, far)
         } else {
             DMat4::perspective_rh(40f64.to_radians(), aspect, near, far)
         };
