@@ -234,6 +234,8 @@ fn base_color(c: Category) -> [f32; 3] {
         Category::Roof => [0.66, 0.36, 0.30],
         Category::Component => [0.72, 0.70, 0.66],
         Category::Pad => [0.58, 0.54, 0.48],
+        Category::Column => [0.74, 0.74, 0.76],
+        Category::Stair => [0.70, 0.66, 0.58],
     }
 }
 

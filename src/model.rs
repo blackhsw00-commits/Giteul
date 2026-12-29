@@ -6,6 +6,11 @@ use crate::curve::Curve;
 use crate::family::{Family, FamilyCategory, Material};
 use crate::terrain::{self, Terrain};
 use glam::{DVec2, DVec3};
+pub const ROUND_COLUMN: &str = "Round Column";
+pub const TREAD: f64 = 280.0;
+pub const MAX_RISER: f64 = 180.0;
+
+use crate::roof;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -14,12 +19,12 @@ const JOIN_TOL: f64 = 1.0;
 const UNDO_LIMIT: usize = 200;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad }
+pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad, Column, Stair }
 
 impl Category {
-    pub const ALL: [Category; 7] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad];
+    pub const ALL: [Category; 9] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad, Category::Column, Category::Stair];
     pub fn label(self) -> &'static str {
-        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Component => tr("Furniture/Generic", "가구·일반") }
+        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Column => tr("Column", "기둥"), Self::Stair => tr("Stair", "계단"), Self::Component => tr("Furniture/Generic", "가구·일반") }
     }
 }
 
@@ -81,11 +86,23 @@ pub enum Kind {
     /// 문·창. along은 호스트 벽 시작점에서 개구부 중심까지의 거리.
     Opening { host: u64, along: f64, sill: f64, flip: bool, hand: bool },
     Floor { level: u64, offset: f64, points: Vec<DVec2> },
-    Roof { level: u64, offset: f64, points: Vec<DVec2> },
+    Roof {
+        level: u64, offset: f64, points: Vec<DVec2>,
+        /// 경사(도). 0이면 평지붕.
+        #[serde(default)]
+        slope: f64,
+        /// 경사를 두지 않는 변 (박공)
+        #[serde(default)]
+        gables: Vec<usize>,
+    },
     /// 건물 패드: 경계 안의 지형을 패드 아랫면 높이로 만든다.
     Pad { level: u64, offset: f64, points: Vec<DVec2> },
     /// 가구 등 배치 구성요소. angle은 라디안.
     Component { level: u64, offset: f64, position: DVec2, angle: f64 },
+    /// 기둥: 레벨에서 바로 위 레벨까지
+    Column { level: u64, offset: f64, position: DVec2, angle: f64 },
+    /// 직선 계단: start에서 end 방향으로 바로 위 레벨까지 오른다.
+    Stair { level: u64, offset: f64, start: DVec2, end: DVec2 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -307,11 +324,11 @@ impl Project {
             (Window, "Fixed Window", "600 x 600", 0.0, 600.0, 600.0, 1500.0),
             (Floor, "Floor", "Generic 150mm", 150.0, 0.0, 0.0, 0.0),
             (Roof, "Basic Roof", "Flat 250mm", 250.0, 0.0, 0.0, 0.0),
-            (Pad, "Building Pad", "Generic 300mm", 300.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
             p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0 });
         }
+        p.ensure_types();
         p
     }
 
@@ -523,9 +540,39 @@ impl Project {
                     let top = self.elevation(*level) + offset;
                     out.push(Prism::new(e.id, category, points.clone(), top - t.thickness, top));
                 }
-                Kind::Roof { level, offset, points } => {
+                Kind::Roof { level, offset, points, slope, gables } => {
                     let bottom = self.elevation(*level) + offset;
                     out.push(Prism::new(e.id, category, points.clone(), bottom, bottom + t.thickness));
+                    // 처마판 위에 경사면을 쌓는다. 볼록하지 않은 경계는 평지붕으로 남는다.
+                    for (low, high, z0, z1) in roof::sloped(points, *slope, gables).unwrap_or_default() {
+                        let base = bottom + t.thickness;
+                        out.push(Prism { top: Some(high), ..Prism::new(e.id, category, low, base + z0, base + z1) });
+                    }
+                }
+                Kind::Column { level, offset, position, angle } => {
+                    let z0 = self.elevation(*level) + offset;
+                    let z1 = z0 + self.rise(*level);
+                    let (x, y) = (DVec2::from_angle(*angle), DVec2::from_angle(*angle).perp());
+                    if t.family == ROUND_COLUMN {
+                        let poly: Vec<DVec2> = (0..32).map(|i| *position + DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0) * (t.width / 2.0)).collect();
+                        let normal = |i: usize| { let n = DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0); DVec3::new(n.x, n.y, 0.0) };
+                        let normals = (0..32).map(|i| Some([normal(i), normal(i + 1), normal(i + 1), normal(i)])).collect();
+                        out.push(Prism { normals: Some(normals), ..Prism::new(e.id, category, poly, z0, z1) });
+                    } else {
+                        let (w, d) = (x * (t.width / 2.0), y * (t.thickness / 2.0));
+                        out.push(Prism::new(e.id, category, vec![*position - w - d, *position + w - d, *position + w + d, *position - w + d], z0, z1));
+                    }
+                }
+                Kind::Stair { level, offset, start, end } => {
+                    let z0 = self.elevation(*level) + offset;
+                    let (steps, riser) = self.stair_steps(*level);
+                    let dir = (*end - *start).normalize_or(DVec2::X);
+                    let side = dir.perp() * (t.width / 2.0);
+                    // 마지막 챌판은 위층 바닥이 받는다.
+                    for i in 0..steps - 1 {
+                        let (a, b) = (*start + dir * (TREAD * i as f64), *start + dir * (TREAD * (i + 1) as f64));
+                        out.push(Prism::new(e.id, category, vec![a - side, b - side, b + side, a + side], z0, z0 + riser * (i + 1) as f64));
+                    }
                 }
                 Kind::Pad { level, offset, points } => {
                     let top = self.elevation(*level) + offset;
@@ -538,6 +585,34 @@ impl Project {
             }
         }
         out
+    }
+
+    /// 바로 위 레벨까지의 높이. 없으면 3000.
+    pub fn rise(&self, level: u64) -> f64 {
+        let z = self.elevation(level);
+        self.levels.iter().map(|l| l.elevation - z).filter(|d| *d > 1.0).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d)))).unwrap_or(3000.0)
+    }
+
+    /// 챌판 수와 챌판 높이 (최대 180mm)
+    pub fn stair_steps(&self, level: u64) -> (usize, f64) {
+        let rise = self.rise(level);
+        let n = (rise / MAX_RISER).ceil().max(2.0) as usize;
+        (n, rise / n as f64)
+    }
+
+    /// 이전 버전 파일에 없는 기본 유형을 넣는다.
+    pub fn ensure_types(&mut self) {
+        for (category, family, name, t, width) in [
+            (Category::Pad, "Building Pad", "Generic 300mm", 300.0, 0.0),
+            (Category::Column, "Rectangular Column", "400 x 400", 400.0, 400.0),
+            (Category::Column, ROUND_COLUMN, "400 dia", 400.0, 400.0),
+            (Category::Stair, "Stair", "Width 1200", 0.0, 1200.0),
+        ] {
+            if !self.types.iter().any(|x| x.category == category && x.family == family) {
+                let id = self.take_id();
+                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0 });
+            }
+        }
     }
 
     fn family_prisms(&self, owner: u64, t: &FamilyType, origin: DVec2, x: DVec2, y: DVec2, z: f64) -> Vec<Prism> {
@@ -708,9 +783,10 @@ impl Project {
                     if mirrored { *bulge = -*bulge; }
                 }
                 Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
+                Kind::Stair { start, end, .. } if ids.contains(&e.id) => (*start, *end) = (f(*start), f(*end)),
                 // 대칭하면 벽의 왼쪽과 오른쪽이 바뀌므로 방향도 뒤집는다.
                 Kind::Opening { host, flip, .. } if mirrored && ids.contains(host) => *flip = !*flip,
-                Kind::Component { position, angle, .. } if ids.contains(&e.id) => {
+                Kind::Component { position, angle, .. } | Kind::Column { position, angle, .. } if ids.contains(&e.id) => {
                     let moved = f(*position);
                     *angle = (f(*position + DVec2::from_angle(*angle)) - moved).to_angle();
                     *position = moved;

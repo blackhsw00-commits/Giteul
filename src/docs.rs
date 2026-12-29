@@ -48,6 +48,14 @@ impl App {
         Some(cam)
     }
 
+    /// 단면선의 두 끝 사이에 해당하는 화면 영역
+    pub(crate) fn crop(&self, rect: Rect, cam: &Camera3D, id: u64) -> Rect {
+        let Some(s) = self.project.sections.iter().find(|s| s.id == id) else { return rect };
+        let x = |p: DVec2| cam.project(rect, p.extend(cam.target.z)).map(|q| q.x);
+        let (Some(a), Some(b)) = (x(s.a), x(s.b)) else { return rect };
+        rect.intersect(Rect::from_x_y_ranges(a.min(b)..=a.max(b), rect.y_range()))
+    }
+
     /// 입면과 단면에 잘린 면, 그리드, 레벨을 겹쳐 그린다.
     pub(crate) fn datum_overlay(&self, ui: &egui::Ui, rect: Rect, cam: &Camera3D, section: Option<u64>) {
         let painter = ui.painter_at(rect);
@@ -58,6 +66,7 @@ impl App {
         if let Some(s) = section {
             let at = |t: f64, z: f64| cam.project(rect, (s.a + right * t).extend(z));
             let mut outlines = Vec::new();
+            let painter = ui.painter_at(self.crop(rect, cam, s.id));
             for prism in self.project.prisms() {
                 let fill = if self.selection.contains(&prism.owner) { BLUE } else { Color32::from_rgb(70, 70, 74) };
                 for quad in cut_quads(&prism, s.a, right) {
@@ -70,8 +79,9 @@ impl App {
                 painter.add(Shape::closed_line(points, Stroke::new(2.0, INK)));
             }
             if let Some(ground) = self.project.ground() {
-                let points: Vec<Pos2> = (-600..=600).filter_map(|i| {
-                    let t = i as f64 * 500.0;
+                let length = s.a.distance(s.b);
+                let points: Vec<Pos2> = (0..=400).filter_map(|i| {
+                    let t = length * i as f64 / 400.0;
                     Terrain::height_at(&ground, s.a + right * t).and_then(|z| at(t, z))
                 }).collect();
                 painter.add(Shape::line(points, Stroke::new(2.0, Color32::from_rgb(120, 180, 100))));

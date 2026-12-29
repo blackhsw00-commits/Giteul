@@ -36,9 +36,11 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         Door | Window => vec![tr("Width (mm)", "폭 (mm)"), tr("Height (mm)", "높이 (mm)"), tr("Sill (mm)", "씰 높이 (mm)")],
         Floor | Roof | Pad => vec![tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
         Component => vec![tr("Height Offset (mm)", "높이 간격띄우기 (mm)")],
+        Column => vec![tr("Height (mm)", "높이 (mm)"), tr("Volume (m³)", "체적 (m³)")],
+        Stair => vec![tr("Risers", "챌판 수"), tr("Riser (mm)", "챌판 높이 (mm)"), tr("Tread (mm)", "디딤판 (mm)")],
     });
     // 합계를 내는 열
-    let summed: &[usize] = match category { Wall => &[2, 4, 5], Floor | Roof | Pad => &[2, 3], _ => &[] };
+    let summed: &[usize] = match category { Wall => &[2, 4, 5], Floor | Roof | Pad => &[2, 3], Column => &[3], _ => &[] };
     let mut sums = vec![0.0; headers.len()];
     let mut rows = Vec::new();
     for e in p.elements.iter().filter(|e| p.category_of(e) == category) {
@@ -70,6 +72,14 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                 add(&mut row, volume(e.id));
             }
             Kind::Component { level: l, offset, .. } => row.extend([level(*l), mm(*offset)]),
+            Kind::Column { level: l, .. } => {
+                row.extend([level(*l), mm(p.rise(*l))]);
+                add(&mut row, volume(e.id));
+            }
+            Kind::Stair { level: l, .. } => {
+                let (n, riser) = p.stair_steps(*l);
+                row.extend([level(*l), n.to_string(), format!("{riser:.1}"), mm(TREAD)]);
+            }
         }
         rows.push((e.id, row));
     }
