@@ -33,7 +33,7 @@ impl Project {
 impl App {
     /// 손잡이를 그리고 끌기를 처리한다. 손잡이를 잡고 있으면 true (상자 선택을 하지 않는다).
     pub(crate) fn end_handles(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, response: &egui::Response) -> bool {
-        let ViewId::Plan(level) = self.view else { return false };
+        let ViewId::Plan(level, _) = self.view else { return false };
         let [id] = self.selection[..] else {
             self.drag_end = None;
             return false;

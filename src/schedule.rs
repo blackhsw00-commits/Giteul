@@ -102,6 +102,33 @@ pub fn schedule(p: &Project, category: Category) -> Table {
     Table { headers, rows, total }
 }
 
+/// 층별 재료 물량: 벽·바닥·천장·지붕을 유형과 층으로 묶어 면적과 체적을 낸다.
+pub fn materials(p: &Project) -> Table {
+    let names = [tr("Structure", "구조"), tr("Substrate", "바탕"), tr("Insulation", "단열"), tr("Finish", "마감")];
+    let mut rows = Vec::new();
+    let mut total_volume = 0.0;
+    for category in [Category::Wall, Category::Floor, Category::Ceiling, Category::Roof] {
+        let table = schedule(p, category);
+        let column = if category == Category::Wall { 4 } else { 2 };
+        let mut areas: std::collections::BTreeMap<u64, f64> = Default::default();
+        for (id, row) in &table.rows {
+            let Some(e) = p.element(*id) else { continue };
+            *areas.entry(e.type_id).or_default() += row[column].parse::<f64>().unwrap_or(0.0);
+        }
+        for (type_id, area) in areas {
+            let Some(t) = p.ty(type_id).filter(|t| t.family != CURTAIN) else { continue };
+            let layers = if t.layers.is_empty() { vec![Layer { function: 0, thickness: t.thickness }] } else { t.layers.clone() };
+            for (i, layer) in layers.iter().enumerate() {
+                let volume = area * layer.thickness / 1000.0;
+                total_volume += volume;
+                rows.push((type_id, vec![format!("{} : {}", t.family, t.name), format!("{}", i + 1), names[(layer.function as usize).min(3)].to_string(), format!("{:.0}", layer.thickness), format!("{area:.2}"), format!("{volume:.2}")]));
+            }
+        }
+    }
+    let total = vec![format!("{} {}", tr("Total:", "합계:"), rows.len()), String::new(), String::new(), String::new(), String::new(), format!("{total_volume:.2}")];
+    Table { headers: vec![tr("Type", "유형"), tr("Layer", "층"), tr("Function", "기능"), tr("Thickness (mm)", "두께 (mm)"), tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")], rows, total }
+}
+
 /// 룸 일람표
 pub fn rooms(p: &Project) -> Table {
     let mut sum = 0.0;
@@ -130,6 +157,16 @@ mod tests {
         }
         assert!(walls.total[4].parse::<f64>().unwrap() > 0.0);
         assert_eq!(walls.to_csv().lines().count(), 6);
+    }
+
+    #[test]
+    fn takeoff_splits_layers() {
+        let mut p = crate::sample_project();
+        let wall = p.elements.iter().find(|e| p.category_of(e) == Category::Wall).unwrap().type_id;
+        let single = materials(&p).rows.len();
+        p.types.iter_mut().find(|t| t.id == wall).unwrap().layers = vec![Layer { function: 3, thickness: 20.0 }, Layer { function: 0, thickness: 180.0 }];
+        let split = materials(&p);
+        assert_eq!(split.rows.len(), single + 1);
     }
 
     #[test]

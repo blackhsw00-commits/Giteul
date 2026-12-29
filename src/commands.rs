@@ -119,9 +119,9 @@ impl App {
             Category::Ceiling => Tool::Ceiling, Category::Roof => Tool::Roof, Category::Column => Tool::Column, Category::Stair => Tool::Stair,
             Category::Railing => Tool::Railing, Category::Component => Tool::Component, Category::Pad => Tool::Pad,
         };
-        if !matches!(self.view, ViewId::Plan(_)) {
+        if !matches!(self.view, ViewId::Plan(..)) {
             let level = self.project.levels[0].id;
-            self.open_view(ViewId::Plan(level));
+            self.open_view(ViewId::Plan(level, 0));
         }
         self.set_tool(tool);
         self.chosen[category as usize] = type_id;

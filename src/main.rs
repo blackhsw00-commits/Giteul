@@ -166,7 +166,7 @@ fn model_checks() -> Vec<Check> {
 // ---------------------------------------------------------------- 상태
 
 #[derive(Clone, Copy, PartialEq)]
-enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
+enum ViewId { Plan(u64, u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Takeoff, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot, Extend, AngleDim, RadiusDim, FilledRegion, Cloud }
@@ -213,6 +213,7 @@ struct App {
     chain: Option<DVec2>,
     drag_end: Option<(u64, usize)>,
     drag_level: Option<u64>,
+    cut: f64,
     last_tool: Option<Tool>,
     previous: Vec<u64>,
     by_category: std::collections::HashSet<u64>,
@@ -321,8 +322,8 @@ impl App {
             keys: String::new(),
             key_time: Instant::now(),
             hand: false,
-            tabs: vec![ViewId::Plan(first), ViewId::ThreeD],
-            view: if auto_exit { ViewId::ThreeD } else { ViewId::Plan(first) },
+            tabs: vec![ViewId::Plan(first, 0), ViewId::ThreeD],
+            view: if auto_exit { ViewId::ThreeD } else { ViewId::Plan(first, 0) },
             cam2: Default::default(),
             cam3: Camera3D::new(),
             elev: [0, 1, 2, 3].map(Camera3D::elevation),
@@ -332,6 +333,7 @@ impl App {
             render: None,
             drag_end: None,
             drag_level: None,
+            cut: CUT_HEIGHT,
             chain: None,
             last_tool: None,
             previous: vec![],
@@ -380,7 +382,7 @@ impl App {
                     trf!("Imported {count} lines, {skipped} objects skipped", "선분 {count}개, 제외한 객체 {skipped}개")
                 };
                 self.edit(|p| p.add_underlay(level, name, r.lines, r.texts));
-                self.open_view(ViewId::Plan(level));
+                self.open_view(ViewId::Plan(level, 0));
                 self.need_fit = true;
             }
             Err(e) => self.message = trf!("Import failed: {e}", "가져오기 실패: {e}"),
@@ -420,10 +422,10 @@ impl App {
             self.message = tr("Select an element first", "먼저 객체를 선택하십시오").into();
             return;
         }
-        if !matches!(tool, Tool::Select | Tool::Sculpt) && !matches!(self.view, ViewId::Plan(_)) {
+        if !matches!(tool, Tool::Select | Tool::Sculpt) && !matches!(self.view, ViewId::Plan(..)) {
             // 그리기와 수정 도구는 평면 뷰에서 작업한다.
             let level = self.project.levels[0].id;
-            self.open_view(ViewId::Plan(level));
+            self.open_view(ViewId::Plan(level, 0));
         }
         if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::AngleDim | Tool::RadiusDim | Tool::Room | Tool::Text | Tool::Measure | Tool::DetailLine | Tool::RefPlane | Tool::Spot | Tool::FilledRegion | Tool::Cloud) {
             self.selection.clear();
@@ -503,8 +505,8 @@ impl App {
         self.cam2.clear();
         self.cam_section.clear();
         let level = self.project.levels.first().map_or(0, |l| l.id);
-        self.tabs = vec![ViewId::Plan(level), ViewId::ThreeD];
-        self.view = ViewId::Plan(level);
+        self.tabs = vec![ViewId::Plan(level, 0), ViewId::ThreeD];
+        self.view = ViewId::Plan(level, 0);
         self.need_fit = true;
         self.reset_types();
     }
@@ -517,13 +519,13 @@ impl App {
                 }
             }
             Action::ImportDxf => {
-                let level = match self.view { ViewId::Plan(l) => l, _ => self.project.levels[0].id };
+                let level = match self.view { ViewId::Plan(l, _) => l, _ => self.project.levels[0].id };
                 if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf", "DXF"]).pick_file() {
                     self.import_dxf(level, &path);
                 }
             }
             Action::ExportDxf => {
-                let level = match self.view { ViewId::Plan(l) => l, _ => self.project.levels[0].id };
+                let level = match self.view { ViewId::Plan(l, _) => l, _ => self.project.levels[0].id };
                 if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).set_file_name("plan.dxf").save_file() {
                     self.message = match std::fs::write(&path, annotate::plan_dxf(&self.project, level)) {
                         Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
@@ -616,7 +618,7 @@ impl App {
                 }
             }
             Action::ImportIfc => {
-                let level = match self.view { ViewId::Plan(l) => l, _ => self.project.levels[0].id };
+                let level = match self.view { ViewId::Plan(l, _) => l, _ => self.project.levels[0].id };
                 if let Some(path) = rfd::FileDialog::new().add_filter("IFC", &["ifc", "IFC"]).pick_file() {
                     let name = path.file_name().map_or_else(|| "IFC".into(), |n| n.to_string_lossy().into_owned());
                     let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| ifc_import::parse(&String::from_utf8_lossy(&bytes)));
@@ -674,7 +676,7 @@ impl App {
             Action::PasteLevel(level) => {
                 if let Some((source, ids)) = self.clipboard.clone() {
                     self.selection = self.edit(|p| p.paste(&source, &ids, DVec2::ZERO, Some(level)));
-                    self.open_view(ViewId::Plan(level));
+                    self.open_view(ViewId::Plan(level, 0));
                 }
             }
             Action::Delete => {
@@ -687,7 +689,7 @@ impl App {
                 let top = self.project.levels.iter().map(|l| l.elevation).fold(0.0, f64::max);
                 let name = format!("Level {}", self.project.levels.len() + 1);
                 let id = self.edit(|p| p.add_level(&name, top + 3000.0));
-                self.open_view(ViewId::Plan(id));
+                self.open_view(ViewId::Plan(id, 0));
             }
             Action::Fit => self.need_fit = true,
             Action::OpenView(v) => self.open_view(v),
@@ -746,7 +748,7 @@ impl App {
     fn drop_missing_views(&mut self) {
         let project = &self.project;
         self.tabs.retain(|v| match v {
-            ViewId::Plan(l) => project.level(*l).is_some(),
+            ViewId::Plan(l, v) => project.level(*l).is_some() && (*v == 0 || project.plan_views.iter().any(|p| p.id == *v)),
             ViewId::Section(id) => project.sections.iter().any(|s| s.id == *id),
             ViewId::Sheet(id) => project.sheets.iter().any(|s| s.id == *id),
             _ => true,
@@ -790,7 +792,7 @@ impl App {
     }
 
     fn finish_sketch(&mut self) {
-        let ViewId::Plan(level) = self.view else { return };
+        let ViewId::Plan(level, _) = self.view else { return };
         if self.tool == Tool::Railing || (self.tool == Tool::Stair && self.turned_stair) {
             self.finish_path(level);
             return;
@@ -1413,7 +1415,7 @@ impl App {
     }
 
     fn visible_wall(&self, id: u64, elevation: f64) -> bool {
-        !self.hidden.contains(&id) && self.project.wall_z(id).is_some_and(|(z0, z1)| z0 <= elevation + CUT_HEIGHT && z1 > elevation + 1.0)
+        !self.hidden.contains(&id) && self.project.wall_z(id).is_some_and(|(z0, z1)| z0 <= elevation + self.cut && z1 > elevation + 1.0)
     }
 
     /// 마우스 위치의 벽에 문·창을 넣을 수 있는 위치 (벽, 거리, 방향)
@@ -1573,10 +1575,12 @@ impl App {
 
     // ------------------------------------------------------------ 평면 뷰
 
-    fn plan_view(&mut self, ui: &mut egui::Ui, level: u64) {
+    fn plan_view(&mut self, ui: &mut egui::Ui, level: u64, variant: u64) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 12.0, CANVAS);
+        let frame = ui.painter_at(rect);
+        frame.rect_filled(rect, 12.0, CANVAS);
+        let settings = self.project.plan_settings(level, variant);
+        self.cut = settings.cut;
         let Some(elevation) = self.project.level(level).map(|l| l.elevation) else { return };
         let mut cam = *self.cam2.entry(level).or_insert(Camera2D { center: DVec2::ZERO, scale: 0.06 });
         if self.need_fit {
@@ -1602,6 +1606,12 @@ impl App {
         }
         self.cam2.insert(level, cam);
         let at = |p: DVec2| cam.to_screen(rect, p);
+        // 자르기 영역 밖은 그리지 않는다.
+        let crop = settings.crop.map(|[lo, hi]| Rect::from_two_pos(at(lo), at(hi)));
+        if let Some(area) = crop {
+            frame.rect_stroke(area, 0.0, Stroke::new(1.0, theme::MUTED), egui::StrokeKind::Outside);
+        }
+        let painter = ui.painter_at(crop.map_or(rect, |c| c.intersect(rect)));
 
         // 배경 격자
         let step = if cam.scale > 0.02 { 1000.0 } else { 10000.0 };
@@ -2018,6 +2028,7 @@ impl App {
             return;
         }
         let id = self.selection[0];
+        self.neighbor_dimensions(ui, painter, rect, cam, id);
         if self.project.pinned.contains(&id) { return; }
         let Some(e) = self.project.element(id) else { return };
         let (from, to, value, offset) = match e.kind {
@@ -2069,6 +2080,58 @@ impl App {
                 painter.text(area.center(), Align2::CENTER_CENTER, format!("{value:.0}"), FontId::proportional(14.0), BLUE);
                 if ui.interact(area, egui::Id::unique("tempdim"), Sense::click()).clicked() {
                     self.dim_edit = Some(format!("{value:.0}"));
+                }
+            }
+        }
+    }
+
+    /// 선택한 벽과 나란한 양옆 벽까지의 거리(직선), 반지름(곡선). 값을 입력하면 벽이 움직인다.
+    fn neighbor_dimensions(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, id: u64) {
+        if self.project.pinned.contains(&id) {
+            return;
+        }
+        let mut shown = Vec::new();
+        if let Some(Kind::Wall { a, b, bulge, .. }) = self.project.element(id).map(|e| e.kind.clone()) {
+            let curve = curve::Curve { a, b, bulge };
+            if curve.is_arc() {
+                let (center, on) = (curve.center(), curve.point(curve.length() / 2.0));
+                shown.push((center, on, curve.radius(), None));
+            } else {
+                for (from, to, normal) in self.project.neighbors(id) {
+                    shown.push((from, to, from.distance(to), Some(normal)));
+                }
+            }
+        }
+        for (i, (from, to, value, normal)) in shown.into_iter().enumerate() {
+            let (a, b) = (cam.to_screen(rect, from), cam.to_screen(rect, to));
+            painter.line_segment([a, b], Stroke::new(1.0, BLUE));
+            painter.circle_filled(a, 2.5, BLUE);
+            painter.circle_filled(b, 2.5, BLUE);
+            let key = egui::Id::unique(("neighbor", id, i));
+            let area = Rect::from_center_size(a.lerp(b, 0.5), Vec2::new(70.0, 22.0));
+            let editing: Option<String> = ui.data(|d| d.get_temp(key));
+            if let Some(mut text) = editing {
+                let response = ui.put(area, egui::TextEdit::singleline(&mut text));
+                if response.lost_focus() {
+                    ui.data_mut(|d| d.remove::<String>(key));
+                    let parsed = text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+                    if let (true, Some(v)) = (ui.input(|i| i.key_pressed(Key::Enter)), parsed) {
+                        match normal {
+                            // normal은 선택한 벽에서 이웃 벽으로 향하는 방향
+                            Some(n) => self.edit(|p| p.transform(&[id], |q| q + n * (value - v))),
+                            None => self.edit(|p| p.set_radius(id, v)),
+                        }
+                    }
+                } else {
+                    response.request_focus();
+                    ui.data_mut(|d| d.insert_temp(key, text));
+                }
+            } else {
+                painter.rect_filled(area, 3.0, Color32::from_rgb(24, 40, 62));
+                let text = if normal.is_some() { format!("{value:.0}") } else { format!("R {value:.0}") };
+                painter.text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), BLUE);
+                if ui.interact(area, key, Sense::click()).clicked() {
+                    ui.data_mut(|d| d.insert_temp(key, format!("{value:.0}")));
                 }
             }
         }
@@ -2743,7 +2806,7 @@ impl App {
         if let ViewId::Sheet(id) = self.view {
             self.sheet_properties(ui, id);
         }
-        if let ViewId::Plan(level) = self.view {
+        if let ViewId::Plan(level, _) = self.view {
             let mut remove = None;
             let mut changed = None;
             for u in self.project.underlays.iter().filter(|u| u.level == level) {
@@ -2809,7 +2872,7 @@ impl App {
             }
         }
         // 선택이 없으면 현재 뷰의 특성
-        if let ViewId::Plan(level) = self.view {
+        if let ViewId::Plan(level, variant) = self.view {
             if let Some(mut l) = self.project.level(level).cloned() {
                 ui.label(tr("Level of this plan view", "평면 뷰의 레벨"));
                 ui.horizontal(|ui| {
@@ -2826,18 +2889,75 @@ impl App {
                     }
                     p.levels.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
                 });
+                self.view_properties(ui, level, variant);
             }
+        }
+    }
+
+    /// 평면 뷰의 이름·축척·절단 높이·자르기 영역, 복제와 삭제
+    fn view_properties(&mut self, ui: &mut egui::Ui, level: u64, variant: u64) {
+        let old = self.project.plan_settings(level, variant);
+        let mut view = old.clone();
+        ui.separator();
+        if variant != 0 {
+            ui.horizontal(|ui| {
+                ui.label(tr("View name", "뷰 이름"));
+                ui.text_edit_singleline(&mut view.name);
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label(tr("Scale 1:", "축척 1:"));
+            ui.add(egui::DragValue::new(&mut view.scale).range(1.0..=5000.0).update_while_editing(false));
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Cut plane", "절단 높이"));
+            ui.add(egui::DragValue::new(&mut view.cut).range(0.0..=100000.0).speed(10.0).suffix(" mm").update_while_editing(false));
+        });
+        let mut cropped = view.crop.is_some();
+        if ui.checkbox(&mut cropped, tr("Crop Region", "자르기 영역")).changed() {
+            view.crop = cropped.then(|| {
+                let points = self.project.prisms();
+                let points = points.iter().flat_map(|s| s.poly.iter().copied());
+                let (lo, hi) = points.fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
+                if lo.x > hi.x { [DVec2::splat(-10000.0), DVec2::splat(10000.0)] } else { [lo - DVec2::splat(1000.0), hi + DVec2::splat(1000.0)] }
+            });
+        }
+        if let Some([lo, hi]) = &mut view.crop {
+            for (label, low, high) in [("X", &mut lo.x, &mut hi.x), ("Y", &mut lo.y, &mut hi.y)] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(low).speed(20.0).range(f64::MIN..=*high));
+                    ui.add(egui::DragValue::new(high).speed(20.0).range(*low..=f64::MAX));
+                });
+            }
+        }
+        if view != old {
+            self.edit(|p| p.set_plan_settings(view));
+        }
+        if ui.button(tr("Duplicate View", "뷰 복제")).clicked() {
+            let id = self.edit(|p| p.duplicate_plan(level, variant));
+            self.open_view(ViewId::Plan(level, id));
+        }
+        if variant != 0 && ui.button(tr("Delete View", "뷰 삭제")).clicked() {
+            self.edit(|p| p.plan_views.retain(|v| v.id != variant));
+            self.tabs.retain(|t| *t != ViewId::Plan(level, variant));
+            self.open_view(ViewId::Plan(level, 0));
         }
     }
 
     fn view_name(&self, v: ViewId) -> String {
         match v {
-            ViewId::Plan(l) => trf!("Plan: {}", "평면: {}", self.project.level(l).map_or("?", |l| &l.name)),
+            ViewId::Plan(l, v) => {
+                let name = self.project.plan_settings(l, v).name;
+                let name = if name.is_empty() { self.project.level(l).map_or_else(|| "?".to_string(), |l| l.name.clone()) } else { name };
+                trf!("Plan: {}", "평면: {}", name)
+            }
             ViewId::ThreeD => "3D".into(),
             ViewId::Elevation(i) => elevation_names()[i].into(),
             ViewId::Section(id) => self.project.sections.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| s.name.clone()),
             ViewId::Schedule(c) => trf!("Schedule: {}", "일람표: {}", c.label()),
             ViewId::RoomSchedule => tr("Schedule: Rooms", "일람표: 룸").into(),
+            ViewId::Takeoff => tr("Material Takeoff", "재료 물량").into(),
             ViewId::Sheet(id) => self.project.sheets.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| format!("{} {}", s.number, s.name)),
         }
     }
@@ -2851,7 +2971,10 @@ impl App {
         };
         ui.collapsing(tr("Floor Plans", "평면도"), |ui| {
             for l in &self.project.levels {
-                item(ui, ViewId::Plan(l.id), l.name.clone());
+                item(ui, ViewId::Plan(l.id, 0), self.view_name(ViewId::Plan(l.id, 0)).replacen(tr("Plan: ", "평면: "), "", 1));
+                for v in self.project.plan_views.iter().filter(|v| v.level == l.id && v.id != 0) {
+                    item(ui, ViewId::Plan(l.id, v.id), v.name.clone());
+                }
             }
         });
         egui::CollapsingHeader::new(tr("3D Views", "3D 뷰")).default_open(true).show(ui, |ui| item(ui, ViewId::ThreeD, "3D".into()));
@@ -2867,6 +2990,7 @@ impl App {
         });
         ui.collapsing(tr("Schedules", "일람표"), |ui| {
             item(ui, ViewId::RoomSchedule, tr("Room", "룸").into());
+            item(ui, ViewId::Takeoff, tr("Material Takeoff", "재료 물량").into());
             for c in Category::ALL {
                 item(ui, ViewId::Schedule(c), c.label().into());
             }
@@ -3112,8 +3236,8 @@ impl eframe::App for App {
                 }
             });
             match self.view {
-                ViewId::Plan(level) => self.plan_view(ui, level),
-                ViewId::Schedule(_) | ViewId::RoomSchedule => self.schedule_view(ui),
+                ViewId::Plan(level, variant) => self.plan_view(ui, level, variant),
+                ViewId::Schedule(_) | ViewId::RoomSchedule | ViewId::Takeoff => self.schedule_view(ui),
                 ViewId::Sheet(id) => self.sheet_view(ui, id),
                 v => self.model_view(ui, v),
             }

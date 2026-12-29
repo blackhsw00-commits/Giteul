@@ -33,8 +33,9 @@ fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
 
 fn plan(p: &Project, level: u64) -> Vec<Prim> {
     let Some(z) = p.level(level).map(|l| l.elevation) else { return vec![] };
+    let cut_z = z + p.plan_settings(level, 0).cut;
     let mut prisms: Vec<Prism> = p.prisms().into_iter()
-        .filter(|s| s.z0 <= z + 1200.0 && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
+        .filter(|s| s.z0 <= cut_z && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
         .collect();
     prisms.sort_by(|a, b| a.z1.total_cmp(&b.z1));
     let cut = |id: u64| p.holes_of(id).next().is_some();
@@ -52,14 +53,14 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
     // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
     for e in &p.elements {
         if let (Some(w), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) {
-            if z0 <= z + 1200.0 && z1 > z + 1.0 {
+            if z0 <= cut_z && z1 > z + 1.0 {
                 out.push(Prim::Polygon(w.footprint(), Some(0.75)));
                 for at in p.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
                     let line: Vec<DVec2> = w.curve.stations().into_iter().map(|d| { let [a, b] = w.cross_section(d); a.lerp(b, at) }).collect();
                     out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
                 }
                 for (from, to, low, _, _) in p.openings(e.id) {
-                    if low <= z + 1200.0 {
+                    if low <= cut_z {
                         let ([a, b], [c, d]) = (w.cross_section(from), w.cross_section(to));
                         out.push(Prim::Polygon(vec![a, c, d, b], Some(1.0)));
                     }
@@ -72,7 +73,7 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
     for e in &p.elements {
         let Kind::Opening { host, along, flip, hand, .. } = e.kind else { continue };
         let (Some(w), Some((z0, z1)), Some(t)) = (p.wall_shape(host), p.wall_z(host), p.ty(e.type_id)) else { continue };
-        if t.category != Category::Door || z0 > z + 1200.0 || z1 <= z + 1.0 {
+        if t.category != Category::Door || z0 > cut_z || z1 <= z + 1.0 {
             continue;
         }
         let normal = w.normal(along);

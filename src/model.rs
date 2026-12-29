@@ -187,6 +187,8 @@ pub struct Project {
     #[serde(default)]
     pub spots: Vec<Spot>,
     #[serde(default)]
+    pub plan_views: Vec<PlanView>,
+    #[serde(default)]
     pub regions: Vec<Region>,
     /// 요소의 마크·주석
     #[serde(default)]
@@ -212,6 +214,21 @@ impl DetailLine {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Spot { pub id: u64, pub level: u64, pub position: DVec2 }
+
+/// 평면 뷰의 설정. id 0은 레벨의 원래 뷰, 나머지는 복제한 뷰.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PlanView {
+    pub id: u64,
+    pub level: u64,
+    pub name: String,
+    /// 축척의 분모. 도면에 놓을 때 쓴다.
+    pub scale: f64,
+    /// 레벨에서 절단면까지의 높이
+    pub cut: f64,
+    /// 자르기 영역 [최소, 최대]
+    #[serde(default)]
+    pub crop: Option<[DVec2; 2]>,
+}
 
 /// 채워진 영역(해치) 또는 구름형 수정기호
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -611,7 +628,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], regions: vec![], remarks: Default::default(), hidden_categories: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], plan_views: vec![], regions: vec![], remarks: Default::default(), hidden_categories: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -699,6 +716,67 @@ impl Project {
             l.elevation = elevation;
         }
         self.levels.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
+    }
+
+    /// 곡선 벽의 반지름을 바꾼다. 중심과 중심각은 그대로 둔다.
+    pub fn set_radius(&mut self, id: u64, radius: f64) {
+        let Some(Kind::Wall { a, b, bulge, .. }) = self.element(id).map(|e| e.kind.clone()) else { return };
+        let curve = crate::curve::Curve { a, b, bulge };
+        if curve.is_arc() {
+            let (center, share) = (curve.center(), radius / curve.radius());
+            self.transform(&[id], |p| center + (p - center) * share);
+        }
+    }
+
+    /// 직선 벽의 양옆에서 가장 가까운 나란한 벽까지 (시작점, 끝점, 이웃 쪽 방향). 중심선 거리.
+    pub fn neighbors(&self, id: u64) -> Vec<(DVec2, DVec2, DVec2)> {
+        let Some(Kind::Wall { a, b, base, bulge, .. }) = self.element(id).map(|e| e.kind.clone()) else { return vec![] };
+        if bulge != 0.0 {
+            return vec![];
+        }
+        let Some(dir) = (b - a).try_normalize() else { return vec![] };
+        let (normal, length) = (dir.perp(), a.distance(b));
+        let mut best: [Option<(f64, DVec2)>; 2] = [None; 2];
+        for e in self.elements.iter().filter(|e| e.id != id) {
+            let Kind::Wall { a: c, b: d, base: other, bulge, .. } = e.kind else { continue };
+            if other != base || bulge != 0.0 || (d - c).normalize_or_zero().perp_dot(dir).abs() > 1e-3 {
+                continue;
+            }
+            // 겹치는 구간의 가운데에서 잰다.
+            let (s, t) = ((c - a).dot(dir), (d - a).dot(dir));
+            let (low, high) = (s.min(t).max(0.0), s.max(t).min(length));
+            let offset = (c - a).dot(normal);
+            if high - low < 1.0 || offset.abs() < 1.0 {
+                continue;
+            }
+            let side = usize::from(offset < 0.0);
+            if best[side].is_none_or(|(o, _)| offset.abs() < o.abs()) {
+                best[side] = Some((offset, a + dir * ((low + high) / 2.0)));
+            }
+        }
+        best.into_iter().flatten().map(|(offset, from)| (from, from + normal * offset, normal * offset.signum())).collect()
+    }
+
+    pub fn plan_settings(&self, level: u64, id: u64) -> PlanView {
+        self.plan_views.iter().find(|v| v.level == level && v.id == id).cloned()
+            .unwrap_or(PlanView { id, level, name: String::new(), scale: 100.0, cut: 1200.0, crop: None })
+    }
+
+    pub fn set_plan_settings(&mut self, view: PlanView) {
+        match self.plan_views.iter_mut().find(|v| v.level == view.level && v.id == view.id) {
+            Some(old) => *old = view,
+            None => self.plan_views.push(view),
+        }
+    }
+
+    pub fn duplicate_plan(&mut self, level: u64, id: u64) -> u64 {
+        let mut view = self.plan_settings(level, id);
+        let count = self.plan_views.iter().filter(|v| v.level == level && v.id != 0).count() + 1;
+        let base = self.level(level).map_or_else(String::new, |l| l.name.clone());
+        view.id = self.take_id();
+        view.name = format!("{base} ({count})");
+        self.plan_views.push(view.clone());
+        view.id
     }
 
     pub fn add_section(&mut self, a: DVec2, b: DVec2) -> u64 {

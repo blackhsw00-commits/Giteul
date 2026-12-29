@@ -70,7 +70,8 @@ impl App {
             for v in views {
                 if ui.button(sheet::view_title(&self.project, v)).clicked() {
                     let position = s.size() / 2.0;
-                    s.viewports.push(Viewport { view: v, position, scale: 100.0 });
+                    let scale = match v { SheetView::Plan(level) => self.project.plan_settings(level, 0).scale, _ => 100.0 };
+                    s.viewports.push(Viewport { view: v, position, scale });
                     ui.close();
                 }
             }
@@ -345,6 +346,7 @@ impl App {
     pub(crate) fn schedule_view(&mut self, ui: &mut egui::Ui) {
         let (table, file) = match self.view {
             ViewId::Schedule(c) => (schedule::schedule(&self.project, c), c.english()),
+            ViewId::Takeoff => (schedule::materials(&self.project), "Materials"),
             _ => (schedule::rooms(&self.project), "Rooms"),
         };
         theme::card(ui, |ui| {
