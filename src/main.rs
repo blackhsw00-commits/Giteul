@@ -10,6 +10,7 @@ mod theme;
 mod docs;
 mod schedule;
 mod roof;
+mod annotate;
 mod view;
 
 use crate::i18n::{tr, trf};
@@ -156,14 +157,14 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Move, Copy, Rotate, Mirror }
+enum Tool { Select, Wall, Door, Window, Floor, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Dimension, Room, Move, Copy, Rotate, Mirror }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
-            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"),
+            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
             Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"),
         }
     }
@@ -183,7 +184,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, Sample, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
+enum Action { New, Sample, ExportDxf, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -337,7 +338,7 @@ impl App {
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level));
         }
-        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section) {
+        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::Room) {
             self.selection.clear();
         }
         self.tool = tool;
@@ -426,6 +427,15 @@ impl App {
                     self.replace_project(Project::new(), None);
                 }
             }
+            Action::ExportDxf => {
+                let level = match self.view { ViewId::Plan(l) => l, _ => self.project.levels[0].id };
+                if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).set_file_name("plan.dxf").save_file() {
+                    self.message = match std::fs::write(&path, annotate::plan_dxf(&self.project, level)) {
+                        Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
+                        Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
+                    };
+                }
+            }
             Action::Sample => {
                 if self.confirm_discard() {
                     self.replace_project(sample_project(), None);
@@ -455,7 +465,7 @@ impl App {
                     self.history.redo(&mut self.project);
                 }
                 let project = &self.project;
-                self.selection.retain(|id| project.element(*id).is_some() || project.grids.iter().any(|g| g.id == *id) || project.sections.iter().any(|x| x.id == *id));
+                self.selection.retain(|id| project.has(*id));
                 self.drop_missing_views();
                 self.points.clear();
         self.arc_end = None;
@@ -703,6 +713,29 @@ impl App {
                     self.points.push(p);
                 }
             }
+            Tool::Dimension => match self.points.len() {
+                0 => self.points.push(p),
+                1 => {
+                    if self.points[0].distance(p) >= 1.0 {
+                        self.points.push(p);
+                    }
+                }
+                _ => {
+                    let (a, b) = (self.points[0], self.points[1]);
+                    self.edit(|pr| {
+                        let id = pr.take_id();
+                        pr.dimensions.push(Dimension { id, level, a, b, place: p });
+                    });
+                    self.points.clear();
+                }
+            },
+            Tool::Room => {
+                if annotate::room_boundary(&self.project, level, p).is_some() {
+                    self.edit(|pr| pr.add_room(level, p));
+                } else {
+                    self.message = tr("Click inside an area enclosed by walls", "벽으로 닫힌 영역 안을 클릭하십시오").into();
+                }
+            }
             Tool::Move | Tool::Copy => {
                 if let Some(a) = last {
                     let d = p - a;
@@ -838,6 +871,12 @@ impl App {
         if let Some(g) = self.project.grids.iter().find(|g| segment_distance(p, g.a, g.b) < tol) {
             return Some(g.id);
         }
+        if let Some(d) = self.project.dimensions.iter().find(|d| d.level == level && { let (a, b) = d.line(); segment_distance(p, a, b) < tol }) {
+            return Some(d.id);
+        }
+        if let Some(r) = self.project.rooms.iter().find(|r| r.level == level && r.position.distance(p) < tol * 5.0) {
+            return Some(r.id);
+        }
         if let Some(x) = self.project.sections.iter().find(|x| segment_distance(p, x.a, x.b) < tol) {
             return Some(x.id);
         }
@@ -953,6 +992,8 @@ impl App {
                                 "CM" => Some(Action::SetTool(Tool::Component)),
                                 "CL" => Some(Action::SetTool(Tool::Column)),
                                 "ST" => Some(Action::SetTool(Tool::Stair)),
+                                "DI" => Some(Action::SetTool(Tool::Dimension)),
+                                "RM" => Some(Action::SetTool(Tool::Room)),
                                 "MV" => Some(Action::SetTool(Tool::Move)),
                                 "CO" => Some(Action::SetTool(Tool::Copy)),
                                 "RO" => Some(Action::SetTool(Tool::Rotate)),
@@ -1184,6 +1225,8 @@ impl App {
             }
         }
 
+        self.annotations(&painter, rect, &cam, level);
+
         // ---- 입력 처리
         let raw = hover.map(|p| cam.to_world(rect, p));
         let tol = 6.0 / cam.scale;
@@ -1214,6 +1257,8 @@ impl App {
                         }).map(|e| e.id).collect();
                         found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
                         found.extend(self.project.sections.iter().filter(|x| inside(&[x.a, x.b])).map(|x| x.id));
+                        found.extend(self.project.dimensions.iter().filter(|d| d.level == level && inside(&[d.line().0, d.line().1])).map(|d| d.id));
+                        found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
                         self.selection = found;
                         self.box_start = None;
                     }
@@ -1280,6 +1325,9 @@ impl App {
                     }
                     if response.clicked() {
                         self.click_point(level, point);
+                    }
+                    if self.tool == Tool::Dimension && self.points.len() == 2 {
+                        self.draw_dimension(&painter, rect, &cam, &Dimension { id: 0, level, a: self.points[0], b: self.points[1], place: point }, BLUE);
                     }
                     let c = at(point);
                     painter.circle_stroke(c, 5.0, Stroke::new(1.5, BLUE));
@@ -1498,7 +1546,7 @@ impl App {
         let tool = self.tool;
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
-                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample)] {
+                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf)] {
                     if ui.button(label).clicked() {
                         actions.push(a);
                         ui.close();
@@ -1555,6 +1603,8 @@ impl App {
                     }
                 }
                 Tab::View => {
+                    tool_button(ui, Tool::Dimension, actions);
+                    tool_button(ui, Tool::Room, actions);
                     tool_button(ui, Tool::Section, actions);
                     if theme::tool(ui, false, tr("3D View", "3D 뷰")).clicked() {
                         actions.push(Action::OpenView(ViewId::ThreeD));
@@ -1767,6 +1817,27 @@ impl App {
                 });
                 return;
             }
+            if let Some(d) = self.project.dimensions.iter().find(|d| d.id == id) {
+                ui.label(trf!("Dimension: {:.0} mm", "치수: {:.0} mm", d.a.distance(d.b)));
+                return;
+            }
+            if let Some(mut r) = self.project.rooms.iter().find(|r| r.id == id).cloned() {
+                ui.label(tr("Room", "룸"));
+                ui.horizontal(|ui| {
+                    ui.label(tr("Name", "이름"));
+                    ui.text_edit_singleline(&mut r.name);
+                });
+                match annotate::room_boundary(&self.project, r.level, r.position) {
+                    Some(b) => ui.label(trf!("Area: {:.2} m²", "면적: {:.2} m²", polygon_area(&b) / 1e6)),
+                    None => ui.label(tr("Not enclosed", "닫히지 않음")),
+                };
+                self.edit(|p| {
+                    if let Some(old) = p.rooms.iter_mut().find(|o| o.id == id) {
+                        *old = r;
+                    }
+                });
+                return;
+            }
             let Some(mut e) = self.project.element(id).cloned() else { return };
             let category = self.project.category_of(&e);
             ui.label(category.label());
@@ -1974,6 +2045,10 @@ impl App {
             (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
             (Tool::Section, 0) => tr("Click the section start point (view looks to the left of the line)", "단면 시작점을 클릭하십시오 (선의 왼쪽을 바라봅니다)"),
             (Tool::Section, _) => tr("Click the section end point", "단면 끝점을 클릭하십시오"),
+            (Tool::Dimension, 0) => tr("Click the first point to measure", "첫 번째 측정점을 클릭하십시오"),
+            (Tool::Dimension, 1) => tr("Click the second point", "두 번째 측정점을 클릭하십시오"),
+            (Tool::Dimension, _) => tr("Click where to place the dimension line", "치수선 위치를 클릭하십시오"),
+            (Tool::Room, _) => tr("Click inside walls to place a room / Esc: end", "벽 안쪽을 클릭해 룸을 배치하십시오 / Esc: 끝내기"),
             (Tool::Column, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
             (Tool::Stair, 0) => tr("Click the bottom of the stair", "계단 시작점(아래)을 클릭하십시오"),
             (Tool::Stair, _) => tr("Click the direction going up", "올라가는 방향을 클릭하십시오"),

@@ -124,7 +124,27 @@ pub struct Project {
     pub terrain: Option<Terrain>,
     #[serde(default)]
     pub sections: Vec<Section>,
+    #[serde(default)]
+    pub dimensions: Vec<Dimension>,
+    #[serde(default)]
+    pub rooms: Vec<Room>,
 }
+
+/// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Dimension { pub id: u64, pub level: u64, pub a: DVec2, pub b: DVec2, pub place: DVec2 }
+
+impl Dimension {
+    /// 치수선의 두 끝
+    pub fn line(&self) -> (DVec2, DVec2) {
+        let n = (self.b - self.a).normalize_or_zero().perp();
+        let off = n * (self.place - self.a).dot(n);
+        (self.a + off, self.b + off)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Room { pub id: u64, pub level: u64, pub name: String, pub position: DVec2 }
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
@@ -309,7 +329,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -358,6 +378,19 @@ impl Project {
         let n = (1..).find(|n| !self.sections.iter().any(|s| s.name == format!("Section {n}"))).unwrap_or(1);
         self.sections.push(Section { id, name: format!("Section {n}"), a, b });
         id
+    }
+
+    pub fn add_room(&mut self, level: u64, position: DVec2) -> u64 {
+        let id = self.take_id();
+        let n = (1..).find(|n| !self.rooms.iter().any(|r| r.name == format!("Room {n}"))).unwrap_or(1);
+        self.rooms.push(Room { id, level, name: format!("Room {n}"), position });
+        id
+    }
+
+    /// 객체 외에 선택할 수 있는 것(그리드·단면·치수·룸)인지
+    pub fn has(&self, id: u64) -> bool {
+        self.element(id).is_some() || self.grids.iter().any(|x| x.id == id) || self.sections.iter().any(|x| x.id == id)
+            || self.dimensions.iter().any(|x| x.id == id) || self.rooms.iter().any(|x| x.id == id)
     }
 
     pub fn add(&mut self, type_id: u64, kind: Kind) -> u64 {
@@ -759,6 +792,8 @@ impl Project {
         self.elements.retain(|e| !ids.contains(&e.id) && !matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)));
         self.grids.retain(|g| !ids.contains(&g.id));
         self.sections.retain(|s| !ids.contains(&s.id));
+        self.dimensions.retain(|d| !ids.contains(&d.id));
+        self.rooms.retain(|r| !ids.contains(&r.id));
     }
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.
@@ -797,6 +832,12 @@ impl Project {
         }
         for g in &mut self.grids {
             if ids.contains(&g.id) { g.a = f(g.a); g.b = f(g.b); }
+        }
+        for d in self.dimensions.iter_mut().filter(|d| ids.contains(&d.id)) {
+            (d.a, d.b, d.place) = (f(d.a), f(d.b), f(d.place));
+        }
+        for r in self.rooms.iter_mut().filter(|r| ids.contains(&r.id)) {
+            r.position = f(r.position);
         }
         for s in &mut self.sections {
             if ids.contains(&s.id) {

@@ -48,6 +48,44 @@ impl App {
         Some(cam)
     }
 
+    /// 평면의 치수와 룸
+    pub(crate) fn annotations(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
+        for r in self.project.rooms.iter().filter(|r| r.level == level) {
+            let selected = self.selection.contains(&r.id);
+            let color = if selected { BLUE } else { INK };
+            let at = cam.to_screen(rect, r.position);
+            let boundary = annotate::room_boundary(&self.project, level, r.position);
+            if let Some(b) = boundary.as_ref().filter(|_| selected) {
+                let points: Vec<Pos2> = b.iter().map(|p| cam.to_screen(rect, *p)).collect();
+                painter.add(Shape::closed_line(points, Stroke::new(2.0, BLUE)));
+            }
+            let area = boundary.map_or_else(|| tr("Not enclosed", "닫히지 않음").to_string(), |b| format!("{:.2} m²", polygon_area(&b) / 1e6));
+            painter.text(at, Align2::CENTER_BOTTOM, &r.name, FontId::proportional(14.0), color);
+            painter.text(at + egui::vec2(0.0, 2.0), Align2::CENTER_TOP, area, FontId::proportional(12.0), if selected { BLUE } else { theme::MUTED });
+        }
+        for d in self.project.dimensions.iter().filter(|d| d.level == level) {
+            self.draw_dimension(painter, rect, cam, d, if self.selection.contains(&d.id) { BLUE } else { INK });
+        }
+    }
+
+    pub(crate) fn draw_dimension(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, d: &Dimension, color: Color32) {
+        let (a, b) = d.line();
+        let (a, b) = (cam.to_screen(rect, a), cam.to_screen(rect, b));
+        let stroke = Stroke::new(1.0, color);
+        painter.line_segment([a, b], stroke);
+        for (point, end) in [(d.a, a), (d.b, b)] {
+            painter.line_segment([cam.to_screen(rect, point), end], Stroke::new(0.5, color));
+            // 끝 표시 (사선)
+            painter.line_segment([end + egui::vec2(-4.0, 4.0), end + egui::vec2(4.0, -4.0)], Stroke::new(2.0, color));
+        }
+        let along = (b - a).normalized();
+        let mut up = egui::vec2(along.y, -along.x);
+        if up.y > 0.0 {
+            up = -up;
+        }
+        painter.text(a + (b - a) / 2.0 + up * 10.0, Align2::CENTER_CENTER, format!("{:.0}", d.a.distance(d.b)), FontId::proportional(13.0), color);
+    }
+
     /// 단면선의 두 끝 사이에 해당하는 화면 영역
     pub(crate) fn crop(&self, rect: Rect, cam: &Camera3D, id: u64) -> Rect {
         let Some(s) = self.project.sections.iter().find(|s| s.id == id) else { return rect };
