@@ -184,7 +184,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, Sample, ExportDxf, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
+enum Action { New, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -232,6 +232,7 @@ struct App {
     measure: Measure,
     auto_exit: bool,
     allow_close: bool,
+    autosaved: Instant,
 }
 
 impl App {
@@ -288,6 +289,7 @@ impl App {
             measure: Measure { started: Instant::now(), from: None, frames: 0, done: false },
             auto_exit,
             allow_close: false,
+            autosaved: Instant::now(),
         };
         app.reset_types();
         app
@@ -434,6 +436,26 @@ impl App {
                         Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
                         Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
                     };
+                }
+            }
+            Action::ExportObj => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("OBJ", &["obj"]).set_file_name("model.obj").save_file() {
+                    self.message = match std::fs::write(&path, annotate::obj(&self.project)) {
+                        Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
+                        Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
+                    };
+                }
+            }
+            Action::Recover => {
+                if self.confirm_discard() {
+                    match Project::load(&output_dir().join(AUTOSAVE_FILE)) {
+                        Ok(p) if !p.levels.is_empty() => {
+                            self.replace_project(p, None);
+                            // 저장하지 않은 상태로 표시해 다시 저장하게 한다.
+                            self.saved = Project::new();
+                        }
+                        _ => self.message = tr("No autosave file", "자동 저장 파일이 없습니다").into(),
+                    }
                 }
             }
             Action::Sample => {
@@ -1546,7 +1568,7 @@ impl App {
         let tool = self.tool;
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
-                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf)] {
+                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover)] {
                     if ui.button(label).clicked() {
                         actions.push(a);
                         ui.close();
@@ -2130,6 +2152,16 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
+        // 1분마다 바뀐 내용을 따로 저장한다. 원본 파일은 건드리지 않는다.
+        if self.autosaved.elapsed().as_secs() >= AUTOSAVE_SECONDS {
+            self.autosaved = Instant::now();
+            if self.dirty() {
+                if let Err(e) = self.project.save(&output_dir().join(AUTOSAVE_FILE)) {
+                    self.message = trf!("Autosave failed: {e}", "자동 저장 실패: {e}");
+                }
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(AUTOSAVE_SECONDS));
         let title = trf!("Giteul {VERSION} - {}{}", "기틀 {VERSION} - {}{}",
             self.path.as_ref().and_then(|p| p.file_name()).map_or(self.project.name.clone(), |n| n.to_string_lossy().into_owned()),
             if self.dirty() { " *" } else { "" }
@@ -2208,6 +2240,8 @@ impl eframe::App for App {
 }
 
 const LANGUAGE_FILE: &str = "language.txt";
+const AUTOSAVE_FILE: &str = "autosave.gtl";
+const AUTOSAVE_SECONDS: u64 = 60;
 
 fn main() {
     i18n::set_korean(std::fs::read_to_string(output_dir().join(LANGUAGE_FILE)).is_ok_and(|t| t.trim() == "ko"));

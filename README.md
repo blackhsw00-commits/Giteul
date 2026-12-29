@@ -76,3 +76,5 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - 치수(DI): 두 점과 치수선 위치를 클릭합니다. 객체를 옮겨도 따라가지 않습니다.
 - 룸(RM): 벽으로 닫힌 곳을 클릭하면 벽 안쪽 면적이 표시됩니다.
 - File > Export Plan DXF: 현재 평면을 DXF(mm)로 내보냅니다.
+- File > Export 3D OBJ: 모델을 OBJ(m, Y 위)로 내보냅니다. 3ds Max 등에서 열 수 있습니다.
+- 바뀐 내용은 1분마다 `autosave.gtl`에 저장되며 File > Recover Autosave로 복구합니다.

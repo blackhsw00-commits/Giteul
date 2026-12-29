@@ -23,6 +23,10 @@ pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad, Column, Sta
 
 impl Category {
     pub const ALL: [Category; 9] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad, Category::Column, Category::Stair];
+    /// 파일 내보내기에 쓰는 이름
+    pub fn english(self) -> &'static str {
+        match self { Self::Wall => "Wall", Self::Door => "Door", Self::Window => "Window", Self::Floor => "Floor", Self::Roof => "Roof", Self::Pad => "Pad", Self::Component => "Component", Self::Column => "Column", Self::Stair => "Stair" }
+    }
     pub fn label(self) -> &'static str {
         match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Column => tr("Column", "기둥"), Self::Stair => tr("Stair", "계단"), Self::Component => tr("Furniture/Generic", "가구·일반") }
     }

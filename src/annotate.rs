@@ -161,6 +161,31 @@ pub fn plan_dxf(p: &Project, level: u64) -> String {
     out + "0\nENDSEC\n0\nEOF\n"
 }
 
+/// 3D 형상을 OBJ로 바꾼다. 단위는 m, Y가 위.
+pub fn obj(p: &Project) -> String {
+    let mut out = String::from("# Giteul\n");
+    let mut n = 1;
+    let mut owner = None;
+    for s in p.prisms() {
+        if owner != Some(s.owner) {
+            owner = Some(s.owner);
+            out.push_str(&format!("o {}_{}\n", s.category.english(), s.owner));
+        }
+        for (_, triangle) in s.triangles() {
+            // 넓이가 없는 삼각형은 뺀다 (지붕 마루 등).
+            if (triangle[1] - triangle[0]).cross(triangle[2] - triangle[0]).length() < 1.0 {
+                continue;
+            }
+            for v in triangle {
+                out.push_str(&format!("v {:.4} {:.4} {:.4}\n", v.x / 1000.0, v.z / 1000.0, -v.y / 1000.0));
+            }
+            out.push_str(&format!("f {} {} {}\n", n, n + 1, n + 2));
+            n += 3;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +198,12 @@ mod tests {
         let b = room_boundary(&p, level, DVec2::new(1000.0, 1000.0)).expect("closed room");
         assert!((polygon_area(&b) / 1e6 - 7.8 * 5.8).abs() < 0.01, "{}", polygon_area(&b) / 1e6);
         assert!(room_boundary(&p, level, DVec2::new(20000.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn obj_has_faces() {
+        let text = obj(&crate::sample_project());
+        assert!(text.contains("o Wall_") && text.lines().filter(|l| l.starts_with("f ")).count() > 100);
     }
 
     #[test]
