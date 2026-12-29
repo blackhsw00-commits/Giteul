@@ -412,7 +412,7 @@ impl Editor {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             self.cam.zoom(pinch as f64 * (scroll as f64 * 0.003).exp());
         }
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&preview, &self.cam, rect, &[])));
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&preview, &self.cam, rect, &[], &Default::default(), &Default::default())));
 
         let half = Vec2::new((full.x - 8.0) / 2.0, ui.available_height().max(80.0) - 20.0);
         ui.horizontal(|ui| {

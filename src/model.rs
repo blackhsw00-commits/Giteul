@@ -147,6 +147,8 @@ pub struct Project {
     pub sheets: Vec<Sheet>,
     #[serde(default)]
     pub underlays: Vec<Underlay>,
+    #[serde(default)]
+    pub view_settings: std::collections::BTreeMap<String, ViewSettings>,
 }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
@@ -219,6 +221,27 @@ impl Underlay {
         self.texts.iter_mut().for_each(|t| t.0 = map(t.0));
         self.angle = angle;
     }
+}
+
+/// 화면 스타일
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum Style { Wireframe, HiddenLine, #[default] Shaded, Consistent }
+
+/// 3D·입면·단면 뷰마다의 표시 설정
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(default)]
+pub struct ViewSettings {
+    pub style: Style,
+    pub shadows: bool,
+    /// 태양의 방위각(북에서 시계 방향)과 고도 (도)
+    pub azimuth: f64,
+    pub altitude: f64,
+    /// 3D 단면 상자 [최소, 최대]
+    pub section_box: Option<[DVec3; 2]>,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self { Self { style: Style::Shaded, shadows: false, azimuth: 150.0, altitude: 40.0, section_box: None } }
 }
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
@@ -404,7 +427,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![],
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(),
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);

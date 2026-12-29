@@ -23,7 +23,7 @@ use terrain::{Brush, Terrain};
 use family::{Family, FamilyCategory};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use eframe::egui_wgpu;
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use model::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -236,6 +236,8 @@ struct App {
     cam_section: std::collections::HashMap<u64, Camera3D>,
     /// 시트에서 끌고 있는 뷰의 번호
     dragged: Option<usize>,
+    /// 임시로 숨긴 객체
+    hidden: std::collections::HashSet<u64>,
     need_fit: bool,
     box_start: Option<Pos2>,
     dim_edit: Option<String>,
@@ -297,6 +299,7 @@ impl App {
             elev: [0, 1, 2, 3].map(Camera3D::elevation),
             cam_section: Default::default(),
             dragged: None,
+            hidden: Default::default(),
             need_fit: auto_exit,
             box_start: None,
             dim_edit: None,
@@ -1670,12 +1673,15 @@ impl App {
         let elevation_view = match view { ViewId::Elevation(i) => Some(i), _ => None };
         let section_view = match view { ViewId::Section(id) => Some(id), _ => None };
         let flat = elevation_view.is_some() || section_view.is_some();
+        let key = match view { ViewId::Elevation(i) => format!("elev{i}"), ViewId::Section(id) => format!("sec{id}"), _ => "3d".to_string() };
+        let settings = self.view_bar(ui, &key, flat);
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return;
         }
-        ui.painter().rect_filled(rect, 12.0, theme::SKY);
-        let prisms = self.project.prisms();
+        ui.painter().rect_filled(rect, 12.0, if settings.style == Style::HiddenLine { Color32::WHITE } else { theme::SKY });
+        let mut prisms = self.project.prisms();
+        prisms.retain(|s| !self.hidden.contains(&s.owner));
         if self.need_fit {
             if let Some(id) = section_view {
                 self.cam_section.remove(&id);
@@ -1739,11 +1745,14 @@ impl App {
             cam.pan(delta, rect.height());
         }
         if response.clicked() && !sculpting {
-            let found = pointer.and_then(|p| cam.pick(rect, p, &prisms));
+            // 단면 상자 밖의 객체는 고르지 않는다.
+            let inside = |s: &Prism| settings.section_box.is_none_or(|[lo, hi]| s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
+            let shown: Vec<Prism> = prisms.iter().filter(|s| inside(s)).cloned().collect();
+            let found = pointer.and_then(|p| cam.pick(rect, p, &shown));
             self.selection = found.into_iter().collect();
         }
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
-        ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&self.project, &cam, rect, &self.selection)));
+        ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden)));
         // 브러시 범위
         if let (Some(center), Some(ground)) = (ring, self.project.ground()) {
             let painter = ui.painter_at(rect);
@@ -1754,13 +1763,63 @@ impl App {
             painter.add(Shape::line(points, Stroke::new(2.0, BLUE)));
         }
         if flat {
-            self.datum_overlay(ui, rect, &cam, section_view);
+            let paper = settings.style == Style::HiddenLine;
+            self.datum_overlay(ui, rect, &cam, section_view, paper);
         }
         match (elevation_view, section_view) {
             (Some(i), _) => self.elev[i] = cam,
             (_, Some(id)) => { self.cam_section.insert(id, cam); }
             _ => self.cam3 = cam,
         }
+    }
+
+    /// 뷰 위의 표시 설정 막대 (레빗의 뷰 조절 막대)
+    fn view_bar(&mut self, ui: &mut egui::Ui, key: &str, flat: bool) -> ViewSettings {
+        let old = self.project.view_settings.get(key).copied().unwrap_or_default();
+        let mut s = old;
+        let name = |style| match style {
+            Style::Wireframe => tr("Wireframe", "와이어프레임"),
+            Style::HiddenLine => tr("Hidden Line", "은선"),
+            Style::Shaded => tr("Solid", "솔리드"),
+            Style::Consistent => tr("Consistent Colors", "색 일치"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt(("style", key)).selected_text(name(s.style)).show_ui(ui, |ui| {
+                for style in [Style::Wireframe, Style::HiddenLine, Style::Shaded, Style::Consistent] {
+                    ui.selectable_value(&mut s.style, style, name(style));
+                }
+            });
+            if !flat {
+                ui.checkbox(&mut self.cam3.ortho, tr("Orthographic", "직교 투영"));
+                ui.checkbox(&mut s.shadows, tr("Shadows", "그림자"));
+                if s.shadows {
+                    ui.add(egui::DragValue::new(&mut s.azimuth).range(0.0..=360.0).prefix(tr("Sun ", "태양 ")).suffix("°"));
+                    ui.add(egui::DragValue::new(&mut s.altitude).range(5.0..=89.0).suffix("°"));
+                }
+                let mut on = s.section_box.is_some();
+                if ui.checkbox(&mut on, tr("Section Box", "단면 상자")).changed() {
+                    s.section_box = on.then(|| {
+                        let prisms = self.project.prisms();
+                        let points = prisms.iter().flat_map(|p| p.poly.iter().flat_map(move |q| [q.extend(p.z0), q.extend(p.z1)]));
+                        let (lo, hi) = points.fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
+                        if lo.x > hi.x { [DVec3::splat(-5000.0), DVec3::splat(5000.0)] } else { [lo - DVec3::splat(500.0), hi + DVec3::splat(500.0)] }
+                    });
+                }
+            }
+        });
+        if let Some([lo, hi]) = &mut s.section_box {
+            ui.horizontal_wrapped(|ui| {
+                for (label, low, high) in [("X", &mut lo.x, &mut hi.x), ("Y", &mut lo.y, &mut hi.y), ("Z", &mut lo.z, &mut hi.z)] {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(low).speed(20.0).range(f64::MIN..=*high));
+                    ui.add(egui::DragValue::new(high).speed(20.0).range(*low..=f64::MAX));
+                }
+            });
+        }
+        if s != old {
+            self.edit(|p| p.view_settings.insert(key.to_string(), s));
+        }
+        s
     }
 
     // ------------------------------------------------------------ 리본, 특성, 탐색기

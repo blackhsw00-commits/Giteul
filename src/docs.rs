@@ -222,7 +222,9 @@ impl App {
     }
 
     /// 입면과 단면에 잘린 면, 그리드, 레벨을 겹쳐 그린다.
-    pub(crate) fn datum_overlay(&self, ui: &egui::Ui, rect: Rect, cam: &Camera3D, section: Option<u64>) {
+    pub(crate) fn datum_overlay(&self, ui: &egui::Ui, rect: Rect, cam: &Camera3D, section: Option<u64>, paper: bool) {
+        // 은선 스타일은 흰 바탕이라 글자와 선을 어둡게 한다.
+        let (ink, back) = if paper { (Color32::from_gray(20), Color32::WHITE) } else { (INK, CANVAS) };
         let painter = ui.painter_at(rect);
         let right = cam.right().truncate();
         let top = self.project.levels.iter().map(|l| l.elevation).fold(3000.0, f64::max);
@@ -241,7 +243,7 @@ impl App {
                 }
             }
             for points in outlines {
-                painter.add(Shape::closed_line(points, Stroke::new(2.0, INK)));
+                painter.add(Shape::closed_line(points, Stroke::new(2.0, ink)));
             }
             if let Some(ground) = self.project.ground() {
                 let length = s.a.distance(s.b);
@@ -266,15 +268,15 @@ impl App {
             }
             let (Some(p), Some(q)) = (cam.project(rect, g.a.extend(top + 1500.0)), cam.project(rect, g.a.extend(bottom - 500.0))) else { continue };
             painter.extend(Shape::dashed_line(&[p, q], datum, 14.0, 6.0));
-            painter.circle(p, 11.0, CANVAS, datum);
-            painter.text(p, Align2::CENTER_CENTER, &g.name, FontId::proportional(13.0), INK);
+            painter.circle(p, 11.0, back, datum);
+            painter.text(p, Align2::CENTER_CENTER, &g.name, FontId::proportional(13.0), ink);
         }
         for l in &self.project.levels {
             let Some(s) = cam.project(rect, cam.target.with_z(l.elevation)) else { continue };
             let (from, to) = (Pos2::new(rect.left() + 12.0, s.y), Pos2::new(rect.right() - 130.0, s.y));
             painter.extend(Shape::dashed_line(&[from, to], datum, 12.0, 6.0));
-            painter.circle(to, 6.0, CANVAS, datum);
-            painter.text(to + egui::vec2(12.0, -1.0), Align2::LEFT_BOTTOM, &l.name, FontId::proportional(13.0), INK);
+            painter.circle(to, 6.0, back, datum);
+            painter.text(to + egui::vec2(12.0, -1.0), Align2::LEFT_BOTTOM, &l.name, FontId::proportional(13.0), ink);
             painter.text(to + egui::vec2(12.0, 1.0), Align2::LEFT_TOP, format!("{:.0}", l.elevation), FontId::proportional(12.0), theme::MUTED);
         }
     }

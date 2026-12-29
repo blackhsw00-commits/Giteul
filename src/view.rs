@@ -1,6 +1,7 @@
 //! 평면 뷰 좌표 변환, 3D·입면 카메라와 GPU 그리기.
 
-use crate::model::{Category, Project, Prism};
+use crate::model::{Category, Prism, Project, Style, ViewSettings};
+use std::collections::HashSet;
 use crate::terrain::{self, CHUNK, CHUNKS};
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
@@ -67,7 +68,6 @@ impl Camera3D {
     pub fn orbit(&mut self, d: Vec2) {
         self.yaw -= d.x as f64 * 0.008;
         self.pitch = (self.pitch + d.y as f64 * 0.008).clamp(-1.5, 1.5);
-        self.ortho = false;
     }
     pub fn pan(&mut self, d: Vec2, height: f32) {
         let per_pixel = self.distance * 0.72 / height.max(1.0) as f64;
@@ -134,13 +134,15 @@ impl Camera3D {
 pub struct Vertex { pos: [f32; 3], color: [f32; 3] }
 
 const SHADER: &str = "
-struct U { view_proj: mat4x4<f32>, gamma: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, gamma: vec4<f32>, lo: vec4<f32>, hi: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
-struct Out { @builtin(position) pos: vec4<f32>, @location(0) color: vec3<f32> };
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) color: vec3<f32>, @location(1) world: vec3<f32> };
 @vertex fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec3<f32>) -> Out {
-    return Out(u.view_proj * vec4<f32>(pos, 1.0), color);
+    return Out(u.view_proj * vec4<f32>(pos, 1.0), color, pos);
 }
 @fragment fn fs(i: Out) -> @location(0) vec4<f32> {
+    // 단면 상자 밖은 그리지 않는다.
+    if (u.lo.w > 0.5 && (any(i.world < u.lo.xyz) || any(i.world > u.hi.xyz))) { discard; }
     return vec4<f32>(pow(i.color, vec3<f32>(u.gamma.x)), 1.0);
 }
 ";
@@ -209,7 +211,7 @@ pub fn init_gpu(state: &egui_wgpu::RenderState) {
         })
     };
     let buffer = |size: u64, usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    let uniform = buffer(80, wgpu::BufferUsages::UNIFORM);
+    let uniform = buffer(112, wgpu::BufferUsages::UNIFORM);
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
     let gpu = Gpu {
         triangles: make(wgpu::PrimitiveTopology::TriangleList, 2),
@@ -241,12 +243,18 @@ fn base_color(c: Category) -> [f32; 3] {
     }
 }
 
-pub struct Scene { matrix: [f32; 16], triangles: Vec<Vertex>, lines: Vec<Vertex> }
+pub struct Scene { matrix: [f32; 16], clip: [f32; 8], triangles: Vec<Vertex>, lines: Vec<Vertex> }
 
 /// 현재 모델을 GPU에 보낼 꼭짓점으로 바꾼다.
-pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u64]) -> Scene {
+pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u64], settings: &ViewSettings, hidden: &HashSet<u64>) -> Scene {
+    let style = settings.style;
     let m = cam.matrix((rect.width() / rect.height()) as f64);
-    let mut scene = Scene { matrix: m.to_cols_array().map(|v| v as f32), triangles: vec![], lines: vec![] };
+    let mut clip = [0f32; 8];
+    if let Some([lo, hi]) = settings.section_box {
+        let (lo, hi) = (lo - cam.target, hi - cam.target);
+        clip = [lo.x as f32, lo.y as f32, lo.z as f32, 1.0, hi.x as f32, hi.y as f32, hi.z as f32, 0.0];
+    }
+    let mut scene = Scene { matrix: m.to_cols_array().map(|v| v as f32), clip, triangles: vec![], lines: vec![] };
     let light = DVec3::new(-0.4, -0.65, 0.65).normalize();
     let rel = |p: DVec3, color| {
         let q = p - cam.target;
@@ -255,16 +263,30 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
     // 유형에 지정한 색
     let painted: std::collections::HashMap<u64, [f32; 3]> = project.elements.iter()
         .filter_map(|e| project.ty(e.type_id).and_then(|t| t.color).map(|c| (e.id, c.map(|v| v as f32 / 255.0)))).collect();
-    for s in project.prisms() {
+    // 선과 면의 색
+    let ink = if style == Style::Wireframe { [0.80, 0.80, 0.83] } else { [0.08, 0.08, 0.09] };
+    let prisms: Vec<Prism> = project.prisms().into_iter().filter(|s| !hidden.contains(&s.owner)).collect();
+    if settings.shadows && style != Style::Wireframe && project.terrain.is_none() && !(cam.ortho && cam.pitch == 0.0) {
+        shadows(&mut scene, &prisms, settings, &rel);
+    }
+    for s in &prisms {
         let selected = selection.contains(&s.owner);
         let base = if selected { [0.31, 0.65, 1.0] } else { s.material.map_or_else(|| painted.get(&s.owner).copied().unwrap_or(base_color(s.category)), |m| m.color()) };
         for (normals, tri) in s.triangles() {
             for (normal, p) in normals.into_iter().zip(tri) {
-                let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
-                scene.triangles.push(rel(p, base.map(|c| (c * k).min(1.0))));
+                let color = match style {
+                    Style::Wireframe => continue,
+                    Style::HiddenLine => if selected { [0.75, 0.86, 1.0] } else { [1.0; 3] },
+                    Style::Consistent => base,
+                    Style::Shaded => {
+                        let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
+                        base.map(|c| (c * k).min(1.0))
+                    }
+                };
+                scene.triangles.push(rel(p, color));
             }
         }
-        let edge = if selected { [0.75, 0.9, 1.0] } else { [0.08, 0.08, 0.09] };
+        let edge = if selected { if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] } } else { ink };
         // 벽은 구멍 때문에 조각으로 나뉘어 있으므로 외곽선을 따로 그린다.
         let n = if s.category == Category::Wall { 0 } else { s.poly.len() };
         let top = s.top_poly();
@@ -277,8 +299,9 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
         }
     }
     for e in &project.elements {
+        if hidden.contains(&e.id) { continue; }
         let (Some(w), Some((z0, z1))) = (project.wall_shape(e.id), project.wall_z(e.id)) else { continue };
-        let edge = if selection.contains(&e.id) { [0.75, 0.9, 1.0] } else { [0.08, 0.08, 0.09] };
+        let edge = if selection.contains(&e.id) { if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] } } else { ink };
         let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
         let f = w.footprint();
         for i in 0..f.len() {
@@ -288,7 +311,8 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
         for c in w.start.into_iter().chain(w.end) {
             scene.lines.extend([at(c, z0), at(c, z1)]);
         }
-        for (from, to, low, high, _) in project.openings(e.id) {
+        for (from, to, low, high, opening) in project.openings(e.id) {
+            if hidden.contains(&opening) { continue; }
             let mut stations = vec![from];
             stations.extend(w.curve.stations().into_iter().filter(|s| *s > from && *s < to));
             stations.push(to);
@@ -327,13 +351,23 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
                 let near = |x: usize, y: usize| steps[y.min(CHUNKS - 1)][x.min(CHUNKS - 1)];
                 let neighbors = [near(cx.saturating_sub(1), cy), near(cx + 1, cy), near(cx, cy.saturating_sub(1)), near(cx, cy + 1)];
                 for tri in terrain::chunk_triangles(&ground, cx, cy, steps[cy][cx], neighbors) {
+                    if style == Style::Wireframe {
+                        for k in 0..3 {
+                            scene.lines.extend([rel(tri[k], [0.25, 0.4, 0.25]), rel(tri[(k + 1) % 3], [0.25, 0.4, 0.25])]);
+                        }
+                    }
                     for p in tri {
                         let n = terrain::normal(&ground, p);
                         // 낮은 곳은 녹색, 높은 곳은 갈색
                         let t = ((p.z / range + 1.0) / 2.0).clamp(0.0, 1.0) as f32;
                         let base = [0.27 + 0.30 * t, 0.42 + 0.06 * t, 0.24 + 0.08 * t];
                         let k = (0.45 + 0.65 * n.dot(light).max(0.0)) as f32;
-                        scene.triangles.push(rel(p, base.map(|c| (c * k).min(1.0))));
+                        match style {
+                            Style::Wireframe => {}
+                            Style::HiddenLine => scene.triangles.push(rel(p, [1.0; 3])),
+                            Style::Consistent => scene.triangles.push(rel(p, base)),
+                            Style::Shaded => scene.triangles.push(rel(p, base.map(|c| (c * k).min(1.0)))),
+                        }
                     }
                 }
             }
@@ -351,6 +385,22 @@ pub fn build_scene(project: &Project, cam: &Camera3D, rect: Rect, selection: &[u
     scene
 }
 
+/// 가장 낮은 높이의 평평한 지면과 그 위에 드리운 그림자
+fn shadows(scene: &mut Scene, prisms: &[Prism], settings: &ViewSettings, rel: &impl Fn(DVec3, [f32; 3]) -> Vertex) {
+    let Some(z) = prisms.iter().map(|s| s.z0).min_by(f64::total_cmp) else { return };
+    let (azimuth, altitude) = (settings.azimuth.to_radians(), settings.altitude.clamp(5.0, 89.0).to_radians());
+    let sun = DVec3::new(azimuth.sin() * altitude.cos(), azimuth.cos() * altitude.cos(), altitude.sin());
+    let (ground, shade) = ([0.62, 0.62, 0.64], [0.33, 0.33, 0.36]);
+    let size = 40_000.0;
+    let corner = |x: f64, y: f64| rel(DVec3::new(x * size, y * size, z - 6.0), ground);
+    scene.triangles.extend([corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)]);
+    for s in prisms {
+        for (_, triangle) in s.triangles() {
+            scene.triangles.extend(triangle.map(|p| rel((p - sun * ((p.z - z) / sun.z)).truncate().extend(z - 3.0), shade)));
+        }
+    }
+}
+
 impl egui_wgpu::CallbackTrait for Scene {
     fn prepare(&self, _device: &wgpu::Device, queue: &wgpu::Queue, _screen: &egui_wgpu::ScreenDescriptor, _encoder: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
         if let Some(gpu) = resources.get_mut::<Gpu>() {
@@ -360,7 +410,10 @@ impl egui_wgpu::CallbackTrait for Scene {
             let mut uniform = [0f32; 20];
             uniform[..16].copy_from_slice(&self.matrix);
             uniform[16] = gpu.gamma;
-            queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&uniform));
+            let mut all = [0f32; 28];
+            all[..20].copy_from_slice(&uniform);
+            all[20..].copy_from_slice(&self.clip);
+            queue.write_buffer(&gpu.uniform, 0, bytemuck::cast_slice(&all));
             queue.write_buffer(&gpu.tri_buf, 0, bytemuck::cast_slice(tris));
             queue.write_buffer(&gpu.line_buf, 0, bytemuck::cast_slice(lines));
             gpu.tri_count = tris.len() as u32;
