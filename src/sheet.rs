@@ -73,6 +73,9 @@ fn plan(p: &Project, level: u64) -> Vec<Prim> {
         let at = |i: usize| h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed);
         out.extend((0..16).map(|i| Prim::Line(at(i), at(i + 1), 0.1)));
     }
+    for u in p.underlays.iter().filter(|u| u.level == level) {
+        out.extend(u.lines.iter().map(|[a, b]| Prim::Line(*a, *b, 0.09)));
+    }
     for g in &p.grids {
         out.push(Prim::Line(g.a, g.b, 0.1));
         out.push(Prim::Text(g.a, 3.5, g.name.clone()));

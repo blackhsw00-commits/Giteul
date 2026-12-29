@@ -326,7 +326,7 @@ impl App {
                 // 모델이 있으면 모델 중심에, 없으면 원점에 맞춘다.
                 let points: Vec<DVec2> = self.project.prisms().iter().flat_map(|s| s.poly.clone()).collect();
                 let (lo, hi) = points.iter().fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
-                dxf::center_on(&mut r.lines, if points.is_empty() { DVec2::ZERO } else { (lo + hi) / 2.0 });
+                dxf::center_on(&mut r.lines, &mut r.texts, if points.is_empty() { DVec2::ZERO } else { (lo + hi) / 2.0 });
                 let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let (count, skipped) = (r.lines.len(), r.skipped);
                 self.message = if r.truncated {
@@ -334,7 +334,7 @@ impl App {
                 } else {
                     trf!("Imported {count} lines, {skipped} objects skipped", "선분 {count}개, 제외한 객체 {skipped}개")
                 };
-                self.edit(|p| p.add_underlay(level, name, r.lines));
+                self.edit(|p| p.add_underlay(level, name, r.lines, r.texts));
                 self.open_view(ViewId::Plan(level));
                 self.need_fit = true;
             }
@@ -1225,11 +1225,21 @@ impl App {
             y += step;
         }
 
-        for u in self.project.underlays.iter().filter(|u| u.level == level) {
-            for [a, b] in &u.lines {
-                painter.line_segment([at(*a), at(*b)], Stroke::new(1.0, Color32::from_rgb(92, 112, 128)));
+        let draw_underlays = |painter: &egui::Painter, front: bool| {
+            let color = Color32::from_rgb(92, 112, 128);
+            for u in self.project.underlays.iter().filter(|u| u.level == level && u.front == front) {
+                for [a, b] in &u.lines {
+                    painter.line_segment([at(*a), at(*b)], Stroke::new(1.0, color));
+                }
+                for (p, height, text) in &u.texts {
+                    let size = (height * cam.scale) as f32 * 1.3;
+                    if size >= 5.0 {
+                        painter.text(at(*p), Align2::LEFT_BOTTOM, text, FontId::proportional(size.min(200.0)), color);
+                    }
+                }
             }
-        }
+        };
+        draw_underlays(&painter, false);
 
         // 지형 등고선 (1 m, 5 m마다 진하게)
         if let Some(ground) = self.project.ground() {
@@ -1338,6 +1348,7 @@ impl App {
             let (Some(s), Some(t)) = (self.project.wall_shape(host), self.project.ty(e.type_id)) else { continue };
             draw_opening(&painter, &s, along, t.width, t.category == Category::Door, flip, hand, color(e.id));
         }
+        draw_underlays(&painter, true);
 
         // 가구 등 구성요소
         let prisms = self.project.prisms();
@@ -2189,11 +2200,30 @@ impl App {
         }
         if let ViewId::Plan(level) = self.view {
             let mut remove = None;
+            let mut changed = None;
             for u in self.project.underlays.iter().filter(|u| u.level == level) {
                 ui.horizontal(|ui| {
                     ui.label(trf!("Underlay: {}", "밑그림: {}", u.name));
                     if ui.button("×").clicked() {
                         remove = Some(u.id);
+                    }
+                });
+                let (old, mut center, mut angle, mut front) = (u.center(), u.center(), u.angle, u.front);
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut center.x).speed(10.0).prefix("X "));
+                    ui.add(egui::DragValue::new(&mut center.y).speed(10.0).prefix("Y "));
+                    ui.add(egui::DragValue::new(&mut angle).suffix("°"));
+                });
+                ui.checkbox(&mut front, tr("Foreground", "모델 위에 표시"));
+                if center != old || angle != u.angle || front != u.front {
+                    changed = Some((u.id, center, angle, front));
+                }
+            }
+            if let Some((id, center, angle, front)) = changed {
+                self.edit(|p| {
+                    if let Some(u) = p.underlays.iter_mut().find(|u| u.id == id) {
+                        u.place(center, angle);
+                        u.front = front;
                     }
                 });
             }

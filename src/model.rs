@@ -191,7 +191,35 @@ impl Sheet {
 
 /// 가져온 DXF 밑그림. 평면에 흐리게 그리고 끝점에 스냅한다.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Underlay { pub id: u64, pub level: u64, pub name: String, pub lines: Vec<[DVec2; 2]> }
+pub struct Underlay {
+    pub id: u64, pub level: u64, pub name: String, pub lines: Vec<[DVec2; 2]>,
+    #[serde(default)]
+    pub texts: Vec<(DVec2, f64, String)>,
+    /// 가져온 뒤 돌린 각도(도)
+    #[serde(default)]
+    pub angle: f64,
+    /// 모델 위에 그릴지 여부. 레빗처럼 기본은 뒤(배경).
+    #[serde(default)]
+    pub front: bool,
+}
+
+impl Underlay {
+    pub fn center(&self) -> DVec2 {
+        let (lo, hi) = self.lines.iter().flatten().fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        if lo.x > hi.x { DVec2::ZERO } else { (lo + hi) / 2.0 }
+    }
+
+    /// 중심을 옮기고 지정한 각도로 돌린다.
+    pub fn place(&mut self, center: DVec2, angle: f64) {
+        let old = self.center();
+        let turn = DVec2::from_angle((angle - self.angle).to_radians());
+        // 중심은 회전할 때마다 범위가 달라지므로 회전 전 중심을 축으로 돈다.
+        let map = |p: DVec2| center + turn.rotate(p - old);
+        self.lines.iter_mut().flatten().for_each(|p| *p = map(*p));
+        self.texts.iter_mut().for_each(|t| t.0 = map(t.0));
+        self.angle = angle;
+    }
+}
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
@@ -466,9 +494,9 @@ impl Project {
         id
     }
 
-    pub fn add_underlay(&mut self, level: u64, name: String, lines: Vec<[DVec2; 2]>) {
+    pub fn add_underlay(&mut self, level: u64, name: String, lines: Vec<[DVec2; 2]>, texts: Vec<(DVec2, f64, String)>) {
         let id = self.take_id();
-        self.underlays.push(Underlay { id, level, name, lines });
+        self.underlays.push(Underlay { id, level, name, lines, texts, angle: 0.0, front: false });
     }
 
     pub fn add_sheet(&mut self) -> u64 {
