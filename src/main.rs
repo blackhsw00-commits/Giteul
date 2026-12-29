@@ -10,6 +10,7 @@ mod theme;
 mod docs;
 mod dxf;
 mod schedule;
+mod settings;
 mod roof;
 mod annotate;
 mod modify;
@@ -198,11 +199,14 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
 struct App {
+    settings: settings::Settings,
+    options_open: bool,
+    shortcut_search: String,
     render: Option<render::Window>,
     project: Project,
     saved: Project,
@@ -313,6 +317,9 @@ impl App {
             dragged: None,
             hidden: Default::default(),
             render: None,
+            settings: settings::Settings::load(&output_dir()),
+            options_open: false,
+            shortcut_search: String::new(),
             clipboard: None,
             need_fit: auto_exit,
             box_start: None,
@@ -604,6 +611,11 @@ impl App {
                     }
                 }
             }
+            Action::Render => {
+                self.open_view(ViewId::ThreeD);
+                self.render.get_or_insert_with(render::Window::new);
+            }
+            Action::Options => self.options_open = true,
             Action::Group => {
                 let ids = self.selection.clone();
                 if self.edit(|p| p.group(&ids)) {
@@ -1134,13 +1146,15 @@ impl App {
         }
         ends.extend(self.project.underlays.iter().filter(|u| u.level == level).flat_map(|u| u.lines.iter().flatten().copied()));
         ends.extend(self.points.iter().copied());
+        if !self.settings.snap_end { ends.clear(); }
+        if !self.settings.snap_mid { mids.clear(); }
         for (list, name) in [(ends, tr("Endpoint", "끝점")), (mids, tr("Midpoint", "중간점"))] {
             if let Some(p) = list.into_iter().filter(|p| p.distance(raw) < tol).min_by(|a, b| a.distance(raw).total_cmp(&b.distance(raw))) {
                 return (p, name);
             }
         }
-        let step = if scale > 0.5 { 10.0 } else if scale > 0.03 { 100.0 } else { 500.0 };
-        if let Some(&from) = self.points.last() {
+        let step = if !self.settings.snap_grid { 1.0 } else if scale > 0.5 { 10.0 } else if scale > 0.03 { 100.0 } else { 500.0 };
+        if let Some(&from) = self.points.last().filter(|_| self.settings.snap_ortho || shift) {
             let d = raw - from;
             let quarter = std::f64::consts::FRAC_PI_4;
             let angle = (d.y.atan2(d.x) / quarter).round() * quarter;
@@ -1329,7 +1343,7 @@ impl App {
                         self.keys.push_str(name);
                         if self.keys.len() >= 2 {
                             let code = std::mem::take(&mut self.keys);
-                            actions.extend(match code.as_str() {
+                            actions.extend(match self.settings.command(&code).unwrap_or("") {
                                 "WA" => Some(Action::SetTool(Tool::Wall)),
                                 "DR" => Some(Action::SetTool(Tool::Door)),
                                 "WN" => Some(Action::SetTool(Tool::Window)),
@@ -1369,6 +1383,8 @@ impl App {
                                 "DE" => Some(Action::Delete),
                                 "LL" => Some(Action::AddLevel),
                                 "ZF" | "ZE" => Some(Action::Fit),
+                                "RR" => Some(Action::Render),
+                                "KS" | "OP" => Some(Action::Options),
                                 _ => None,
                             });
                         }
@@ -2035,14 +2051,9 @@ impl App {
                     }
                 }
                 ui.separator();
-                let mut korean = i18n::korean();
-                ui.label(tr("Language", "언어"));
-                ui.selectable_value(&mut korean, false, "English");
-                ui.selectable_value(&mut korean, true, "한국어");
-                if korean != i18n::korean() {
-                    i18n::set_korean(korean);
-                    // 다음 실행에도 유지한다.
-                    let _ = std::fs::write(output_dir().join(LANGUAGE_FILE), if korean { "ko" } else { "en" });
+                if ui.button(tr("Options… (OP)", "옵션… (OP)").replace("OP", &settings::shortcut_label("OP"))).clicked() {
+                    actions.push(Action::Options);
+                    ui.close();
                 }
             });
             ui.add_space(16.0);
@@ -2783,8 +2794,19 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
-        // 1분마다 바뀐 내용을 따로 저장한다. 원본 파일은 건드리지 않는다.
-        if self.autosaved.elapsed().as_secs() >= AUTOSAVE_SECONDS {
+        // 정한 간격마다 바뀐 내용을 따로 저장한다. 원본 파일은 건드리지 않는다.
+        if self.options_open {
+            let before = self.settings.clone();
+            self.options_open = self.settings.show(&ctx, &mut self.shortcut_search);
+            if before != self.settings {
+                self.settings.apply();
+                if let Err(e) = self.settings.save(&output_dir()) {
+                    self.message = e;
+                }
+            }
+        }
+        let every = self.settings.autosave_minutes * 60;
+        if every > 0 && self.autosaved.elapsed().as_secs() >= every {
             self.autosaved = Instant::now();
             if self.dirty() {
                 if let Err(e) = self.project.save(&output_dir().join(AUTOSAVE_FILE)) {
@@ -2792,7 +2814,9 @@ impl eframe::App for App {
                 }
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(AUTOSAVE_SECONDS));
+        if every > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs(every));
+        }
         let title = trf!("Giteul {VERSION} - {}{}", "기틀 {VERSION} - {}{}",
             self.path.as_ref().and_then(|p| p.file_name()).map_or(self.project.name.clone(), |n| n.to_string_lossy().into_owned()),
             if self.dirty() { " *" } else { "" }
@@ -2875,12 +2899,10 @@ impl eframe::App for App {
     }
 }
 
-const LANGUAGE_FILE: &str = "language.txt";
 const AUTOSAVE_FILE: &str = "autosave.gtl";
-const AUTOSAVE_SECONDS: u64 = 60;
 
 fn main() {
-    i18n::set_korean(std::fs::read_to_string(output_dir().join(LANGUAGE_FILE)).is_ok_and(|t| t.trim() == "ko"));
+    settings::Settings::load(&output_dir());
     std::panic::set_hook(Box::new(|p| write_failure(trf!("Program error: {p}", "프로그램 오류: {p}"))));
     let auto_exit = std::env::args().any(|a| a == "--auto-exit");
     let options = eframe::NativeOptions {

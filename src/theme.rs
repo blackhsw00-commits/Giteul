@@ -74,7 +74,7 @@ pub fn tool(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
     let (name, key) = label.split_once(" (").map_or((label, None), |(n, k)| (n, k.strip_suffix(')')));
     let response = ui.add(egui::Button::selectable(selected, name).frame_when_inactive(selected).min_size(Vec2::new(48.0, 32.0)));
     match key {
-        Some(k) => response.on_hover_text(k),
+        Some(k) => response.on_hover_text(crate::settings::shortcut_label(k)),
         None => response,
     }
 }
