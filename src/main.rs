@@ -45,7 +45,7 @@ const MEASURE_SECS: f64 = 4.0;
 const CUT_HEIGHT: f64 = 1200.0;
 fn elevation_names() -> [&'static str; 4] { [tr("South", "남쪽 입면"), tr("East", "동쪽 입면"), tr("North", "북쪽 입면"), tr("West", "서쪽 입면")] }
 // 다크 모드 색상
-use theme::{ACCENT as BLUE, CANVAS, INK};
+use theme::ACCENT as BLUE;
 
 // ---------------------------------------------------------------- 점검과 report.txt
 
@@ -1578,7 +1578,7 @@ impl App {
     fn plan_view(&mut self, ui: &mut egui::Ui, level: u64, variant: u64) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let frame = ui.painter_at(rect);
-        frame.rect_filled(rect, 12.0, CANVAS);
+        frame.rect_filled(rect, 12.0, crate::theme::canvas());
         let settings = self.project.plan_settings(level, variant);
         self.cut = settings.cut;
         let Some(elevation) = self.project.level(level).map(|l| l.elevation) else { return };
@@ -1616,7 +1616,7 @@ impl App {
         // 배경 격자
         let step = if cam.scale > 0.02 { 1000.0 } else { 10000.0 };
         let (lo, hi) = (cam.to_world(rect, rect.left_bottom()), cam.to_world(rect, rect.right_top()));
-        let faint = Stroke::new(1.0, Color32::from_gray(24));
+        let faint = Stroke::new(1.0, theme::grid());
         let mut x = (lo.x / step).floor() * step;
         while x <= hi.x {
             painter.line_segment([at(DVec2::new(x, lo.y)), at(DVec2::new(x, hi.y))], faint);
@@ -1658,7 +1658,7 @@ impl App {
         }
 
         let selected = |id: u64| self.selection.contains(&id);
-        let color = |id: u64| if selected(id) { BLUE } else { INK };
+        let color = |id: u64| if selected(id) { BLUE } else { crate::theme::ink() };
 
         // 바닥과 지붕
         for e in &self.project.elements {
@@ -1737,7 +1737,7 @@ impl App {
             let n = normal * s.half;
             let l = s.point(along) - s.tangent(along) * (width / 2.0);
             let r = s.point(along) + s.tangent(along) * (width / 2.0);
-            painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], CANVAS, Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], crate::theme::canvas(), Stroke::NONE));
             let thin = Stroke::new(1.2, c);
             painter.line_segment([at(l - n), at(l + n)], thin);
             painter.line_segment([at(r - n), at(r + n)], thin);
@@ -1815,14 +1815,14 @@ impl App {
             painter.extend(Shape::dashed_line(&[at(g.a), at(g.b)], stroke, 14.0, 6.0));
             for end in [g.a, g.b] {
                 let c = at(end);
-                painter.circle(c, 11.0, CANVAS, stroke);
-                painter.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(13.0), INK);
+                painter.circle(c, 11.0, crate::theme::canvas(), stroke);
+                painter.text(c, Align2::CENTER_CENTER, &g.name, FontId::proportional(13.0), crate::theme::ink());
             }
         }
 
         // 단면선과 보는 방향 표시
         for x in self.project.sections.iter().filter(|x| !self.hidden.contains(&x.id)) {
-            let color = if selected(x.id) { BLUE } else { INK };
+            let color = if selected(x.id) { BLUE } else { crate::theme::ink() };
             let stroke = Stroke::new(1.5, color);
             painter.extend(Shape::dashed_line(&[at(x.a), at(x.b)], stroke, 18.0, 8.0));
             let d = docs::section_direction(x);

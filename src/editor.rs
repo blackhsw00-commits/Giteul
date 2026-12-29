@@ -10,7 +10,7 @@ use glam::DVec2;
 use std::path::PathBuf;
 
 const PLANE: Color32 = Color32::from_rgb(90, 200, 120);
-use crate::theme::{self, CANVAS, INK};
+use crate::theme::{self};
 fn axes() -> [&'static str; 3] { [tr("Left/Right (X)", "좌우 (X)"), tr("Front/Back (Y)", "앞뒤 (Y)"), tr("Height (Z)", "높이 (Z)")] }
 
 pub enum Outcome { None, Close, Load(Family) }
@@ -435,7 +435,7 @@ impl Editor {
     fn drawing(&self, ui: &mut egui::Ui, size: Vec2, h: usize, v: usize) {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, CANVAS);
+        painter.rect_filled(rect, 0.0, crate::theme::canvas());
         let def = self.family.types.get(self.current);
         let (Ok(positions), Ok(blocks)) = (self.family.plane_positions(def), self.family.blocks(def)) else { return };
         let extent = |axis: usize| {
@@ -451,7 +451,7 @@ impl Editor {
         for b in &blocks {
             let c = b.material.color().map(|c| (c * 255.0) as u8);
             let area = egui::Rect::from_two_pos(at(b.min[h], b.min[v]), at(b.max[h], b.max[v]));
-            painter.rect(area, 0.0, Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 70), Stroke::new(1.0, INK), egui::StrokeKind::Middle);
+            painter.rect(area, 0.0, Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 70), Stroke::new(1.0, crate::theme::ink()), egui::StrokeKind::Middle);
         }
         // 가까운 평면의 글자는 겹치지 않도록 한 줄씩 비킨다.
         let mut planes: Vec<(&Plane, f64)> = self.family.planes.iter().filter_map(|p| Some((p, *positions.get(&p.id)?))).filter(|(p, _)| p.axis == h || p.axis == v).collect();

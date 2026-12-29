@@ -27,6 +27,9 @@ pub const COMMANDS: [(&str, &str, &str); 51] = [
 #[serde(default)]
 pub struct Settings {
     pub korean: bool,
+    pub light_canvas: bool,
+    /// 치수 표시 단위. 0 mm, 1 cm, 2 m
+    pub units: u8,
     pub snap_end: bool,
     pub snap_mid: bool,
     pub snap_ortho: bool,
@@ -39,7 +42,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { korean: false, snap_end: true, snap_mid: true, snap_ortho: true, snap_grid: true, autosave_minutes: 1, shortcuts: BTreeMap::new() }
+        Settings { korean: false, light_canvas: false, units: 0, snap_end: true, snap_mid: true, snap_ortho: true, snap_grid: true, autosave_minutes: 1, shortcuts: BTreeMap::new() }
     }
 }
 
@@ -65,6 +68,8 @@ impl Settings {
 
     pub fn apply(&self) {
         i18n::set_korean(self.korean);
+        crate::theme::set_light(self.light_canvas);
+        crate::model::UNIT.store(self.units, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut m) = CUSTOM.write() {
             m.clone_from(&self.shortcuts);
         }
@@ -112,6 +117,13 @@ impl Settings {
             ui.horizontal(|ui| {
                 ui.label(tr("Autosave every (0 = off)", "자동 저장 간격 (0 = 끔)"));
                 ui.add(egui::DragValue::new(&mut self.autosave_minutes).range(0..=60).suffix(tr(" min", "분")));
+            });
+            ui.checkbox(&mut self.light_canvas, tr("Light drawing background", "밝은 작도 배경"));
+            ui.horizontal(|ui| {
+                ui.label(tr("Dimension units", "치수 단위"));
+                for (unit, name) in ["mm", "cm", "m"].into_iter().enumerate() {
+                    ui.selectable_value(&mut self.units, unit as u8, name);
+                }
             });
             ui.separator();
             ui.heading(tr("Object Snaps", "객체 스냅"));

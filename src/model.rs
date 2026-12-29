@@ -298,6 +298,17 @@ pub struct Dimension {
     pub vertex: DVec2,
 }
 
+/// 치수 표시 단위. 0 mm, 1 cm, 2 m
+pub static UNIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn format_length(mm: f64) -> String {
+    match UNIT.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => format!("{:.1}", mm / 10.0),
+        2 => format!("{:.3}", mm / 1000.0),
+        _ => format!("{mm:.0}"),
+    }
+}
+
 impl Dimension {
     /// 화면·도면에 그리는 선분
     pub fn segments(&self) -> Vec<[DVec2; 2]> {
@@ -322,7 +333,7 @@ impl Dimension {
     /// 값을 적는 위치와 글자
     pub fn label(&self) -> (DVec2, String) {
         match self.kind {
-            1 => (self.a.lerp(self.b, 0.5), format!("R {:.0}", self.a.distance(self.b))),
+            1 => (self.a.lerp(self.b, 0.5), format!("R {}", format_length(self.a.distance(self.b)))),
             2 => {
                 let (u, v) = ((self.a - self.vertex).normalize_or_zero(), (self.b - self.vertex).normalize_or_zero());
                 let sweep = u.angle_to(v);
@@ -330,7 +341,7 @@ impl Dimension {
             }
             _ => {
                 let (a, b) = self.line();
-                ((a + b) / 2.0, format!("{:.0}", self.a.distance(self.b)))
+                ((a + b) / 2.0, format_length(self.a.distance(self.b)))
             }
         }
     }

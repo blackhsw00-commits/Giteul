@@ -180,7 +180,7 @@ impl App {
     pub(crate) fn annotations(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
         for l in self.project.lines.iter().filter(|l| l.visible_on(level) && !self.hidden.contains(&l.id)) {
             let (a, b) = (cam.to_screen(rect, l.a), cam.to_screen(rect, l.b));
-            let color = if self.selection.contains(&l.id) { BLUE } else if l.reference { Color32::from_rgb(48, 209, 88) } else { INK };
+            let color = if self.selection.contains(&l.id) { BLUE } else if l.reference { Color32::from_rgb(48, 209, 88) } else { crate::theme::ink() };
             if l.reference {
                 painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, color), 10.0, 6.0));
             } else {
@@ -188,7 +188,7 @@ impl App {
             }
         }
         for r in self.project.regions.iter().filter(|r| r.level == level && !self.hidden.contains(&r.id)) {
-            let color = if self.selection.contains(&r.id) { BLUE } else if r.cloud { Color32::from_rgb(255, 105, 97) } else { INK };
+            let color = if self.selection.contains(&r.id) { BLUE } else if r.cloud { Color32::from_rgb(255, 105, 97) } else { crate::theme::ink() };
             for [a, b] in r.hatch(200.0) {
                 painter.line_segment([cam.to_screen(rect, a), cam.to_screen(rect, b)], Stroke::new(0.6, color));
             }
@@ -196,7 +196,7 @@ impl App {
         }
         for s in self.project.spots.iter().filter(|s| s.level == level && !self.hidden.contains(&s.id)) {
             let at = cam.to_screen(rect, s.position);
-            let color = if self.selection.contains(&s.id) { BLUE } else { INK };
+            let color = if self.selection.contains(&s.id) { BLUE } else { crate::theme::ink() };
             let mark = vec![at, at + egui::vec2(-6.0, -9.0), at + egui::vec2(6.0, -9.0)];
             painter.add(Shape::closed_line(mark, Stroke::new(1.0, color)));
             let height = self.project.spot_height(level, s.position);
@@ -204,14 +204,14 @@ impl App {
         }
         for n in self.project.notes.iter().filter(|n| n.level == level && !self.hidden.contains(&n.id)) {
             let size = ((n.height * cam.scale) as f32 * 1.3).clamp(6.0, 200.0);
-            painter.text(cam.to_screen(rect, n.position), Align2::CENTER_CENTER, &n.text, FontId::proportional(size), if self.selection.contains(&n.id) { BLUE } else { INK });
+            painter.text(cam.to_screen(rect, n.position), Align2::CENTER_CENTER, &n.text, FontId::proportional(size), if self.selection.contains(&n.id) { BLUE } else { crate::theme::ink() });
         }
         if self.project.tags {
             for (id, at, mark) in self.project.opening_tags(level) {
                 if self.hidden.contains(&id) {
                     continue;
                 }
-                let color = if self.selection.contains(&id) { BLUE } else { INK };
+                let color = if self.selection.contains(&id) { BLUE } else { crate::theme::ink() };
                 let at = cam.to_screen(rect, at);
                 painter.circle_stroke(at, 12.0, Stroke::new(1.0, color));
                 painter.text(at, Align2::CENTER_CENTER, mark, FontId::proportional(12.0), color);
@@ -219,7 +219,7 @@ impl App {
         }
         for r in self.project.rooms.iter().filter(|r| r.level == level && !self.hidden.contains(&r.id)) {
             let selected = self.selection.contains(&r.id);
-            let color = if selected { BLUE } else { INK };
+            let color = if selected { BLUE } else { crate::theme::ink() };
             let at = cam.to_screen(rect, r.position);
             let boundary = annotate::room_boundary(&self.project, level, r.position);
             if let Some(b) = boundary.as_ref().filter(|_| selected) {
@@ -231,7 +231,7 @@ impl App {
             painter.text(at + egui::vec2(0.0, 2.0), Align2::CENTER_TOP, area, FontId::proportional(12.0), if selected { BLUE } else { theme::MUTED });
         }
         for d in self.project.dimensions.iter().filter(|d| d.level == level && !self.hidden.contains(&d.id)) {
-            self.draw_dimension(painter, rect, cam, d, if self.selection.contains(&d.id) { BLUE } else { INK });
+            self.draw_dimension(painter, rect, cam, d, if self.selection.contains(&d.id) { BLUE } else { crate::theme::ink() });
         }
     }
 
@@ -274,7 +274,7 @@ impl App {
     /// 입면과 단면에 잘린 면, 그리드, 레벨을 겹쳐 그린다.
     pub(crate) fn datum_overlay(&self, ui: &egui::Ui, rect: Rect, cam: &Camera3D, section: Option<u64>, paper: bool) {
         // 은선 스타일은 흰 바탕이라 글자와 선을 어둡게 한다.
-        let (ink, back) = if paper { (Color32::from_gray(20), Color32::WHITE) } else { (INK, CANVAS) };
+        let (ink, back) = if paper { (Color32::from_gray(20), Color32::WHITE) } else { (crate::theme::ink(), crate::theme::canvas()) };
         let painter = ui.painter_at(rect);
         let right = cam.right().truncate();
         let top = self.project.levels.iter().map(|l| l.elevation).fold(3000.0, f64::max);
