@@ -177,7 +177,7 @@ impl App {
 
     /// 평면의 치수와 룸
     pub(crate) fn annotations(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
-        for r in self.project.rooms.iter().filter(|r| r.level == level) {
+        for r in self.project.rooms.iter().filter(|r| r.level == level && !self.hidden.contains(&r.id)) {
             let selected = self.selection.contains(&r.id);
             let color = if selected { BLUE } else { INK };
             let at = cam.to_screen(rect, r.position);
@@ -190,7 +190,7 @@ impl App {
             painter.text(at, Align2::CENTER_BOTTOM, &r.name, FontId::proportional(14.0), color);
             painter.text(at + egui::vec2(0.0, 2.0), Align2::CENTER_TOP, area, FontId::proportional(12.0), if selected { BLUE } else { theme::MUTED });
         }
-        for d in self.project.dimensions.iter().filter(|d| d.level == level) {
+        for d in self.project.dimensions.iter().filter(|d| d.level == level && !self.hidden.contains(&d.id)) {
             self.draw_dimension(painter, rect, cam, d, if self.selection.contains(&d.id) { BLUE } else { INK });
         }
     }

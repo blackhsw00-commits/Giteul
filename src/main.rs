@@ -13,6 +13,7 @@ mod schedule;
 mod roof;
 mod annotate;
 mod modify;
+mod clip;
 mod sheet;
 mod view;
 
@@ -160,12 +161,13 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
             Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
+            Self::Paste => tr("Paste", "붙여넣기"),
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
             Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Railing => tr("Railing (RL)", "난간 (RL)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
@@ -189,7 +191,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64) }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -238,6 +240,8 @@ struct App {
     dragged: Option<usize>,
     /// 임시로 숨긴 객체
     hidden: std::collections::HashSet<u64>,
+    /// 복사한 시점의 모델과 객체
+    clipboard: Option<(Project, Vec<u64>)>,
     need_fit: bool,
     box_start: Option<Pos2>,
     dim_edit: Option<String>,
@@ -300,6 +304,7 @@ impl App {
             cam_section: Default::default(),
             dragged: None,
             hidden: Default::default(),
+            clipboard: None,
             need_fit: auto_exit,
             box_start: None,
             dim_edit: None,
@@ -450,6 +455,8 @@ impl App {
         self.project = project;
         self.path = path;
         self.history = History::default();
+        self.hidden.clear();
+        self.clipboard = None;
         self.selection.clear();
         self.tool = Tool::Select;
         self.points.clear();
@@ -542,6 +549,48 @@ impl App {
                 self.drop_missing_views();
                 self.points.clear();
         self.arc_end = None;
+            }
+            Action::Hide => {
+                self.hidden.extend(std::mem::take(&mut self.selection));
+            }
+            Action::Isolate => {
+                if !self.selection.is_empty() {
+                    let p = &self.project;
+                    let all = p.elements.iter().map(|e| e.id).chain(p.grids.iter().map(|g| g.id)).chain(p.sections.iter().map(|x| x.id))
+                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id));
+                    // 고른 문·창의 벽과 고른 벽의 문·창도 함께 남긴다.
+                    let keep = |id: u64| self.selection.contains(&id) || p.elements.iter().any(|e| match e.kind {
+                        Kind::Opening { host, .. } => (e.id == id && self.selection.contains(&host)) || (host == id && self.selection.contains(&e.id)),
+                        _ => false,
+                    });
+                    self.hidden = all.filter(|id| !keep(*id)).collect();
+                }
+            }
+            Action::Unhide => self.hidden.clear(),
+            Action::Pin | Action::Unpin => {
+                let (ids, pin) = (self.selection.clone(), matches!(action, Action::Pin));
+                self.edit(|p| {
+                    for id in ids {
+                        if pin { p.pinned.insert(id); } else { p.pinned.remove(&id); }
+                    }
+                });
+            }
+            Action::Copy => {
+                if !self.selection.is_empty() {
+                    self.clipboard = Some((self.project.clone(), self.selection.clone()));
+                    self.message = tr("Copied. Ctrl+V to paste", "복사했습니다. Ctrl+V로 붙여넣습니다").into();
+                }
+            }
+            Action::PasteStart => {
+                if self.clipboard.is_some() {
+                    self.set_tool(Tool::Paste);
+                }
+            }
+            Action::PasteLevel(level) => {
+                if let Some((source, ids)) = self.clipboard.clone() {
+                    self.selection = self.edit(|p| p.paste(&source, &ids, DVec2::ZERO, Some(level)));
+                    self.open_view(ViewId::Plan(level));
+                }
             }
             Action::Delete => {
                 let ids = std::mem::take(&mut self.selection);
@@ -852,6 +901,13 @@ impl App {
                 let done = self.edit(|pr| if tool == Tool::Split { pr.split_wall(id, p) } else { pr.offset_wall(id, distance, p) });
                 self.message = done.err().unwrap_or_default();
             }
+            Tool::Paste => {
+                if let Some((source, ids)) = self.clipboard.clone() {
+                    let offset = p - source.group_center(&ids);
+                    self.selection = self.edit(|pr| pr.paste(&source, &ids, offset, Some(level)));
+                }
+                self.tool = Tool::Select;
+            }
             Tool::Align => match last {
                 None => match self.project.reference_line(level, p, 250.0) {
                     Some(_) => {
@@ -1023,7 +1079,7 @@ impl App {
         let elevation = self.project.level(level)?.elevation;
         // 문·창 -> 벽 -> 그리드 -> 지붕·바닥 순
         for e in &self.project.elements {
-            if let Kind::Opening { host, along, .. } = e.kind {
+            if let Some(Kind::Opening { host, along, .. }) = Some(&e.kind).filter(|_| !self.hidden.contains(&e.id)).cloned() {
                 if self.visible_wall(host, elevation) {
                     let (Some(s), Some(t)) = (self.project.wall_shape(host), self.project.ty(e.type_id)) else { continue };
                     let (at, distance) = s.curve.project(p);
@@ -1033,7 +1089,8 @@ impl App {
                 }
             }
         }
-        let prisms = self.project.prisms();
+        let mut prisms = self.project.prisms();
+        prisms.retain(|s| !self.hidden.contains(&s.owner));
         for e in &self.project.elements {
             if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level) && prisms.iter().any(|s| s.owner == e.id && point_in_polygon(p, &s.poly)) {
                 return Some(e.id);
@@ -1048,19 +1105,19 @@ impl App {
                 }
             }
         }
-        if let Some(g) = self.project.grids.iter().find(|g| segment_distance(p, g.a, g.b) < tol) {
+        if let Some(g) = self.project.grids.iter().find(|g| !self.hidden.contains(&g.id) && segment_distance(p, g.a, g.b) < tol) {
             return Some(g.id);
         }
-        if let Some(d) = self.project.dimensions.iter().find(|d| d.level == level && { let (a, b) = d.line(); segment_distance(p, a, b) < tol }) {
+        if let Some(d) = self.project.dimensions.iter().find(|d| !self.hidden.contains(&d.id) && d.level == level && { let (a, b) = d.line(); segment_distance(p, a, b) < tol }) {
             return Some(d.id);
         }
-        if let Some(r) = self.project.rooms.iter().find(|r| r.level == level && r.position.distance(p) < tol * 5.0) {
+        if let Some(r) = self.project.rooms.iter().find(|r| !self.hidden.contains(&r.id) && r.level == level && r.position.distance(p) < tol * 5.0) {
             return Some(r.id);
         }
-        if let Some(x) = self.project.sections.iter().find(|x| segment_distance(p, x.a, x.b) < tol) {
+        if let Some(x) = self.project.sections.iter().find(|x| !self.hidden.contains(&x.id) && segment_distance(p, x.a, x.b) < tol) {
             return Some(x.id);
         }
-        for e in self.project.elements.iter().rev() {
+        for e in self.project.elements.iter().rev().filter(|e| !self.hidden.contains(&e.id)) {
             match &e.kind {
                 Kind::Floor { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level && self.project.category_of(e) != Category::Ceiling && point_in_polygon(p, points) => return Some(e.id),
                 Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } if *l == level && self.project.category_of(e) == Category::Ceiling && (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) => return Some(e.id),
@@ -1084,7 +1141,7 @@ impl App {
     }
 
     fn visible_wall(&self, id: u64, elevation: f64) -> bool {
-        self.project.wall_z(id).is_some_and(|(z0, z1)| z0 <= elevation + CUT_HEIGHT && z1 > elevation + 1.0)
+        !self.hidden.contains(&id) && self.project.wall_z(id).is_some_and(|(z0, z1)| z0 <= elevation + CUT_HEIGHT && z1 > elevation + 1.0)
     }
 
     /// 마우스 위치의 벽에 문·창을 넣을 수 있는 위치 (벽, 거리, 방향)
@@ -1111,6 +1168,19 @@ impl App {
         }
         let events = ctx.input(|i| i.events.clone());
         for event in events {
+            match event {
+                egui::Event::Copy => {
+                    actions.push(Action::Copy);
+                    // 붙여넣기 이벤트는 클립보드에 글자가 있어야 온다.
+                    ctx.copy_text("giteul".into());
+                    continue;
+                }
+                egui::Event::Paste(_) => {
+                    actions.push(Action::PasteStart);
+                    continue;
+                }
+                _ => {}
+            }
             let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = event else { continue };
             // 한글 입력 상태에서도 단축키가 동작하도록 키 위치를 사용한다.
             let key = physical_key.unwrap_or(key);
@@ -1190,6 +1260,11 @@ impl App {
                                 "RO" => Some(Action::SetTool(Tool::Rotate)),
                                 "MM" => Some(Action::SetTool(Tool::Mirror)),
                                 "MD" => Some(Action::SetTool(Tool::Select)),
+                                "HH" => Some(Action::Hide),
+                                "HI" => Some(Action::Isolate),
+                                "HR" => Some(Action::Unhide),
+                                "PN" => Some(Action::Pin),
+                                "UP" => Some(Action::Unpin),
                                 "AR" => Some(Action::SetTool(Tool::Array)),
                                 "TR" => Some(Action::SetTool(Tool::Trim)),
                                 "SL" => Some(Action::SetTool(Tool::Split)),
@@ -1296,7 +1371,7 @@ impl App {
                 Kind::Pad { level: l, points, .. } => (*l, points, true),
                 _ => continue,
             };
-            if l != level {
+            if l != level || self.hidden.contains(&e.id) {
                 continue;
             }
             if !roof {
@@ -1373,7 +1448,7 @@ impl App {
         };
         for e in &self.project.elements {
             let Kind::Opening { host, along, flip, hand, .. } = e.kind else { continue };
-            if !self.visible_wall(host, elevation) {
+            if !self.visible_wall(host, elevation) || self.hidden.contains(&e.id) {
                 continue;
             }
             let (Some(s), Some(t)) = (self.project.wall_shape(host), self.project.ty(e.type_id)) else { continue };
@@ -1384,7 +1459,7 @@ impl App {
         // 가구 등 구성요소
         let prisms = self.project.prisms();
         for e in &self.project.elements {
-            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level) {
+            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level) || self.hidden.contains(&e.id) {
                 continue;
             }
             for s in prisms.iter().filter(|s| s.owner == e.id) {
@@ -1419,7 +1494,7 @@ impl App {
         }
 
         // 그리드
-        for g in &self.project.grids {
+        for g in self.project.grids.iter().filter(|g| !self.hidden.contains(&g.id)) {
             let stroke = Stroke::new(1.0, if selected(g.id) { BLUE } else { Color32::from_rgb(140, 142, 165) });
             painter.extend(Shape::dashed_line(&[at(g.a), at(g.b)], stroke, 14.0, 6.0));
             for end in [g.a, g.b] {
@@ -1430,7 +1505,7 @@ impl App {
         }
 
         // 단면선과 보는 방향 표시
-        for x in &self.project.sections {
+        for x in self.project.sections.iter().filter(|x| !self.hidden.contains(&x.id)) {
             let color = if selected(x.id) { BLUE } else { INK };
             let stroke = Stroke::new(1.5, color);
             painter.extend(Shape::dashed_line(&[at(x.a), at(x.b)], stroke, 18.0, 8.0));
@@ -1481,10 +1556,12 @@ impl App {
                             Kind::Opening { host, along, .. } => self.visible_wall(*host, elevation)
                                 && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.point(*along)])),
                         }).map(|e| e.id).collect();
+                        found.retain(|id| !self.hidden.contains(id));
                         found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
                         found.extend(self.project.sections.iter().filter(|x| inside(&[x.a, x.b])).map(|x| x.id));
                         found.extend(self.project.dimensions.iter().filter(|d| d.level == level && inside(&[d.line().0, d.line().1])).map(|d| d.id));
                         found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
+                        found.retain(|id| !self.hidden.contains(id));
                         self.selection = found;
                         self.box_start = None;
                     }
@@ -1612,6 +1689,7 @@ impl App {
             return;
         }
         let id = self.selection[0];
+        if self.project.pinned.contains(&id) { return; }
         let Some(e) = self.project.element(id) else { return };
         let (from, to, value, offset) = match e.kind {
             Kind::Wall { a, b, bulge, .. } if bulge == 0.0 => (a, b, a.distance(b), self.project.ty(e.type_id).map_or(100.0, |t| t.thickness)),
@@ -1920,8 +1998,21 @@ impl App {
                     for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Align, Tool::Trim, Tool::Split, Tool::Offset, Tool::Match] {
                         tool_button(ui, t, actions);
                     }
-                    if theme::tool(ui, false, tr("Delete (DE)", "삭제 (DE)")).clicked() {
-                        actions.push(Action::Delete);
+                    for (label, a) in [(tr("Delete (DE)", "삭제 (DE)"), Action::Delete), (tr("Copy (Ctrl+C)", "복사 (Ctrl+C)"), Action::Copy), (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
+                        (tr("Pin (PN)", "고정 (PN)"), Action::Pin), (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin), (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide), (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate), (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide)] {
+                        if theme::tool(ui, false, label).clicked() {
+                            actions.push(a);
+                        }
+                    }
+                    if self.clipboard.is_some() {
+                        ui.menu_button(tr("Paste to Level", "레벨에 붙여넣기"), |ui| {
+                            for l in &self.project.levels {
+                                if ui.button(&l.name).clicked() {
+                                    actions.push(Action::PasteLevel(l.id));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 }
             }
@@ -2319,6 +2410,9 @@ impl App {
                 self.edit(|p| p.underlays.retain(|u| u.id != id));
             }
         }
+        if self.selection.iter().any(|id| self.project.pinned.contains(id)) {
+            ui.label(tr("Pinned (UP to unpin)", "고정됨 (UP으로 해제)"));
+        }
         // 선택이 없으면 현재 뷰의 특성
         if let ViewId::Plan(level) = self.view {
             if let Some(mut l) = self.project.level(level).cloned() {
@@ -2438,6 +2532,7 @@ impl App {
             (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),
             (Tool::Trim, 0) => tr("Click the part of the first wall to keep", "첫 번째 벽의 남길 부분을 클릭하십시오"),
             (Tool::Trim, _) => tr("Click the part of the second wall to keep", "두 번째 벽의 남길 부분을 클릭하십시오"),
+            (Tool::Paste, _) => tr("Click where to place the copy", "붙여넣을 위치를 클릭하십시오"),
             (Tool::Align, 0) => tr("Click the reference line (wall face, grid or underlay)", "기준선(벽 면·그리드·밑그림)을 클릭하십시오"),
             (Tool::Align, _) => tr("Click the wall face to align", "맞출 벽 면을 클릭하십시오"),
             (Tool::Match, 0) => tr("Click the element whose type to copy", "유형을 가져올 객체를 클릭하십시오"),

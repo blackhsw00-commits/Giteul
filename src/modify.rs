@@ -4,6 +4,8 @@ use crate::i18n::tr;
 use crate::model::*;
 use glam::DVec2;
 
+fn pinned() -> String { tr("The element is pinned", "고정된 객체입니다").into() }
+
 impl Project {
     fn straight(&self, id: u64) -> Result<(DVec2, DVec2), String> {
         match self.element(id).map(|e| &e.kind) {
@@ -60,6 +62,9 @@ impl Project {
 
     /// 벽의 면이나 중심선(`pick`에 가까운 것)을 기준선에 맞춘다. 이어진 직각 벽은 따라 늘어난다.
     pub fn align_wall(&mut self, id: u64, pick: DVec2, reference: (DVec2, DVec2)) -> Result<(), String> {
+        if self.pinned.contains(&id) {
+            return Err(pinned());
+        }
         let (a, b) = self.straight(id)?;
         let dir = (b - a).normalize_or_zero();
         let (from, to) = reference;
@@ -71,7 +76,7 @@ impl Project {
         let Some(line) = self.wall_lines(id).into_iter().min_by(|x, y| side(x).total_cmp(&side(y))) else { return Err(String::new()) };
         let shift = n * (from - line.0).dot(n);
         // 끝점이 붙어 있고 이동 방향으로 뻗은 벽만 함께 늘린다.
-        let joined: Vec<(u64, DVec2, DVec2)> = self.elements.iter().filter(|e| e.id != id).filter_map(|e| {
+        let joined: Vec<(u64, DVec2, DVec2)> = self.elements.iter().filter(|e| e.id != id && !self.pinned.contains(&e.id)).filter_map(|e| {
             let (c, d) = self.straight(e.id).ok()?;
             if (d - c).normalize_or_zero().perp_dot(n).abs() > 0.01 {
                 return None;
@@ -110,6 +115,9 @@ impl Project {
             return Err(tr("The walls are parallel", "두 벽이 평행합니다").into());
         }
         let x = a + (b - a) * ((c - a).perp_dot(d - c) / det);
+        if self.movable(&[first, second]).len() < 2 {
+            return Err(pinned());
+        }
         for (id, from, to, keep) in [(first, a, b, keep_first), (second, c, d, keep_second)] {
             let dir = (to - from).normalize();
             let (na, nb) = if (keep - x).dot(dir) < 0.0 { (from, x) } else { (x, to) };
@@ -133,6 +141,9 @@ impl Project {
 
     /// 점 위치에서 벽을 둘로 나눈다. 곡선 벽도 지원한다.
     pub fn split_wall(&mut self, id: u64, at: DVec2) -> Result<u64, String> {
+        if self.pinned.contains(&id) {
+            return Err(pinned());
+        }
         let (location, center) = self.wall_curve(id)?;
         let s = center.project(at).0;
         if s < 100.0 || s > center.length() - 100.0 {

@@ -149,6 +149,9 @@ pub struct Project {
     pub underlays: Vec<Underlay>,
     #[serde(default)]
     pub view_settings: std::collections::BTreeMap<String, ViewSettings>,
+    /// 고정한 객체
+    #[serde(default)]
+    pub pinned: std::collections::BTreeSet<u64>,
 }
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
@@ -427,7 +430,7 @@ impl Project {
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(),
+            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(),
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -555,7 +558,7 @@ impl Project {
     pub fn types_of(&self, c: Category) -> impl Iterator<Item = &FamilyType> { self.types.iter().filter(move |t| t.category == c) }
     pub fn category_of(&self, e: &Element) -> Category { self.ty(e.type_id).map_or(Category::Wall, |t| t.category) }
 
-    fn elevation(&self, level: u64) -> f64 { self.level(level).map_or(0.0, |l| l.elevation) }
+    pub fn elevation(&self, level: u64) -> f64 { self.level(level).map_or(0.0, |l| l.elevation) }
 
     pub fn wall_z(&self, id: u64) -> Option<(f64, f64)> {
         let Kind::Wall { base, base_offset, top, .. } = self.element(id)?.kind else { return None };
@@ -1031,6 +1034,7 @@ impl Project {
 
     /// 객체 삭제. 벽을 지우면 그 벽의 문·창도 함께 지운다.
     pub fn delete(&mut self, ids: &[u64]) {
+        let ids = &self.movable(ids)[..];
         self.elements.retain(|e| !ids.contains(&e.id) && !matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)));
         self.grids.retain(|g| !ids.contains(&g.id));
         self.sections.retain(|s| !ids.contains(&s.id));
@@ -1040,6 +1044,7 @@ impl Project {
 
     /// 선택한 객체에 평면 변환을 적용한다. 문·창은 호스트 벽을 따라가고, 단독 선택이면 벽 위에서만 이동한다.
     pub fn transform(&mut self, ids: &[u64], f: impl Fn(DVec2) -> DVec2) {
+        let ids = &self.movable(ids)[..];
         let mirrored = (f(DVec2::X) - f(DVec2::ZERO)).perp_dot(f(DVec2::Y) - f(DVec2::ZERO)) < 0.0;
         let mut moves = Vec::new();
         for e in &self.elements {
