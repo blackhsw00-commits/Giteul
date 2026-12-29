@@ -35,6 +35,73 @@ impl Project {
         self.elements.retain(|e| !lost.contains(&e.id));
     }
 
+    /// 점에서 가장 가까운 직선 (벽 면·중심선, 그리드, 밑그림)
+    pub fn reference_line(&self, level: u64, p: DVec2, tol: f64) -> Option<(DVec2, DVec2)> {
+        let distance = |&(a, b): &(DVec2, DVec2)| {
+            let d = b - a;
+            p.distance(a + d * ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0))
+        };
+        let mut lines: Vec<(DVec2, DVec2)> = self.grids.iter().map(|g| (g.a, g.b)).collect();
+        for e in &self.elements {
+            if matches!(e.kind, Kind::Wall { base, bulge, .. } if base == level && bulge == 0.0) {
+                lines.extend(self.wall_lines(e.id));
+            }
+        }
+        lines.extend(self.underlays.iter().filter(|u| u.level == level).flat_map(|u| u.lines.iter().map(|l| (l[0], l[1]))));
+        lines.into_iter().filter(|l| l.0.distance(l.1) > 1.0 && distance(l) <= tol).min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    }
+
+    /// 직선 벽의 중심선과 두 면
+    fn wall_lines(&self, id: u64) -> Vec<(DVec2, DVec2)> {
+        let Some(w) = self.wall_shape(id).filter(|w| !w.curve.is_arc()) else { return vec![] };
+        let n = w.curve.tangent(0.0).perp() * w.half;
+        [DVec2::ZERO, n, -n].into_iter().map(|o| (w.curve.a + o, w.curve.b + o)).collect()
+    }
+
+    /// 벽의 면이나 중심선(`pick`에 가까운 것)을 기준선에 맞춘다. 이어진 직각 벽은 따라 늘어난다.
+    pub fn align_wall(&mut self, id: u64, pick: DVec2, reference: (DVec2, DVec2)) -> Result<(), String> {
+        let (a, b) = self.straight(id)?;
+        let dir = (b - a).normalize_or_zero();
+        let (from, to) = reference;
+        if dir.perp_dot((to - from).normalize_or_zero()).abs() > 0.01 {
+            return Err(tr("The wall is not parallel to the reference", "벽이 기준선과 평행하지 않습니다").into());
+        }
+        let n = dir.perp();
+        let side = |l: &(DVec2, DVec2)| (pick - l.0).dot(n).abs();
+        let Some(line) = self.wall_lines(id).into_iter().min_by(|x, y| side(x).total_cmp(&side(y))) else { return Err(String::new()) };
+        let shift = n * (from - line.0).dot(n);
+        // 끝점이 붙어 있고 이동 방향으로 뻗은 벽만 함께 늘린다.
+        let joined: Vec<(u64, DVec2, DVec2)> = self.elements.iter().filter(|e| e.id != id).filter_map(|e| {
+            let (c, d) = self.straight(e.id).ok()?;
+            if (d - c).normalize_or_zero().perp_dot(n).abs() > 0.01 {
+                return None;
+            }
+            let near = |p: DVec2| p.distance(a) < 1.0 || p.distance(b) < 1.0;
+            let moved = |p: DVec2| if near(p) { p + shift } else { p };
+            (near(c) || near(d)).then(|| (e.id, moved(c), moved(d)))
+        }).collect();
+        if let Some(Kind::Wall { a, b, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
+            (*a, *b) = (*a + shift, *b + shift);
+        }
+        for (other, c, d) in joined {
+            self.set_ends(other, c, d);
+        }
+        Ok(())
+    }
+
+    /// 원본의 유형을 같은 분류의 다른 객체에 입힌다.
+    pub fn match_type(&mut self, source: u64, target: u64) -> Result<(), String> {
+        let category = |id: u64| self.element(id).and_then(|e| self.ty(e.type_id)).map(|t| (t.category, t.id));
+        let (Some(from), Some(to)) = (category(source), category(target)) else { return Err(String::new()) };
+        if from.0 != to.0 {
+            return Err(tr("The categories are different", "분류가 다릅니다").into());
+        }
+        if let Some(e) = self.element_mut(target) {
+            e.type_id = from.1;
+        }
+        Ok(())
+    }
+
     /// 두 벽을 연장하거나 잘라 모서리를 만든다. 클릭한 쪽이 남는다.
     pub fn trim_corner(&mut self, first: u64, keep_first: DVec2, second: u64, keep_second: DVec2) -> Result<(), String> {
         let ((a, b), (c, d)) = (self.straight(first)?, self.straight(second)?);
@@ -160,6 +227,19 @@ mod tests {
             assert!((curve(&p, id).radius() - 2000.0).abs() < 1e-6);
             assert!((curve(&p, id).length() - std::f64::consts::PI * 1000.0).abs() < 1.0);
         }
+    }
+
+    #[test]
+    fn align_moves_a_face_and_stretches_joined_walls() {
+        let mut p = Project::new();
+        let h = wall(&mut p, (0.0, 0.0), (4000.0, 0.0));
+        let v = wall(&mut p, (4000.0, 0.0), (4000.0, 3000.0));
+        let half = p.wall_shape(h).unwrap().half;
+        let grid = (DVec2::new(0.0, -500.0), DVec2::new(4000.0, -500.0));
+        p.align_wall(h, DVec2::new(1000.0, -half), grid).unwrap();
+        assert!((p.straight(h).unwrap().0.y - (-500.0 + half)).abs() < 1e-6);
+        assert!((p.straight(v).unwrap().0.y - (-500.0 + half)).abs() < 1e-6);
+        assert!(p.align_wall(v, DVec2::ZERO, grid).is_err());
     }
 
     #[test]

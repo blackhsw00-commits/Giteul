@@ -160,11 +160,12 @@ fn model_checks() -> Vec<Check> {
 enum ViewId { Plan(u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Sheet(u64) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset }
+enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match }
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
+            Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
             Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
             Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
             Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Railing => tr("Railing (RL)", "난간 (RL)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
@@ -848,6 +849,31 @@ impl App {
                 let done = self.edit(|pr| if tool == Tool::Split { pr.split_wall(id, p) } else { pr.offset_wall(id, distance, p) });
                 self.message = done.err().unwrap_or_default();
             }
+            Tool::Align => match last {
+                None => match self.project.reference_line(level, p, 250.0) {
+                    Some(_) => {
+                        self.points = vec![p];
+                        self.message.clear();
+                    }
+                    None => self.message = tr("No reference line here", "기준선이 없습니다").into(),
+                },
+                Some(first) => {
+                    let (Some(reference), Some(id)) = (self.project.reference_line(level, first, 250.0), self.wall_at(level, p)) else {
+                        self.message = tr("Click a wall", "벽을 클릭하십시오").into();
+                        return;
+                    };
+                    self.message = self.edit(|pr| pr.align_wall(id, p, reference)).err().unwrap_or_default();
+                    self.points.clear();
+                }
+            },
+            Tool::Match => {
+                let Some(id) = self.hit(level, p, 250.0) else { return };
+                // 원본은 첫 클릭 위치로 다시 찾는다.
+                match last.and_then(|first| self.hit(level, first, 250.0)) {
+                    Some(source) => self.message = self.edit(|pr| pr.match_type(source, id)).err().unwrap_or_default(),
+                    None => self.points = vec![p],
+                }
+            }
             Tool::Trim => {
                 let Some(id) = self.wall_at(level, p) else {
                     self.message = tr("Click a wall", "벽을 클릭하십시오").into();
@@ -1165,6 +1191,8 @@ impl App {
                                 "TR" => Some(Action::SetTool(Tool::Trim)),
                                 "SL" => Some(Action::SetTool(Tool::Split)),
                                 "OF" => Some(Action::SetTool(Tool::Offset)),
+                                "AL" => Some(Action::SetTool(Tool::Align)),
+                                "MA" => Some(Action::SetTool(Tool::Match)),
                                 "DE" => Some(Action::Delete),
                                 "LL" => Some(Action::AddLevel),
                                 "ZF" | "ZE" => Some(Action::Fit),
@@ -1495,7 +1523,8 @@ impl App {
             }
             _ => {
                 if let Some(p) = raw {
-                    let (mut point, label) = self.snap(level, p, cam.scale, shift);
+                    // 객체를 고르는 도구는 격자에 맞추지 않은 위치를 쓴다.
+                    let (mut point, label) = if matches!(self.tool, Tool::Align | Tool::Match | Tool::Trim) { (p, "") } else { self.snap(level, p, cam.scale, shift) };
                     // 입력한 길이가 있으면 마우스 방향으로 그 길이만큼
                     if let (Some(&from), Ok(length)) = (self.points.last(), self.typed.parse::<f64>()) {
                         let dir = (point - from).normalize_or(DVec2::X);
@@ -1829,7 +1858,7 @@ impl App {
                     }
                 }
                 Tab::Modify => {
-                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Trim, Tool::Split, Tool::Offset] {
+                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Align, Tool::Trim, Tool::Split, Tool::Offset, Tool::Match] {
                         tool_button(ui, t, actions);
                     }
                     if theme::tool(ui, false, tr("Delete (DE)", "삭제 (DE)")).clicked() {
@@ -2350,6 +2379,10 @@ impl App {
             (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),
             (Tool::Trim, 0) => tr("Click the part of the first wall to keep", "첫 번째 벽의 남길 부분을 클릭하십시오"),
             (Tool::Trim, _) => tr("Click the part of the second wall to keep", "두 번째 벽의 남길 부분을 클릭하십시오"),
+            (Tool::Align, 0) => tr("Click the reference line (wall face, grid or underlay)", "기준선(벽 면·그리드·밑그림)을 클릭하십시오"),
+            (Tool::Align, _) => tr("Click the wall face to align", "맞출 벽 면을 클릭하십시오"),
+            (Tool::Match, 0) => tr("Click the element whose type to copy", "유형을 가져올 객체를 클릭하십시오"),
+            (Tool::Match, _) => tr("Click elements to change / Esc: end", "바꿀 객체를 클릭하십시오 / Esc: 끝내기"),
             (Tool::Split, _) => tr("Click a wall where to split it", "벽에서 나눌 위치를 클릭하십시오"),
             (Tool::Offset, _) => tr("Click a wall on the side to offset to", "벽에서 띄울 방향 쪽을 클릭하십시오"),
             (Tool::Mirror, _) => tr("Click two points of the mirror axis", "대칭축의 두 점을 클릭하십시오"),
