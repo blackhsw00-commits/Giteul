@@ -123,6 +123,10 @@ View 탭 → Viewpoints → Save Viewpoint. 시점, 표시 설정, 단면 상자
 
 View 탭 → Sets. Save Selection은 고른 객체를 저장합니다. New Search는 분류·패밀리·유형·레벨·마크·주석 조건을 저장하며, 모델이 바뀌면 결과도 바뀝니다. Clash Detective의 Selection A·B에서 세트를 고를 수 있습니다.
 
+### TimeLiner
+
+View 탭 → TimeLiner. 작업마다 시작·종료일, 유형(시공·철거·가설), 연결할 객체(현재 선택, 세트, 분류)를 정합니다. Play를 누르거나 날짜 막대를 끌면 3D에 그 날짜의 모습이 나타납니다. 시공 중은 초록, 철거 중은 빨강, 가설은 노랑입니다.
+
 ### IFC 속성 매핑
 
 File → IFC Property Mapping…에서 탭으로 구분한 텍스트 파일을 불러옵니다. 내용은 프로젝트에 저장되고 IFC 내보내기에 반영됩니다.

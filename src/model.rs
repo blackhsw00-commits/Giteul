@@ -382,6 +382,8 @@ pub struct Project {
     pub viewpoints: Vec<crate::viewpoint::Viewpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<crate::sets::SelectionSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<crate::timeliner::Task>,
     /// 뷰 키 -> 선 표시와 상세 수준
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub graphics: std::collections::BTreeMap<String, crate::graphics::Graphics>,
@@ -1264,6 +1266,7 @@ impl Project {
             clash_tests: vec![],
             viewpoints: vec![],
             sets: vec![],
+            tasks: vec![],
             folders: Default::default(),
             slopes: vec![],
             panels: vec![],

@@ -33,6 +33,7 @@ mod settings;
 mod sheet;
 mod terrain;
 mod theme;
+mod timeliner;
 mod view;
 mod viewpoint;
 mod walls;
@@ -499,6 +500,7 @@ struct App {
     clash: clash_ui::Panel,
     viewpoints: viewpoint::Panel,
     sets: sets::Panel,
+    timeline: timeliner::Panel,
     coordinates_open: bool,
     settings: settings::Settings,
     options_open: bool,
@@ -640,6 +642,7 @@ impl App {
             clash: Default::default(),
             viewpoints: Default::default(),
             sets: Default::default(),
+            timeline: Default::default(),
             coordinates_open: false,
             settings: settings::Settings::load(&output_dir()),
             options_open: false,
@@ -3072,19 +3075,19 @@ impl App {
             }
         }
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
+        // 공정 시뮬레이션이 켜져 있으면 3D에서 아직 없는 객체를 숨기고 진행 중인 객체에 색을 입힌다.
+        let timeline = self.timeline_state().filter(|_| !flat);
+        let mut unseen = self.hidden.clone();
+        let paint = match timeline {
+            Some((gone, paint)) => {
+                unseen.extend(gone);
+                Some(paint)
+            }
+            None => self.clash.paint(),
+        };
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            view::build_scene(
-                &self.project,
-                &cam,
-                rect,
-                &self.selection,
-                &settings,
-                &self.hidden,
-                &line_colors,
-                &line_weights,
-                self.clash.focus(),
-            ),
+            view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &unseen, &line_colors, &line_weights, paint.as_ref()),
         ));
         if !flat {
             self.redline_overlay(ui, crop, &response);
@@ -3324,6 +3327,9 @@ impl App {
                     }
                     if theme::tool(ui, self.sets.open, tr("Sets", "세트")).clicked() {
                         self.sets.open = !self.sets.open;
+                    }
+                    if theme::tool(ui, self.timeline.open, "TimeLiner").clicked() {
+                        self.timeline.open = !self.timeline.open;
                     }
                     tool_button(ui, Tool::Measure, actions);
                     tool_button(ui, Tool::Section, actions);
@@ -4556,6 +4562,7 @@ impl eframe::App for App {
         self.clash_window(&ctx);
         self.viewpoint_window(&ctx);
         self.sets_window(&ctx);
+        self.timeliner_window(&ctx);
         self.coordinates_window(&ctx);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));

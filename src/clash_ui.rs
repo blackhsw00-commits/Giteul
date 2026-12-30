@@ -2,7 +2,7 @@
 
 use crate::analysis::{self, ClashTest, ClashType, STATUSES, Selector, Status};
 use crate::i18n::{tr, trf};
-use crate::view::Focus;
+use crate::view::Paint;
 use crate::{App, ViewId};
 use eframe::egui;
 
@@ -11,14 +11,16 @@ pub struct Panel {
     test: usize,
     result: Option<usize>,
     filter: Option<Status>,
-    focus: Option<Focus>,
+    /// 보여 주는 충돌의 (A, B)
+    focus: Option<(u64, u64)>,
     /// 나머지를 흐리게 하지 않음
     solid_others: bool,
 }
 
 impl Panel {
-    pub fn focus(&self) -> Option<Focus> {
-        self.focus.map(|f| Focus { dim: !self.solid_others, ..f })
+    pub fn paint(&self) -> Option<Paint> {
+        let (a, b) = self.focus?;
+        Some(Paint { colors: [(a, [0.95, 0.24, 0.20]), (b, [0.18, 0.80, 0.36])].into(), dim: !self.solid_others })
     }
 }
 
@@ -203,7 +205,7 @@ impl App {
     fn show_clash(&mut self, a: u64, b: u64, point: glam::DVec3) {
         self.open_view(ViewId::ThreeD);
         self.selection.clear();
-        self.clash.focus = Some(Focus { a, b, dim: true });
+        self.clash.focus = Some((a, b));
         let prisms = self.project.prisms();
         // 두 객체 중 작은 쪽이 잘 보이는 거리
         let size = [a, b]

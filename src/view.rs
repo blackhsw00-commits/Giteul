@@ -366,11 +366,10 @@ fn thicken(lines: &mut Vec<Vertex>, ranges: &[(usize, usize, f32)], cam: &Camera
     }
 }
 
-/// Clash Detective가 보여 주는 두 객체. dim이면 나머지는 윤곽선만 그린다.
-#[derive(Clone, Copy)]
-pub struct Focus {
-    pub a: u64,
-    pub b: u64,
+/// 객체에 덧입히는 색 (간섭 검토, 공정 시뮬레이션). dim이면 나머지는 윤곽선만 그린다.
+#[derive(Default)]
+pub struct Paint {
+    pub colors: std::collections::HashMap<u64, [f32; 3]>,
     pub dim: bool,
 }
 
@@ -383,7 +382,7 @@ pub fn build_scene(
     hidden: &HashSet<u64>,
     line_colors: &std::collections::HashMap<u64, [f32; 3]>,
     line_weights: &std::collections::HashMap<u64, f32>,
-    focus: Option<Focus>,
+    paint: Option<&Paint>,
 ) -> Scene {
     let style = settings.style;
     let m = cam.matrix((rect.width() / rect.height()) as f64);
@@ -419,7 +418,7 @@ pub fn build_scene(
         shadows(&mut scene, &prisms, settings, &rel);
     }
     // IFC 링크
-    let dim = focus.is_some_and(|f| f.dim);
+    let dim = paint.is_some_and(|f| f.dim);
     for t in project.underlays.iter().filter(|_| !dim).flat_map(|u| &u.mesh) {
         let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
         let base = [0.62f32, 0.66, 0.72];
@@ -449,11 +448,7 @@ pub fn build_scene(
     for s in &prisms {
         let first_line = scene.lines.len();
         let selected = selection.contains(&s.owner);
-        let marked = focus.and_then(|f| match s.owner {
-            id if id == f.a => Some([0.95, 0.24, 0.20]),
-            id if id == f.b => Some([0.18, 0.80, 0.36]),
-            _ => None,
-        });
+        let marked = paint.and_then(|f| f.colors.get(&s.owner).copied());
         let base = if let Some(color) = marked {
             color
         } else if selected {

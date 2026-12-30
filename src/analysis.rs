@@ -276,7 +276,7 @@ fn compare(x: &[Solid], y: &[Solid], kind: ClashType, tolerance: f64) -> Option<
     }
 }
 
-fn members(p: &Project, selector: &Selector) -> Vec<u64> {
+pub fn members(p: &Project, selector: &Selector) -> Vec<u64> {
     let visible = |e: &&Element| !p.hidden_categories.contains(&p.category_of(e));
     let set = match selector {
         Selector::Set(id) => p.sets.iter().find(|s| s.id == *id).map_or_else(Vec::new, |s| crate::sets::members(p, s)),
