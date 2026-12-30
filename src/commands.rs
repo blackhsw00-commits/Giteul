@@ -398,6 +398,86 @@ impl App {
         self.visibility_open = open;
     }
 
+    pub(crate) fn clash_window(&mut self, ctx: &egui::Context) {
+        if !self.clash_open {
+            return;
+        }
+        let mut open = true;
+        let mut pick = None;
+        egui::Window::new(tr("Interference Check", "간섭 검토")).open(&mut open).collapsible(false).default_pos([360.0, 140.0]).show(
+            ctx,
+            |ui| {
+                ui.horizontal(|ui| {
+                    for (salt, index) in [("clash a", &mut self.clash_pair.0), ("clash b", &mut self.clash_pair.1)] {
+                        egui::ComboBox::from_id_salt(salt).selected_text(CATEGORIES[*index].label()).height(420.0).show_ui(ui, |ui| {
+                            for (i, c) in CATEGORIES.into_iter().enumerate() {
+                                ui.selectable_value(index, i, c.label());
+                            }
+                        });
+                    }
+                    if ui.button(tr("Run", "검토")).clicked() {
+                        self.clash_found =
+                            Some(crate::analysis::clashes(&self.project, CATEGORIES[self.clash_pair.0], CATEGORIES[self.clash_pair.1]));
+                    }
+                });
+                let Some(found) = &self.clash_found else { return };
+                let count = found.len();
+                ui.label(trf!("{count} interference(s)", "간섭 {count}건"));
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    let name = |id: u64| {
+                        self.project
+                            .element(id)
+                            .and_then(|e| self.project.ty(e.type_id))
+                            .map_or_else(String::new, |t| format!("{} [{id}]", t.name))
+                    };
+                    for &(a, b) in found {
+                        if ui.selectable_label(self.selection == [a, b], format!("{}  ×  {}", name(a), name(b))).clicked() {
+                            pick = Some(vec![a, b]);
+                        }
+                    }
+                });
+            },
+        );
+        if let Some(ids) = pick {
+            self.selection = ids;
+        }
+        self.clash_open = open;
+    }
+
+    pub(crate) fn coordinates_window(&mut self, ctx: &egui::Context) {
+        if !self.coordinates_open {
+            return;
+        }
+        let mut open = true;
+        let mut at = self.project.location;
+        egui::Window::new(tr("Project Coordinates", "프로젝트 좌표"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos([360.0, 140.0])
+            .show(ctx, |ui| {
+                egui::Grid::new("coordinates").num_columns(2).show(ui, |ui| {
+                    for (label, value) in [
+                        (tr("East/West (mm)", "동서 (mm)"), &mut at.east),
+                        (tr("North/South (mm)", "남북 (mm)"), &mut at.north),
+                        (tr("Elevation (mm)", "표고 (mm)"), &mut at.elevation),
+                    ] {
+                        ui.label(label);
+                        ui.add(egui::DragValue::new(value).speed(100.0));
+                        ui.end_row();
+                    }
+                    ui.label(tr("Angle to True North", "진북 각도"));
+                    ui.add(egui::DragValue::new(&mut at.angle).range(-360.0..=360.0).suffix("°"));
+                    ui.end_row();
+                });
+                ui.label(tr("Applied to IFC export.", "IFC 내보내기에 적용됩니다."));
+            });
+        if at != self.project.location {
+            self.edit(|p| p.location = at);
+        }
+        self.coordinates_open = open;
+    }
+
     /// 여러 개를 골랐을 때의 분류별 필터
     pub(crate) fn selection_filter(&mut self, ui: &mut egui::Ui) {
         self.common_type(ui);

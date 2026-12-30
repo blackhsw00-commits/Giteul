@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analysis;
 mod annotate;
 mod clip;
 mod commands;
@@ -366,6 +367,8 @@ enum Action {
     SelectAll,
     CreateSimilar,
     Visibility,
+    Clash,
+    Coordinates,
     Purge,
     EditInstanceFamily,
     Nudge(i8, i8, bool),
@@ -420,6 +423,11 @@ struct App {
     reveal: bool,
     revealed: std::collections::HashSet<u64>,
     visibility_open: bool,
+    /// 간섭 검토 창: 열림, 비교할 두 분류의 순번, 결과
+    clash_open: bool,
+    clash_pair: (usize, usize),
+    clash_found: Option<Vec<(u64, u64)>>,
+    coordinates_open: bool,
     settings: settings::Settings,
     options_open: bool,
     shortcut_search: String,
@@ -554,6 +562,10 @@ impl App {
             reveal: false,
             revealed: Default::default(),
             visibility_open: false,
+            clash_open: false,
+            clash_pair: (0, 6),
+            clash_found: None,
+            coordinates_open: false,
             settings: settings::Settings::load(&output_dir()),
             options_open: false,
             shortcut_search: String::new(),
@@ -1048,6 +1060,8 @@ impl App {
             Action::SelectAll => self.select_instances(),
             Action::CreateSimilar => self.create_similar(),
             Action::Visibility => self.visibility_open = true,
+            Action::Clash => self.clash_open = true,
+            Action::Coordinates => self.coordinates_open = true,
             Action::Purge => {
                 let removed = self.edit(|p| p.purge_unused());
                 self.message = trf!("Purged {removed} unused types", "사용하지 않는 유형 {removed}개를 제거했습니다");
@@ -3131,6 +3145,9 @@ impl App {
                     for t in [Tool::Sculpt, Tool::Pad] {
                         tool_button(ui, t, actions);
                     }
+                    if theme::tool(ui, self.coordinates_open, tr("Coordinates", "프로젝트 좌표")).clicked() {
+                        actions.push(Action::Coordinates);
+                    }
                 }
                 Tab::View => {
                     tool_button(ui, Tool::Dimension, actions);
@@ -3148,6 +3165,9 @@ impl App {
                     }
                     if theme::tool(ui, self.project.tags, tr("Tag All", "모두 태그")).clicked() {
                         actions.push(Action::ToggleTags);
+                    }
+                    if theme::tool(ui, self.clash_open, tr("Interference", "간섭 검토")).clicked() {
+                        actions.push(Action::Clash);
                     }
                     tool_button(ui, Tool::Measure, actions);
                     tool_button(ui, Tool::Section, actions);
@@ -4189,6 +4209,8 @@ impl eframe::App for App {
             self.revealed = std::mem::take(&mut self.hidden);
         }
         self.visibility_window(&ctx);
+        self.clash_window(&ctx);
+        self.coordinates_window(&ctx);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
         if let Some(mut window) = self.render.take() {

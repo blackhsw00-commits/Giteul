@@ -1,6 +1,6 @@
 //! IFC4 내보내기. 레벨은 층, 요소는 분류에 맞는 IFC 객체, 형상은 면 모음(Brep)으로 쓴다. 단위 mm.
 
-use crate::model::{Category, Kind, Project};
+use crate::model::{Category, FamilyType, Kind, Project};
 use glam::DVec3;
 use std::collections::HashMap;
 
@@ -75,11 +75,42 @@ fn class(c: Category) -> Option<&'static str> {
     })
 }
 
+/// 속성 매핑: 유형 이름·패밀리·마크·주석·두께를 IFC 속성 세트로 쓴다.
+fn properties(f: &mut File, element: u64, product: usize, project: &Project, ty: &FamilyType) {
+    let remark = project.remarks.get(&element);
+    let mut values = vec![("Reference", text(&ty.name)), ("Family", text(&ty.family))];
+    if let Some(r) = remark {
+        if !r.mark.is_empty() {
+            values.push(("Mark", text(&r.mark)));
+        }
+        if !r.comments.is_empty() {
+            values.push(("Comments", text(&r.comments)));
+        }
+    }
+    let mut ids: Vec<usize> = values.into_iter().map(|(n, v)| f.add(format!("IFCPROPERTYSINGLEVALUE('{n}',$,IFCLABEL({v}),$)"))).collect();
+    if ty.thickness > 0.0 {
+        ids.push(f.add(format!("IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE({}),$)", real(ty.thickness))));
+    }
+    let set = f.add(format!("IFCPROPERTYSET({},$,'Pset_Giteul',$,{})", guid(7, element), list(&ids)));
+    f.add(format!("IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{product}),#{set})", guid(8, element)));
+}
+
 pub fn export(project: &Project) -> String {
     let mut f = File { lines: vec![] };
     let origin = f.add("IFCCARTESIANPOINT((0.,0.,0.))".into());
     let axis = f.add(format!("IFCAXIS2PLACEMENT3D(#{origin},$,$)"));
-    let placement = f.add(format!("IFCLOCALPLACEMENT($,#{axis})"));
+    // 프로젝트 좌표: 모든 객체의 배치 원점을 측량 위치로 옮기고 진북만큼 돌린다.
+    let at = project.location;
+    let placement = if at.is_default() {
+        f.add(format!("IFCLOCALPLACEMENT($,#{axis})"))
+    } else {
+        let point = f.add(format!("IFCCARTESIANPOINT(({},{},{}))", real(at.east), real(at.north), real(at.elevation)));
+        let up = f.add("IFCDIRECTION((0.,0.,1.))".into());
+        let (sin, cos) = at.angle.to_radians().sin_cos();
+        let side = f.add(format!("IFCDIRECTION(({},{},0.))", real(cos), real(sin)));
+        let site = f.add(format!("IFCAXIS2PLACEMENT3D(#{point},#{up},#{side})"));
+        f.add(format!("IFCLOCALPLACEMENT($,#{site})"))
+    };
     let context = f.add(format!("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#{axis},$)"));
     let mm = f.add("IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.)".into());
     let rad = f.add("IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.)".into());
@@ -172,6 +203,7 @@ pub fn export(project: &Project) -> String {
             _ => ",$".to_string(),
         };
         let id = f.add(format!("{name}({head}{tail})"));
+        properties(&mut f, e.id, id, project, ty);
         if let Some(i) = level.and_then(|l| levels.iter().position(|x| x.id == l)) {
             contained[i].push(id);
         } else if let Some(first) = contained.first_mut() {
@@ -220,6 +252,9 @@ mod tests {
         assert_eq!(out.matches("=IFCWALL(").count(), 1);
         assert_eq!(out.matches("=IFCFACE(").count(), 6);
         assert!(out.contains("IFCRELCONTAINEDINSPATIALSTRUCTURE"));
+        assert!(out.contains("'Pset_Giteul'") && out.contains("IFCRELDEFINESBYPROPERTIES"));
+        p.location = crate::model::Location { east: 1000.0, north: 2000.0, elevation: 0.0, angle: 90.0 };
+        assert!(export(&p).contains("IFCCARTESIANPOINT((1000.,2000.,0.))"));
         assert_eq!(text("벽 'A'"), "'\\X2\\BCBD\\X0\\ ''A'''");
     }
 }

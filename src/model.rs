@@ -342,6 +342,9 @@ pub struct Project {
     pub attached: std::collections::BTreeMap<u64, u64>,
     #[serde(default)]
     pub regions: Vec<Region>,
+    /// 프로젝트 좌표: 원점의 실제 위치
+    #[serde(default, skip_serializing_if = "Location::is_default")]
+    pub location: Location,
     /// 뷰 키 -> 선 표시와 상세 수준
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub graphics: std::collections::BTreeMap<String, crate::graphics::Graphics>,
@@ -951,6 +954,22 @@ pub struct Gap {
     pub z1: f64,
 }
 
+/// 프로젝트 원점의 측량 좌표(mm)와 진북 각도(도, 반시계 방향)
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(default)]
+pub struct Location {
+    pub east: f64,
+    pub north: f64,
+    pub elevation: f64,
+    pub angle: f64,
+}
+
+impl Location {
+    pub fn is_default(&self) -> bool {
+        *self == Location::default()
+    }
+}
+
 /// 잠근 치수의 종류와 값 (mm)
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum Lock {
@@ -1082,6 +1101,7 @@ impl Project {
             regions: vec![],
             unjoined: Default::default(),
             locks: vec![],
+            location: Default::default(),
             graphics: Default::default(),
             templates: vec![],
             template_links: Default::default(),
