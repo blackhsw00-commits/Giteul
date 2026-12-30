@@ -754,6 +754,8 @@ pub struct Prism {
     pub rings: [bool; 2],
     /// 그리지 않는 옆면 (이웃 조각과 맞닿은 면)
     pub hidden: Vec<usize>,
+    /// 보이드로 뚫린 조각: 꼭짓점별 세로선 여부. 있으면 hidden 변의 위아래 선도 긋지 않는다.
+    pub posts: Option<Vec<bool>>,
     /// 기울임: (기준점, 기울기). 위아래 면을 함께 기울인다.
     pub tilt: Option<(DVec2, DVec2)>,
 }
@@ -763,7 +765,20 @@ const SMOOTH_COS: f64 = 0.866;
 
 impl Prism {
     pub fn new(owner: u64, category: Category, poly: Vec<DVec2>, z0: f64, z1: f64) -> Self {
-        Prism { owner, category, poly, z0, z1, material: None, top: None, normals: None, rings: [true, true], hidden: vec![], tilt: None }
+        Prism {
+            owner,
+            category,
+            poly,
+            z0,
+            z1,
+            material: None,
+            top: None,
+            normals: None,
+            rings: [true, true],
+            hidden: vec![],
+            posts: None,
+            tilt: None,
+        }
     }
     pub fn top_poly(&self) -> &[DVec2] {
         self.top.as_deref().unwrap_or(&self.poly)
@@ -771,6 +786,14 @@ impl Prism {
     /// 기울임 때문에 그 평면 위치에서 올라가는 높이
     pub fn lift(&self, p: DVec2) -> f64 {
         self.tilt.map_or(0.0, |(origin, gradient)| gradient.dot(p - origin))
+    }
+    /// 변 i의 위·아래 선을 긋는지
+    pub fn draws_edge(&self, i: usize) -> bool {
+        self.posts.is_none() || !self.hidden.contains(&i)
+    }
+    /// 꼭짓점 i의 세로선을 긋는지
+    pub fn draws_post(&self, i: usize) -> bool {
+        self.posts.as_ref().map_or_else(|| !self.smooth_at(i), |p| p[i])
     }
     pub fn volume(&self) -> f64 {
         let mid: Vec<DVec2> = self.poly.iter().zip(self.top_poly()).map(|(a, b)| (*a + *b) / 2.0).collect();
@@ -2256,6 +2279,20 @@ impl Project {
                 })
                 .collect();
             let solid = loaded.family.solids.get(b.solid);
+            if !b.cuts.is_empty() {
+                let flat = |ring: &[[f64; 2]]| ring.iter().map(|p| DVec2::from_array(*p)).collect::<Vec<_>>();
+                let subject = match b.section.as_ref().filter(|x| x.valid()) {
+                    _ if b.outline.is_some() => flat(b.outline.as_deref().unwrap_or_default()),
+                    Some(section) => b.slices(section).first().map(|s| flat(&s.0)).unwrap_or_default(),
+                    None => flat(&[[b.min[0], b.min[1]], [b.max[0], b.min[1]], [b.max[0], b.max[1]], [b.min[0], b.max[1]]]),
+                };
+                let holes: Vec<Vec<DVec2>> = b.cuts.iter().map(|c| flat(c)).collect();
+                for piece in crate::cut::difference(&subject, &holes) {
+                    let ring = piece.ring.iter().map(|p| at(p.x, p.y)).collect();
+                    out.push(Prism { hidden: piece.seams, posts: Some(piece.posts), ..base(ring) });
+                }
+                continue;
+            }
             if let Some(section) = b.section.as_ref().filter(|x| x.valid() && solid.is_some_and(|s| !s.void)) {
                 for (bottom, top, z0, z1) in b.slices(section) {
                     let ring = |points: Vec<[f64; 2]>| points.into_iter().map(|p| at(p[0], p[1])).collect::<Vec<_>>();

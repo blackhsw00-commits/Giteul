@@ -237,6 +237,10 @@ pub struct Block {
     pub frame: [[f64; 3]; 2],
     /// 참조 평면 구속을 적용한 단면
     pub section: Option<Section>,
+    /// 상자가 아닌 수직 보이드의 평면 다각형. 이 마디의 높이 전체를 뚫는다.
+    pub cuts: Vec<Vec<[f64; 2]>>,
+    /// 원기둥 솔리드의 평면 원. 보이드가 있으면 이 다각형에서 뺀다.
+    pub outline: Option<Vec<[f64; 2]>>,
 }
 
 /// 단면 형상의 한 마디: 아랫면, 윗면, 아래·위 높이
@@ -315,7 +319,50 @@ fn clip(points: Vec<[f64; 2]>, axis: usize, limit: f64, sign: f64) -> Vec<[f64; 
     out
 }
 
+/// 상자가 아닌 수직 보이드(압출 단면, 원기둥)의 평면 다각형
+fn void_ring(s: &Solid, b: &Block) -> Option<Vec<[f64; 2]>> {
+    let [lo, hi] = b.frame;
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    if let Some(section) = b.section.as_ref().filter(|x| x.valid() && x.prismatic() && !x.horizontal) {
+        return Some(section.profile.iter().map(|p| [lo[0] + size[0] * p[0], lo[1] + size[1] * p[1]]).collect());
+    }
+    // 반지름이 일정한 회전 형상은 원기둥이다.
+    let ratio = s.profile.first()?[0];
+    if s.profile.len() < 2 || s.profile.iter().any(|p| (p[0] - ratio).abs() > 1e-9) {
+        return None;
+    }
+    let point = |i: usize| {
+        let a = std::f64::consts::TAU * i as f64 / 32.0;
+        [lo[0] + size[0] / 2.0 * (1.0 + ratio * a.cos()), lo[1] + size[1] / 2.0 * (1.0 + ratio * a.sin())]
+    };
+    Some((0..32).map(point).collect())
+}
+
 impl Block {
+    /// 수직 다각형 보이드로 뚫는다. 높이가 겹치는 마디에만 구멍을 남긴다.
+    fn pierce(&self, cut: &Block, ring: &[[f64; 2]]) -> Vec<Block> {
+        if (self.round && self.outline.is_none()) || (0..3).any(|i| cut.max[i] <= self.min[i] || cut.min[i] >= self.max[i]) {
+            return vec![self.clone()];
+        }
+        let mut out = Vec::new();
+        let mut middle = Block { chamfer: 0.0, ..self.clone() };
+        if cut.min[2] > middle.min[2] {
+            let mut below = middle.clone();
+            below.max[2] = cut.min[2];
+            middle.min[2] = cut.min[2];
+            out.push(below);
+        }
+        if cut.max[2] < middle.max[2] {
+            let mut above = middle.clone();
+            above.min[2] = cut.max[2];
+            middle.max[2] = cut.max[2];
+            out.push(above);
+        }
+        middle.cuts.push(ring.to_vec());
+        out.push(middle);
+        out
+    }
+
     /// 단면 형상을 패밀리 좌표의 마디로 나눈다.
     pub fn slices(&self, section: &Section) -> Vec<Slice> {
         if section.horizontal {
@@ -529,6 +576,8 @@ impl Family {
                 round: !s.void && s.section.as_ref().map_or(s.profile.len() > 1, |x| !x.prismatic()),
                 frame: [[0.0; 3]; 2],
                 section: s.section.clone(),
+                cuts: Vec::new(),
+                outline: None,
             };
             for i in 0..3 {
                 let (a, c) = (get(s.min[i])?, get(s.max[i])?);
@@ -547,8 +596,20 @@ impl Family {
                     }
                 }
             }
+            if !s.void && !s.profile.is_empty() {
+                b.outline = void_ring(s, &b);
+            }
             if s.void {
-                out = out.iter().flat_map(|o| o.subtract(&b)).collect();
+                let ring = void_ring(s, &b);
+                let rect = vec![[b.min[0], b.min[1]], [b.max[0], b.min[1]], [b.max[0], b.max[1]], [b.min[0], b.max[1]]];
+                out = out
+                    .iter()
+                    .flat_map(|o| match &ring {
+                        Some(ring) => o.pierce(&b, ring),
+                        None if o.outline.is_some() && !b.round => o.pierce(&b, &rect),
+                        None => o.subtract(&b),
+                    })
+                    .collect();
             } else {
                 out.push(b);
             }
@@ -880,5 +941,28 @@ mod tests {
         assert_eq!(s.locks, vec![(2, 0, mid)]);
         s.remove_point(0);
         assert_eq!(s.locks, vec![(1, 0, mid)]);
+    }
+
+    #[test]
+    fn cylinder_void_pierces_instead_of_cutting_its_box() {
+        let mut f = Family::template(FamilyCategory::Component);
+        let mut void = f.solids[0].clone();
+        void.void = true;
+        void.profile = cylinder();
+        f.solids.push(void);
+        let blocks = f.blocks(None).unwrap();
+        assert_eq!(blocks.iter().map(|b| b.cuts.len()).sum::<usize>(), 1);
+    }
+
+    #[test]
+    fn box_void_cuts_a_cylinder_solid() {
+        let mut f = Family::template(FamilyCategory::Component);
+        f.solids[0].profile = cylinder();
+        let mut void = f.solids[0].clone();
+        void.void = true;
+        void.profile = Vec::new();
+        f.solids.push(void);
+        let blocks = f.blocks(None).unwrap();
+        assert!(blocks.iter().any(|b| b.outline.is_some() && b.cuts.len() == 1));
     }
 }

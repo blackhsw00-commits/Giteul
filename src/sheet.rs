@@ -106,7 +106,17 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     let mut out: Vec<Prim> = prisms
         .iter()
         .filter(|s| s.category != Category::Wall)
-        .flat_map(|s| [pen(s.owner), Prim::Polygon(s.poly.clone(), Some(if cut(s.owner) { 1.0 + 1e-9 } else { 1.0 }))])
+        .flat_map(|s| {
+            let mut list = vec![pen(s.owner)];
+            if s.posts.is_none() {
+                list.push(Prim::Polygon(s.poly.clone(), Some(if cut(s.owner) { 1.0 + 1e-9 } else { 1.0 })));
+            } else {
+                // 보이드로 나뉜 조각은 이음선을 뺀 외곽선만 긋는다.
+                let n = s.poly.len();
+                list.extend((0..n).filter(|&i| s.draws_edge(i)).map(|i| Prim::Line(s.poly[i], s.poly[(i + 1) % n], 0.25)));
+            }
+            list
+        })
         .collect();
     for e in &p.elements {
         let Kind::Floor { level: l, points, .. } = &e.kind else { continue };

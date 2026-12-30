@@ -471,13 +471,13 @@ pub fn build_scene(
         for i in 0..n {
             let j = (i + 1) % n;
             let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z + s.lift(p)), edge);
-            if s.rings[0] {
+            if s.rings[0] && s.draws_edge(i) {
                 scene.lines.extend([at(s.poly[i], s.z0), at(s.poly[j], s.z0)]);
             }
-            if s.rings[1] {
+            if s.rings[1] && s.draws_edge(i) {
                 scene.lines.extend([at(top[i], s.z1), at(top[j], s.z1)]);
             }
-            if !s.smooth_at(i) {
+            if s.draws_post(i) {
                 scene.lines.extend([at(s.poly[i], s.z0), at(top[i], s.z1)]);
             }
         }

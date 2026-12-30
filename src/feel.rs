@@ -65,9 +65,11 @@ fn draw_edges(painter: &egui::Painter, rect: Rect, cam: &Camera3D, prisms: &[Pri
         let line = |a: DVec3, b: DVec3| line(a + DVec3::Z * s.lift(a.truncate()), b + DVec3::Z * s.lift(b.truncate()));
         for i in 0..bottom.len() {
             let j = (i + 1) % bottom.len();
-            line(bottom[i].extend(s.z0), bottom[j].extend(s.z0));
-            line(top[i].extend(s.z1), top[j].extend(s.z1));
-            if !s.smooth_at(i) {
+            if s.draws_edge(i) {
+                line(bottom[i].extend(s.z0), bottom[j].extend(s.z0));
+                line(top[i].extend(s.z1), top[j].extend(s.z1));
+            }
+            if s.draws_post(i) {
                 line(bottom[i].extend(s.z0), top[i].extend(s.z1));
             }
         }

@@ -5,6 +5,7 @@ mod annotate;
 mod clip;
 mod commands;
 mod curve;
+mod cut;
 mod docs;
 mod dxf;
 mod editor;
@@ -2308,7 +2309,9 @@ impl App {
                 if matches!(e.kind, Kind::Column { .. }) {
                     painter.add(Shape::convex_polygon(points.clone(), Color32::from_gray(90), Stroke::NONE));
                 }
-                painter.add(Shape::closed_line(points, Stroke::new(weight(e.id), color(e.id))));
+                for i in (0..points.len()).filter(|i| s.draws_edge(*i)) {
+                    painter.line_segment([points[i], points[(i + 1) % points.len()]], Stroke::new(weight(e.id), color(e.id)));
+                }
             }
             // 계단의 오르는 방향
             if let Kind::Stair { start, end, ref turns, .. } = e.kind {
@@ -2584,9 +2587,10 @@ impl App {
                             )
                         };
                         for s in ghost.prisms().iter().filter(|s| s.owner == id) {
-                            let mut outline: Vec<Pos2> = s.poly.iter().map(|p| at(*p)).collect();
-                            outline.push(outline[0]);
-                            painter.add(Shape::line(outline, Stroke::new(1.0, BLUE)));
+                            let n = s.poly.len();
+                            for i in (0..n).filter(|&i| s.draws_edge(i)) {
+                                painter.line_segment([at(s.poly[i]), at(s.poly[(i + 1) % n])], Stroke::new(1.0, BLUE));
+                            }
                         }
                     }
                     if response.clicked() {

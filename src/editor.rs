@@ -787,9 +787,16 @@ impl Editor {
                 at(q[h], q[v])
             };
             if v == 1 {
+                // 가는 삼각형의 테두리 번짐을 막기 위해 가장자리 다듬기 없이 채운다.
+                let mut mesh = egui::Mesh::default();
                 for t in crate::model::triangulate(&prism.poly) {
-                    painter.add(Shape::convex_polygon(t.map(|p| point(p, prism.z0)).to_vec(), fill, Stroke::NONE));
+                    let base = mesh.vertices.len() as u32;
+                    for p in t {
+                        mesh.colored_vertex(point(p, prism.z0), fill);
+                    }
+                    mesh.add_triangle(base, base + 1, base + 2);
                 }
+                painter.add(Shape::mesh(mesh));
             }
             let n = prism.poly.len();
             for i in 0..n {
@@ -803,9 +810,11 @@ impl Editor {
                     ];
                     painter.add(Shape::convex_polygon(face, fill.gamma_multiply(0.4), Stroke::NONE));
                 }
-                painter.line_segment([point(prism.poly[i], prism.z0), point(prism.poly[j], prism.z0)], stroke);
-                painter.line_segment([point(top[i], prism.z1), point(top[j], prism.z1)], stroke);
-                if !prism.smooth_at(i) {
+                if prism.draws_edge(i) {
+                    painter.line_segment([point(prism.poly[i], prism.z0), point(prism.poly[j], prism.z0)], stroke);
+                    painter.line_segment([point(top[i], prism.z1), point(top[j], prism.z1)], stroke);
+                }
+                if prism.draws_post(i) {
                     painter.line_segment([point(prism.poly[i], prism.z0), point(top[i], prism.z1)], stroke);
                 }
             }
