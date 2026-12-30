@@ -6,6 +6,7 @@ mod clip;
 mod commands;
 mod curve;
 mod cut;
+mod depend;
 mod docs;
 mod dxf;
 mod editor;
@@ -623,26 +624,15 @@ impl App {
     }
 
     fn edit<T>(&mut self, f: impl FnOnce(&mut Project) -> T) -> T {
-        let blocked = self.project.blocked_openings();
-        let mut conflict = None;
-        let out = self.history.run(&mut self.project, |p| {
-            let before = (!p.locks.is_empty()).then(|| p.clone());
-            let result = f(p);
-            if let Some(before) = before {
-                if let Err(e) = p.enforce_locks(&before) {
-                    *p = before;
-                    conflict = Some(e);
-                }
-            }
+        let (result, outcome) = self.history.run(&mut self.project, |p| {
+            let out = p.apply_edit(f);
             p.prune_viewports();
-            result
+            out
         });
-        if let Some(e) = conflict {
-            self.message = e;
-        } else if self.project.blocked_openings().difference(&blocked).next().is_some() {
-            self.message = tr("Warning: a wall now crosses a door or window", "경고: 벽이 문 또는 창을 가로지릅니다").to_string();
+        if let Some(message) = outcome.message() {
+            self.message = message;
         }
-        out
+        result
     }
 
     fn import_dxf(&mut self, level: u64, path: &std::path::Path) {
