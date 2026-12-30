@@ -389,7 +389,11 @@ impl App {
     }
 
     fn edit<T>(&mut self, f: impl FnOnce(&mut Project) -> T) -> T {
-        self.history.run(&mut self.project, f)
+        self.history.run(&mut self.project, |p| {
+            let result = f(p);
+            p.prune_viewports();
+            result
+        })
     }
 
     fn import_dxf(&mut self, level: u64, path: &std::path::Path) {
@@ -3199,6 +3203,7 @@ impl App {
             if matches!(self.view, ViewId::Sheet(_)) {
                 let view = match v {
                     ViewId::Plan(level, 0) => Some(SheetView::Plan(level)),
+                    ViewId::Plan(level, variant) => Some(SheetView::PlanCopy(level, variant)),
                     ViewId::Elevation(i) => Some(SheetView::Elevation(i)),
                     ViewId::Section(id) => Some(SheetView::Section(id)),
                     _ => None,

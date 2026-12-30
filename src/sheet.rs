@@ -12,10 +12,55 @@ pub enum Prim {
     Text(DVec2, f64, String),
 }
 
+/// 자르기 영역 밖의 그림을 잘라 낸다.
+fn cropped(prims: Vec<Prim>, crop: Option<[DVec2; 2]>) -> Vec<Prim> {
+    let Some([a, b]) = crop else { return prims };
+    let (lo, hi) = (a.min(b), a.max(b));
+    let inside = |q: DVec2| q.cmpge(lo).all() && q.cmple(hi).all();
+    prims.into_iter().filter_map(|prim| match prim {
+        Prim::Polygon(points, fill) => {
+            let mut points = points;
+            for (axis, limit, sign) in [(0, lo.x, 1.0), (0, hi.x, -1.0), (1, lo.y, 1.0), (1, hi.y, -1.0)] {
+                let keep = |q: DVec2| (q[axis] - limit) * sign >= 0.0;
+                let mut out = Vec::new();
+                for i in 0..points.len() {
+                    let (from, to) = (points[i], points[(i + 1) % points.len()]);
+                    if keep(from) {
+                        out.push(from);
+                    }
+                    if keep(from) != keep(to) {
+                        out.push(from.lerp(to, (limit - from[axis]) / (to[axis] - from[axis])));
+                    }
+                }
+                points = out;
+            }
+            (points.len() >= 3).then_some(Prim::Polygon(points, fill))
+        }
+        Prim::Line(from, to, width) => {
+            let d = to - from;
+            let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+            for (p, q) in [(-d.x, from.x - lo.x), (d.x, hi.x - from.x), (-d.y, from.y - lo.y), (d.y, hi.y - from.y)] {
+                if p == 0.0 {
+                    if q < 0.0 {
+                        return None;
+                    }
+                } else if p < 0.0 {
+                    t0 = t0.max(q / p);
+                } else {
+                    t1 = t1.min(q / p);
+                }
+            }
+            (t0 <= t1).then(|| Prim::Line(from + d * t0, from + d * t1, width))
+        }
+        Prim::Text(at, height, text) => inside(at).then_some(Prim::Text(at, height, text)),
+    }).collect()
+}
+
 /// 모델 좌표를 뷰 평면의 좌표로 바꾼 그림. 먼 것부터 그린다.
 fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
     match view {
-        SheetView::Plan(level) => plan(p, level),
+        SheetView::Plan(level) => cropped(plan(p, level, 0), p.plan_settings(level, 0).crop),
+        SheetView::PlanCopy(level, id) => cropped(plan(p, level, id), p.plan_settings(level, id).crop),
         SheetView::Elevation(i) => {
             // 0=남, 1=동, 2=북, 3=서에서 바라본다.
             let right = [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y][i % 4];
@@ -31,9 +76,9 @@ fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
     }
 }
 
-fn plan(p: &Project, level: u64) -> Vec<Prim> {
+fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     let Some(z) = p.level(level).map(|l| l.elevation) else { return vec![] };
-    let cut_z = z + p.plan_settings(level, 0).cut;
+    let cut_z = z + p.plan_settings(level, variant).cut;
     let mut prisms: Vec<Prism> = p.prisms().into_iter()
         .filter(|s| s.z0 <= cut_z && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
         .collect();
@@ -233,6 +278,7 @@ fn center(drawing: &[Prim]) -> DVec2 {
 pub fn view_title(p: &Project, view: SheetView) -> String {
     match view {
         SheetView::Plan(l) => format!("Plan - {}", p.level(l).map_or("?", |l| &l.name)),
+        SheetView::PlanCopy(l, id) => p.plan_settings(l, id).name,
         SheetView::Elevation(i) => ["South", "East", "North", "West"][i % 4].to_string() + " Elevation",
         SheetView::Section(id) => p.sections.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| s.name.clone()),
     }
@@ -358,6 +404,25 @@ pub fn pdf(pages: &[(Vec<Prim>, DVec2)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_cuts_drawing_and_deleted_copy_leaves_sheet() {
+        let square = vec![DVec2::ZERO, DVec2::new(10.0, 0.0), DVec2::new(10.0, 10.0), DVec2::new(0.0, 10.0)];
+        let crop = Some([DVec2::new(5.0, -1.0), DVec2::new(20.0, 20.0)]);
+        let out = cropped(vec![Prim::Polygon(square, None), Prim::Line(DVec2::ZERO, DVec2::new(4.0, 0.0), 1.0)], crop);
+        assert_eq!(out.len(), 1);
+        let Prim::Polygon(points, _) = &out[0] else { panic!() };
+        assert!(points.iter().all(|q| q.x >= 5.0));
+        let mut p = Project::new();
+        let level = p.levels[0].id;
+        let copy = p.duplicate_plan(level, 0);
+        p.sheets.push(Sheet { id: 999, number: "A1".into(), name: String::new(), large: false, viewports: vec![Viewport { view: SheetView::PlanCopy(level, copy), position: DVec2::ZERO, scale: 100.0 }] });
+        p.prune_viewports();
+        assert_eq!(p.sheets[0].viewports.len(), 1);
+        p.plan_views.clear();
+        p.prune_viewports();
+        assert!(p.sheets[0].viewports.is_empty());
+    }
 
     #[test]
     fn sheet_exports_to_pdf() {

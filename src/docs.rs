@@ -48,9 +48,19 @@ impl App {
         Some(cam)
     }
 
+    /// 시트에 놓을 때의 축척: 평면도는 뷰의 축척을 따른다.
+    fn sheet_scale(&self, view: SheetView) -> f64 {
+        match view {
+            SheetView::Plan(level) => self.project.plan_settings(level, 0).scale,
+            SheetView::PlanCopy(level, id) => self.project.plan_settings(level, id).scale,
+            _ => 100.0,
+        }
+    }
+
     pub(crate) fn sheet_properties(&mut self, ui: &mut egui::Ui, id: u64) {
         let Some(mut s) = self.project.sheets.iter().find(|s| s.id == id).cloned() else { return };
         let mut views: Vec<SheetView> = self.project.levels.iter().map(|l| SheetView::Plan(l.id)).collect();
+        views.extend(self.project.plan_views.iter().filter(|v| v.id != 0).map(|v| SheetView::PlanCopy(v.level, v.id)));
         views.extend((0..4).map(SheetView::Elevation));
         views.extend(self.project.sections.iter().map(|x| SheetView::Section(x.id)));
         ui.horizontal(|ui| {
@@ -74,7 +84,7 @@ impl App {
             for v in views {
                 if ui.button(sheet::view_title(&self.project, v)).clicked() {
                     let position = s.size() / 2.0;
-                    let scale = match v { SheetView::Plan(level) => self.project.plan_settings(level, 0).scale, _ => 100.0 };
+                    let scale = self.sheet_scale(v);
                     s.viewports.push(Viewport { view: v, position, scale });
                     ui.close();
                 }
@@ -164,6 +174,7 @@ impl App {
         };
         let target = |i: usize| s.viewports.get(i).map(|v| match v.view {
             SheetView::Plan(level) => ViewId::Plan(level, 0),
+            SheetView::PlanCopy(level, id) => ViewId::Plan(level, id),
             SheetView::Elevation(i) => ViewId::Elevation(i),
             SheetView::Section(id) => ViewId::Section(id),
         });
@@ -210,7 +221,7 @@ impl App {
         if let Some(view) = response.dnd_release_payload::<SheetView>() {
             if let Some(position) = response.hover_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).map(back) {
                 let position = position.clamp(DVec2::ZERO, size);
-                let scale = match *view { SheetView::Plan(level) => self.project.plan_settings(level, 0).scale, _ => 100.0 };
+                let scale = self.sheet_scale(*view);
                 self.edit(|p| {
                     if let Some(o) = p.sheets.iter_mut().find(|o| o.id == id) {
                         o.viewports.push(Viewport { view: *view, position, scale });

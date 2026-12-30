@@ -391,7 +391,7 @@ impl Dimension {
 pub struct Room { pub id: u64, pub level: u64, pub name: String, pub position: DVec2 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-pub enum SheetView { Plan(u64), Elevation(usize), Section(u64) }
+pub enum SheetView { Plan(u64), Elevation(usize), Section(u64), PlanCopy(u64, u64) }
 
 /// 시트에 배치한 뷰. position은 뷰 중심의 종이 위 좌표(mm), scale은 축척의 분모.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -817,6 +817,19 @@ impl Project {
         match self.plan_views.iter_mut().find(|v| v.level == view.level && v.id == view.id) {
             Some(old) => *old = view,
             None => self.plan_views.push(view),
+        }
+    }
+
+    /// 없어진 뷰를 가리키는 뷰포트는 시트에서 뺀다.
+    pub fn prune_viewports(&mut self) {
+        let Project { sheets, levels, sections, plan_views, .. } = self;
+        for sheet in sheets {
+            sheet.viewports.retain(|v| match v.view {
+                SheetView::Plan(level) => levels.iter().any(|l| l.id == level),
+                SheetView::PlanCopy(level, id) => levels.iter().any(|l| l.id == level) && plan_views.iter().any(|p| p.id == id),
+                SheetView::Section(id) => sections.iter().any(|s| s.id == id),
+                SheetView::Elevation(_) => true,
+            });
         }
     }
 
