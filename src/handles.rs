@@ -62,7 +62,39 @@ impl Project {
                 }
             }
         }
+        // 옮기는 벽 선 위에 그린 바닥·천장·지붕·패드의 경계점도 함께 간다.
+        let mut bounds = std::collections::BTreeMap::new();
+        for &(id, a, b, _) in walls.iter().filter(|w| moved.contains(&w.0)) {
+            let along = (b - a).normalize_or_zero();
+            let across = offset - along * offset.dot(along);
+            let reach = self.element(id).and_then(|e| self.ty(e.type_id)).map_or(0.0, |t| t.thickness / 2.0) + 1.0;
+            let Some((z0, z1)) = self.wall_z(id) else { continue };
+            for e in &self.elements {
+                let (Kind::Floor { level, offset: rise, points } | Kind::Roof { level, offset: rise, points, .. } | Kind::Pad { level, offset: rise, points }) = &e.kind else { continue };
+                let z = self.elevation(*level) + rise;
+                if moved.contains(&e.id) || self.pinned.contains(&e.id) || z < z0 - 500.0 || z > z1 + 500.0 {
+                    continue;
+                }
+                for (i, &q) in points.iter().enumerate() {
+                    let t = (q - a).dot(along);
+                    if (q - a).perp_dot(along).abs() > reach || t < -reach || t > a.distance(b) + reach {
+                        continue;
+                    }
+                    // 벽 끝의 점은 모서리와 똑같이, 중간의 점은 벽에 직각으로만 옮긴다.
+                    let delta = changes.iter().filter(|c| c.0 == id).find(|c| [a, b][c.1].distance(q) <= reach).map_or_else(
+                        || if t <= reach || t >= a.distance(b) - reach { offset } else { across },
+                        |c| c.2 - [a, b][c.1],
+                    );
+                    bounds.entry((e.id, i)).or_insert(delta);
+                }
+            }
+        }
         self.transform(ids, |q| q + offset);
+        for ((id, i), delta) in bounds {
+            if let Some(Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
+                points[i] += delta;
+            }
+        }
         for (id, end, to) in changes {
             self.move_end(id, end, to);
         }
@@ -149,6 +181,20 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn floor_edges_follow_moved_walls() {
+        use super::*;
+        let mut p = crate::sample_project();
+        let area = |p: &crate::model::Project| p.elements.iter().find_map(|e| match &e.kind {
+            Kind::Floor { points, .. } => Some(crate::model::polygon_area(points).abs()),
+            _ => None,
+        }).unwrap();
+        let before = area(&p);
+        let top = p.elements.iter().map(|e| e.id).find(|w| matches!(p.element(*w).unwrap().kind, Kind::Wall { .. }) && p.end_points(*w).unwrap().iter().all(|q| q.y > 0.0)).unwrap();
+        p.move_joined(&[top], DVec2::new(0.0, 1000.0));
+        assert!(area(&p) > before + 7_000_000.0);
+    }
+
     #[test]
     fn moving_a_wall_stretches_joined_walls() {
         use super::*;

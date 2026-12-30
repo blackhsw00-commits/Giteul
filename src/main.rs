@@ -1967,7 +1967,7 @@ impl App {
                     // 객체를 고르는 도구는 격자에 맞추지 않은 위치를 쓴다.
                     let (mut point, label) = if matches!(self.tool, Tool::Align | Tool::Match | Tool::Trim | Tool::Extend) { (p, "") } else { self.snap(level, p, cam.scale, shift) };
                     // 입력한 길이가 있으면 마우스 방향으로 그 길이만큼
-                    if let (Some(&from), Ok(length)) = (self.points.last(), self.typed.parse::<f64>()) {
+                    if let (Some(&from), Ok(length)) = (self.points.last(), model::parse_length(&self.typed).ok_or(())) {
                         let dir = (point - from).normalize_or(DVec2::X);
                         point = from + dir * length;
                         if ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -2035,7 +2035,7 @@ impl App {
                 pts.push(at(c));
                 let from = *self.points.last().unwrap();
                 let length = from.distance(c);
-                let text = if self.typed.is_empty() { format!("{length:.0}") } else { format!("{}_", self.typed) };
+                let text = if self.typed.is_empty() { model::format_length(length) } else { format!("{}_", self.typed) };
                 painter.text(at((from + c) / 2.0) - Vec2::new(0.0, 8.0), Align2::CENTER_BOTTOM, text, FontId::proportional(14.0), BLUE);
             }
             painter.add(Shape::line(pts, Stroke::new(1.5, BLUE)));
@@ -2080,7 +2080,7 @@ impl App {
                 let response = ui.put(area, egui::TextEdit::singleline(text));
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
                 if response.lost_focus() {
-                    let parsed = text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+                    let parsed = model::parse_length(&text).filter(|v| *v > 0.0);
                     self.dim_edit = None;
                     if let (true, Some(v)) = (enter, parsed) {
                         self.edit(|p| match p.element(id).map(|e| (e.type_id, e.kind.clone())) {
@@ -2102,9 +2102,9 @@ impl App {
             }
             None => {
                 painter.rect_filled(area, 3.0, Color32::from_rgb(24, 40, 62));
-                painter.text(area.center(), Align2::CENTER_CENTER, format!("{value:.0}"), FontId::proportional(14.0), BLUE);
+                painter.text(area.center(), Align2::CENTER_CENTER, model::format_length(value), FontId::proportional(14.0), BLUE);
                 if ui.interact(area, egui::Id::unique("tempdim"), Sense::click()).clicked() {
-                    self.dim_edit = Some(format!("{value:.0}"));
+                    self.dim_edit = Some(model::format_length(value));
                 }
             }
         }
@@ -2139,7 +2139,7 @@ impl App {
                 let response = ui.put(area, egui::TextEdit::singleline(&mut text));
                 if response.lost_focus() {
                     ui.data_mut(|d| d.remove::<String>(key));
-                    let parsed = text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+                    let parsed = model::parse_length(&text).filter(|v| *v > 0.0);
                     if let (true, Some(v)) = (ui.input(|i| i.key_pressed(Key::Enter)), parsed) {
                         match normal {
                             // normal은 선택한 벽에서 이웃 벽으로 향하는 방향
@@ -2153,10 +2153,10 @@ impl App {
                 }
             } else {
                 painter.rect_filled(area, 3.0, Color32::from_rgb(24, 40, 62));
-                let text = if normal.is_some() { format!("{value:.0}") } else { format!("R {value:.0}") };
+                let text = if normal.is_some() { model::format_length(value) } else { format!("R {}", model::format_length(value)) };
                 painter.text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), BLUE);
                 if ui.interact(area, key, Sense::click()).clicked() {
-                    ui.data_mut(|d| d.insert_temp(key, format!("{value:.0}")));
+                    ui.data_mut(|d| d.insert_temp(key, model::format_length(value)));
                 }
             }
         }
@@ -2259,6 +2259,7 @@ impl App {
         }
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden)));
+        self.hover_3d(ui, crop, &cam, &prisms, &response);
         // 브러시 범위
         if let (Some(center), Some(ground)) = (ring, self.project.ground()) {
             let painter = ui.painter_at(rect);
@@ -2497,7 +2498,7 @@ impl App {
             let number = |ui: &mut egui::Ui, label: &str, v: &mut f64, lo: f64| {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    ui.add(egui::DragValue::new(v).range(lo..=20000.0).speed(5.0).suffix(" mm").update_while_editing(false));
+                    ui.add(crate::theme::length(v).range(lo..=20000.0).speed(5.0).update_while_editing(false));
                 });
             };
             if t.source != 0 {
@@ -2584,7 +2585,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label(tr("Height range", "높낮이"));
-                ui.add(egui::DragValue::new(&mut self.amplitude).range(0.0..=50000.0).speed(100.0).suffix(" mm"));
+                ui.add(crate::theme::length(&mut self.amplitude).range(0.0..=50000.0).speed(100.0));
             });
             ui.horizontal(|ui| {
                 if ui.button(tr("Regenerate", "다시 생성")).clicked() {
@@ -2601,7 +2602,7 @@ impl App {
         if self.tool == Tool::Offset {
             ui.horizontal(|ui| {
                 ui.label(tr("Offset distance", "간격띄우기 거리"));
-                ui.add(egui::DragValue::new(&mut self.offset_distance).range(10.0..=100000.0).speed(10.0).suffix(" mm"));
+                ui.add(crate::theme::length(&mut self.offset_distance).range(10.0..=100000.0).speed(10.0));
             });
             return;
         }
@@ -2650,7 +2651,7 @@ impl App {
                     self.wall_height = fixed.then_some(3000.0);
                 }
                 if let Some(h) = &mut self.wall_height {
-                    ui.add(egui::DragValue::new(h).range(100.0..=50000.0).suffix(" mm"));
+                    ui.add(crate::theme::length(h).range(100.0..=50000.0));
                 }
             }
             return;
@@ -2739,7 +2740,7 @@ impl App {
             let number = |ui: &mut egui::Ui, label: &str, v: &mut f64| {
                 ui.horizontal(|ui| {
                     ui.label(label);
-                    ui.add(egui::DragValue::new(v).speed(10.0).suffix(" mm").update_while_editing(false));
+                    ui.add(crate::theme::length(v).speed(10.0).update_while_editing(false));
                 });
             };
             match &mut e.kind {
@@ -2889,7 +2890,7 @@ impl App {
                 ui.text_edit_multiline(&mut note.text);
                 ui.horizontal(|ui| {
                     ui.label(tr("Height", "글자 높이"));
-                    ui.add(egui::DragValue::new(&mut note.height).range(50.0..=5000.0).speed(5.0).suffix(" mm"));
+                    ui.add(crate::theme::length(&mut note.height).range(50.0..=5000.0).speed(5.0));
                 });
                 self.edit(|p| {
                     if let Some(old) = p.notes.iter_mut().find(|n| n.id == id) {
@@ -2922,7 +2923,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Elevation", "입면도"));
-                    ui.add(egui::DragValue::new(&mut l.elevation).speed(10.0).suffix(" mm").update_while_editing(false));
+                    ui.add(crate::theme::length(&mut l.elevation).speed(10.0).update_while_editing(false));
                 });
                 self.edit(|p| {
                     if let Some(old) = p.levels.iter_mut().find(|o| o.id == level) {
@@ -2952,7 +2953,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.label(tr("Cut plane", "절단 높이"));
-            ui.add(egui::DragValue::new(&mut view.cut).range(0.0..=100000.0).speed(10.0).suffix(" mm").update_while_editing(false));
+            ui.add(crate::theme::length(&mut view.cut).range(0.0..=100000.0).speed(10.0).update_while_editing(false));
         });
         let mut cropped = view.crop.is_some();
         if ui.checkbox(&mut cropped, tr("Crop Region", "자르기 영역")).changed() {
@@ -3317,7 +3318,7 @@ fn layer_editor(ui: &mut egui::Ui, t: &mut model::FamilyType) {
                     ui.selectable_value(&mut layer.function, f as u8, *name);
                 }
             });
-            ui.add(egui::DragValue::new(&mut layer.thickness).range(1.0..=2000.0).suffix(" mm"));
+            ui.add(crate::theme::length(&mut layer.thickness).range(1.0..=2000.0));
             if ui.button("×").clicked() {
                 remove = Some(i);
             }

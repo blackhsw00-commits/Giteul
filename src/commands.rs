@@ -50,10 +50,19 @@ impl Project {
     }
 }
 
+/// 비트로 저장한 뷰별 가시성에서 이 분류를 껐는지
+fn category_off(bits: u32, category: Category) -> bool {
+    CATEGORIES.iter().position(|c| *c == category).is_some_and(|i| bits & (1 << i) != 0)
+}
+
 impl App {
     /// 분류 가시성을 임시 숨김 목록에 반영한다. 직접 숨긴 것은 건드리지 않는다.
     pub(crate) fn sync_visibility(&mut self) {
-        let wanted = self.project.invisible();
+        let mut wanted = self.project.invisible();
+        let off = self.view_key().and_then(|k| self.project.view_settings.get(&k)).map_or(0, |v| v.hidden);
+        if off != 0 {
+            wanted.extend(self.project.elements.iter().filter(|e| category_off(off, self.project.category_of(e))).map(|e| e.id));
+        }
         for id in self.by_category.drain() {
             self.hidden.remove(&id);
         }
@@ -196,17 +205,36 @@ impl App {
         }
         let mut open = true;
         let mut off = self.project.hidden_categories.clone();
+        let key = self.view_key();
+        let old = key.as_ref().and_then(|k| self.project.view_settings.get(k)).copied().unwrap_or_default();
+        let mut view = old;
         egui::Window::new(tr("Visibility/Graphics", "가시성/그래픽")).open(&mut open).collapsible(false).resizable(false).default_pos([360.0, 120.0]).show(ctx, |ui| {
-            ui.label(tr("Model categories (all views)", "모델 분류 (모든 뷰)"));
-            for category in CATEGORIES {
-                let mut on = !off.contains(&category);
-                if ui.checkbox(&mut on, category.label()).changed() {
-                    if on { off.retain(|c| *c != category); } else { off.push(category); }
+            egui::Grid::new("visibility").num_columns(3).show(ui, |ui| {
+                ui.label(tr("Category", "분류"));
+                ui.label(tr("All views", "모든 뷰"));
+                ui.label(tr("This view", "이 뷰"));
+                ui.end_row();
+                for (i, category) in CATEGORIES.into_iter().enumerate() {
+                    ui.label(category.label());
+                    let mut on = !off.contains(&category);
+                    if ui.checkbox(&mut on, "").changed() {
+                        if on { off.retain(|c| *c != category); } else { off.push(category); }
+                    }
+                    let mut here = view.hidden & (1 << i) == 0;
+                    if ui.add_enabled(key.is_some(), egui::Checkbox::new(&mut here, "")).changed() {
+                        view.hidden ^= 1 << i;
+                    }
+                    ui.end_row();
                 }
-            }
+            });
         });
         if off != self.project.hidden_categories {
             self.edit(|p| p.hidden_categories = off);
+        }
+        if view != old {
+            if let Some(key) = key {
+                self.edit(|p| p.view_settings.insert(key, view));
+            }
         }
         self.visibility_open = open;
     }

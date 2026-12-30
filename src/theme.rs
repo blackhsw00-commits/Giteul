@@ -85,3 +85,10 @@ pub fn tool(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
         None => response,
     }
 }
+
+/// 길이 입력칸. 값은 mm이고 표시·입력은 설정한 단위를 따른다.
+pub fn length(value: &mut f64) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .custom_formatter(|v, _| format!("{} {}", crate::model::format_length(v), crate::model::unit().1))
+        .custom_parser(crate::model::parse_length)
+}

@@ -353,7 +353,7 @@ impl Editor {
                     if !s.void {
                         ui.horizontal(|ui| {
                             ui.label(tr("Chamfer", "챔퍼"));
-                            ui.add(egui::DragValue::new(&mut s.chamfer).range(0.0..=5000.0).suffix(" mm"));
+                            ui.add(crate::theme::length(&mut s.chamfer).range(0.0..=5000.0));
                             ui.label(tr("Segments", "세그먼트"));
                             let mut segments = s.segments.max(1);
                             if ui.add(egui::DragValue::new(&mut segments).range(1..=12).speed(0.1)).changed() { s.segments = segments; }

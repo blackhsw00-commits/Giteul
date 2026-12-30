@@ -304,6 +304,24 @@ pub struct Dimension {
 /// 치수 표시 단위. 0 mm, 1 cm, 2 m
 pub static UNIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// 표시 단위 1이 몇 mm인지와 그 이름
+pub fn unit() -> (f64, &'static str) {
+    match UNIT.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => (10.0, "cm"),
+        2 => (1000.0, "m"),
+        _ => (1.0, "mm"),
+    }
+}
+
+/// 입력한 길이를 mm로. 단위를 붙이면 그 단위, 없으면 표시 단위로 읽는다.
+pub fn parse_length(text: &str) -> Option<f64> {
+    let text = text.trim().to_lowercase();
+    let (number, factor) = [("mm", 1.0), ("cm", 10.0), ("m", 1000.0)].iter()
+        .find_map(|(name, f)| text.strip_suffix(name).map(|n| (n.trim(), *f)))
+        .unwrap_or((text.as_str(), unit().0));
+    number.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v * factor)
+}
+
 pub fn format_length(mm: f64) -> String {
     match UNIT.load(std::sync::atomic::Ordering::Relaxed) {
         1 => format!("{:.1}", mm / 10.0),
@@ -442,10 +460,12 @@ pub struct ViewSettings {
     pub altitude: f64,
     /// 3D 단면 상자 [최소, 최대]
     pub section_box: Option<[DVec3; 2]>,
+    /// 이 뷰에서만 끈 분류 (commands::CATEGORIES 순번의 비트)
+    pub hidden: u32,
 }
 
 impl Default for ViewSettings {
-    fn default() -> Self { Self { style: Style::Shaded, shadows: false, azimuth: 150.0, altitude: 40.0, section_box: None } }
+    fn default() -> Self { Self { style: Style::Shaded, shadows: false, azimuth: 150.0, altitude: 40.0, section_box: None, hidden: 0 } }
 }
 
 /// 평면의 문자 주석. height는 모델 좌표의 글자 높이.
@@ -830,11 +850,13 @@ impl Project {
         found.is_some()
     }
 
-    /// 처마 위로 올라간 벽(박공). 지붕 밑면 높이를 따라 상자와 쐐기로 쌓는다.
-    fn gable(&self, id: u64, category: Category, shape: &WallShape) -> Vec<Prism> {
-        let Some((eave, points, slope, gables)) = self.attached_roof(id) else { return vec![] };
+    const GABLE_STEPS: usize = 96;
+
+    /// 박공의 처마 높이와, 벽 길이를 따라 잰 (위치, 처마 위 높이)
+    fn gable_profile(&self, id: u64, shape: &WallShape) -> Option<(f64, Vec<f64>, Vec<f64>)> {
+        let (eave, points, slope, gables) = self.attached_roof(id)?;
         if slope <= 0.0 {
-            return vec![];
+            return None;
         }
         let rise = slope.to_radians().tan();
         // 경사 변까지의 거리 중 가장 가까운 것
@@ -846,17 +868,28 @@ impl Project {
             }).fold(f64::MAX, f64::min);
             if near < f64::MAX && covers(points, p) { near * rise } else { 0.0 }
         };
-        const STEPS: usize = 96;
-        let at: Vec<f64> = (0..=STEPS).map(|i| shape.length * i as f64 / STEPS as f64).collect();
+        let at: Vec<f64> = (0..=Self::GABLE_STEPS).map(|i| shape.length * i as f64 / Self::GABLE_STEPS as f64).collect();
         let h: Vec<f64> = at.iter().map(|s| height(shape.point(*s))).collect();
+        Some((eave, at, h))
+    }
+
+    /// 처마 위로 올라간 벽면의 면적 (mm²)
+    pub fn gable_area(&self, id: u64) -> f64 {
+        let Some((_, at, h)) = self.wall_shape(id).and_then(|s| self.gable_profile(id, &s)) else { return 0.0 };
+        (1..at.len()).map(|i| (at[i] - at[i - 1]) * (h[i] + h[i - 1]) / 2.0).sum()
+    }
+
+    /// 처마 위로 올라간 벽(박공). 지붕 밑면 높이를 따라 상자와 쐐기로 쌓는다.
+    fn gable(&self, id: u64, category: Category, shape: &WallShape) -> Vec<Prism> {
+        let Some((eave, at, h)) = self.gable_profile(id, shape) else { return vec![] };
         // 기울기가 같은 구간은 합친다.
         let mut keep = vec![0];
-        for i in 1..STEPS {
+        for i in 1..Self::GABLE_STEPS {
             if shape.curve.is_arc() || (h[i + 1] - 2.0 * h[i] + h[i - 1]).abs() > 0.5 {
                 keep.push(i);
             }
         }
-        keep.push(STEPS);
+        keep.push(Self::GABLE_STEPS);
         let mut out = Vec::new();
         for w in keep.windows(2) {
             let (from, to) = (shape.cross_section(at[w[0]]), shape.cross_section(at[w[1]]));

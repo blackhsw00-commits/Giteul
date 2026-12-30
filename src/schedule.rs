@@ -61,7 +61,7 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                 // 길이는 mm 정수로 표시한다.
                 *row.last_mut().unwrap() = mm(s.length);
                 row.push(mm(z1 - z0));
-                add(&mut row, (s.length * (z1 - z0) - holes) / 1e6);
+                add(&mut row, (s.length * (z1 - z0) + p.gable_area(e.id) - holes) / 1e6);
                 add(&mut row, volume(e.id));
             }
             Kind::Opening { host, sill, .. } => {

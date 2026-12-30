@@ -3,11 +3,18 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, PointerButton, Rect, Shape, Stroke, Vec2};
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 
-use crate::{model::{Kind, Project}, theme, tr, trf, view::Camera2D, App};
+use crate::{model::{Kind, Prism, Project}, theme, tr, trf, view::{Camera2D, Camera3D}, App, ViewId};
 
 const HOVER: Color32 = Color32::from_rgb(110, 190, 255);
+
+fn tooltip(painter: &egui::Painter, pointer: egui::Pos2, text: String) {
+    let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), theme::TEXT);
+    let at = pointer + Vec2::new(16.0, 18.0);
+    painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 6.0, Color32::from_rgb(44, 44, 46));
+    painter.galley(at, galley, theme::TEXT);
+}
 
 /// 끌어 옮길 때의 이동량. 화면 배율에 맞춘 간격으로 맞추고, ortho면 한 축만 움직인다.
 pub(crate) fn drag_offset(from: DVec2, to: DVec2, scale: f64, ortho: bool) -> DVec2 {
@@ -169,13 +176,50 @@ impl App {
             if count > 1 {
                 text = format!("{text}  ({}/{count})", index % count + 1);
             }
-            let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), theme::TEXT);
-            let at = pointer + Vec2::new(16.0, 18.0);
-            painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 6.0, Color32::from_rgb(44, 44, 46));
-            painter.galley(at, galley, theme::TEXT);
+            tooltip(painter, pointer, text);
             ui.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         false
+    }
+
+    /// 현재 뷰의 표시 설정을 저장하는 이름
+    pub(crate) fn view_key(&self) -> Option<String> {
+        match self.view {
+            ViewId::ThreeD => Some("3d".into()),
+            ViewId::Elevation(i) => Some(format!("elev{i}")),
+            ViewId::Section(id) => Some(format!("sec{id}")),
+            ViewId::Plan(level, id) => Some(format!("plan{level}-{id}")),
+            _ => None,
+        }
+    }
+
+    /// 3D·입면·단면에서 커서 아래 객체의 모서리를 강조한다.
+    pub(crate) fn hover_3d(&mut self, ui: &mut egui::Ui, rect: Rect, cam: &Camera3D, prisms: &[Prism], response: &egui::Response) {
+        if self.tool != crate::Tool::Select || ui.input(|i| i.pointer.any_down()) || !response.contains_pointer() {
+            return;
+        }
+        let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) else { return };
+        let Some(id) = cam.pick(rect, pointer, prisms) else { return };
+        let painter = ui.painter_at(rect);
+        let stroke = Stroke::new(1.5, HOVER);
+        let line = |a: DVec3, b: DVec3| {
+            if let (Some(a), Some(b)) = (cam.project(rect, a), cam.project(rect, b)) {
+                painter.line_segment([a, b], stroke);
+            }
+        };
+        for s in prisms.iter().filter(|s| s.owner == id) {
+            let (bottom, top) = (&s.poly, s.top_poly());
+            for i in 0..bottom.len() {
+                let j = (i + 1) % bottom.len();
+                line(bottom[i].extend(s.z0), bottom[j].extend(s.z0));
+                line(top[i].extend(s.z1), top[j].extend(s.z1));
+                if !s.smooth_at(i) {
+                    line(bottom[i].extend(s.z0), top[i].extend(s.z1));
+                }
+            }
+        }
+        tooltip(&painter, pointer, self.describe(id));
+        ui.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {
@@ -256,5 +300,17 @@ mod tests {
         for e in &p.elements {
             assert!(!outlines(&p, e.id).is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    #[test]
+    fn lengths_accept_units() {
+        use crate::model::parse_length;
+        assert_eq!(parse_length("3000"), Some(3000.0));
+        assert_eq!(parse_length("2.5 m"), Some(2500.0));
+        assert_eq!(parse_length("30cm"), Some(300.0));
+        assert_eq!(parse_length("abc"), None);
     }
 }
