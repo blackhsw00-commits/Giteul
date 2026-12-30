@@ -1,8 +1,13 @@
 //! BCF 이슈 창: 만들기, 고치기, 뷰포인트, 가져오기와 내보내기.
 
-use crate::bcf::{self, Comment, PRIORITIES, STATUSES, TYPES, Topic, TopicView};
+use crate::attach;
+use crate::bcf::{self, Comment, Document, PRIORITIES, STATUSES, TYPES, Topic, TopicView};
 use crate::i18n::{tr, trf};
+use crate::model::{Category, Prism};
+use crate::view::Paint;
 use crate::{App, ViewId};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use eframe::egui::{self, Rect};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -65,7 +70,128 @@ impl App {
     fn capture_view(&self, selection: &[u64]) -> TopicView {
         let settings = self.project.view_settings.get("3d").copied().unwrap_or_default();
         let hidden: Vec<u64> = self.hidden.iter().copied().collect();
-        TopicView::capture(&self.cam3, settings, selection, &hidden, self.shown_redlines())
+        TopicView::capture(&self.project, &self.cam3, settings, selection, &hidden, self.shown_redlines())
+    }
+
+    /// 보고 있는 뷰포인트의 객체 색
+    pub(crate) fn issue_paint(&self) -> Option<Paint> {
+        let (topic, view) = self.issues.shown()?;
+        let view = self.project.issues.iter().find(|t| t.guid == topic)?.views.iter().find(|v| v.guid == view)?;
+        let colors = view.colors(&self.project);
+        (!colors.is_empty()).then_some(Paint { colors, dim: false })
+    }
+
+    /// 이슈의 첨부 문서, 관련 이슈, BIM Snippet
+    fn issue_extras(&mut self, ui: &mut egui::Ui, list: &mut [Topic], i: usize) {
+        let titles: Vec<(String, String)> = list.iter().map(|t| (t.guid.clone(), t.title.clone())).collect();
+        let t = &mut list[i];
+        ui.separator();
+        ui.label(tr("Documents", "첨부 문서"));
+        let mut remove = None;
+        for (n, d) in t.documents.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                if d.url.is_empty() {
+                    ui.label(&d.name);
+                    if ui.button(tr("Save As…", "저장…")).clicked() {
+                        self.save_attachment(&d.name, &d.data);
+                    }
+                } else {
+                    // 주소는 열지 않고 보여 주기만 한다.
+                    ui.add(egui::Label::new(&d.url).wrap());
+                }
+                if ui.button("×").clicked() {
+                    remove = Some(n);
+                }
+            });
+        }
+        if let Some(n) = remove {
+            t.documents.remove(n);
+        }
+        if ui.button(tr("Attach File…", "파일 첨부…")).clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter(tr("Documents", "문서"), &attach::ALLOWED).pick_file()
+        {
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            // 큰 파일은 읽기 전에 거절한다.
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let read = if size > attach::FILE_LIMIT as u64 {
+                Err(trf!("{name}: larger than 10 MB", "{name}: 10 MB를 넘습니다"))
+            } else {
+                std::fs::read(&path).map_err(|e| e.to_string())
+            };
+            match read.and_then(|data| attach::check(&name, &data, t.attached()).map(|name| (name, data))) {
+                Ok((name, data)) => {
+                    t.documents.push(Document { guid: bcf::new_guid(), name, data: STANDARD.encode(data), ..Document::default() })
+                }
+                Err(e) => self.message = e,
+            }
+        }
+        if let Some(x) = &t.snippet {
+            let mut drop = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(trf!("BIM Snippet: {} {}", "BIM Snippet: {} {}", x.kind, if x.url.is_empty() { &x.name } else { &x.url }));
+                if x.url.is_empty() && ui.button(tr("Save As…", "저장…")).clicked() {
+                    self.save_attachment(&x.name, &x.data);
+                }
+                drop = ui.button("×").clicked();
+            });
+            if drop {
+                t.snippet = None;
+            }
+        }
+        ui.separator();
+        ui.label(tr("Related issues", "관련 이슈"));
+        let (mut jump, mut unlink) = (None, None);
+        for g in &t.related {
+            ui.horizontal(|ui| {
+                match titles.iter().find(|x| x.0 == *g) {
+                    Some((_, title)) => {
+                        if ui.link(title).clicked() {
+                            jump = Some(g.clone());
+                        }
+                    }
+                    None => {
+                        ui.weak(trf!("Not in this project: {g}", "이 프로젝트에 없음: {g}"));
+                    }
+                }
+                if ui.button("×").clicked() {
+                    unlink = Some(g.clone());
+                }
+            });
+        }
+        let mut link = None;
+        egui::ComboBox::from_id_salt("related issues").selected_text(tr("Link issue…", "이슈 연결…")).show_ui(ui, |ui| {
+            for (g, title) in titles.iter().filter(|x| x.0 != t.guid && !t.related.contains(&x.0)) {
+                if ui.selectable_label(false, title).clicked() {
+                    link = Some(g.clone());
+                }
+            }
+        });
+        // 연결은 양쪽에 남긴다.
+        let own = t.guid.clone();
+        if let Some(g) = link {
+            list[i].related.push(g.clone());
+            if let Some(other) = list.iter_mut().find(|t| t.guid == g).filter(|t| !t.related.contains(&own)) {
+                other.related.push(own.clone());
+            }
+        }
+        if let Some(g) = unlink {
+            list[i].related.retain(|x| *x != g);
+            if let Some(other) = list.iter_mut().find(|t| t.guid == g) {
+                other.related.retain(|x| *x != own);
+            }
+        }
+        if let Some(g) = jump {
+            (self.issues.topic, self.issues.view) = (Some(g), None);
+        }
+    }
+
+    fn save_attachment(&mut self, name: &str, data: &str) {
+        let Some(path) = rfd::FileDialog::new().set_file_name(attach::safe_name(name)).save_file() else { return };
+        let result = STANDARD.decode(data).map_err(|e| e.to_string()).and_then(|d| std::fs::write(&path, d).map_err(|e| e.to_string()));
+        self.message = match result {
+            Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
+            Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
+        };
     }
 
     fn new_topic(&mut self, mut topic: Topic, selection: &[u64]) {
@@ -73,6 +199,12 @@ impl App {
         if self.view != ViewId::ThreeD {
             let mut prisms = self.project.prisms().to_vec();
             prisms.retain(|p| selection.is_empty() || selection.contains(&p.owner));
+            for (u, o) in selection.iter().filter_map(|&id| self.project.link_object(id)) {
+                prisms.extend(u.triangles(o).iter().map(|t| {
+                    let (lo, hi) = (t[0].z.min(t[1].z).min(t[2].z), t[0].z.max(t[1].z).max(t[2].z));
+                    Prism::new(0, Category::Component, t.iter().map(|p| p.truncate()).collect(), lo, hi)
+                }));
+            }
             self.cam3.fit(&prisms);
             self.need_fit = false;
         }
@@ -319,6 +451,12 @@ impl App {
                 }
             });
             if let Some(v) = t.views.iter().find(|v| Some(&v.guid) == self.issues.view.as_ref()) {
+                for r in v.broken(&self.project) {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 160, 60),
+                        trf!("Disconnected: {} / {}", "연결 끊김: {} / {}", r.model, r.guid),
+                    );
+                }
                 if !v.snapshot.is_empty() {
                     if !self.issues.textures.contains_key(&v.guid) {
                         if let Some((w, h, rgba)) = bcf::decode_png(&v.snapshot) {
@@ -332,6 +470,8 @@ impl App {
                     }
                 }
             }
+            self.issue_extras(ui, &mut list, i);
+            let t = &mut list[i];
             ui.separator();
             ui.label(tr("Comments", "주석"));
             for c in &t.comments {

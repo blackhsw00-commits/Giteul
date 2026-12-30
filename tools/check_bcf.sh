@@ -6,7 +6,7 @@ fail=0
 for f in $(find "$tmp" -type f ! -name '*.png'); do
   case "$f" in
     */bcf.version) s=version.xsd;; *.bcfv) s=visinfo.xsd;; */markup.bcf) s=markup.xsd;;
-    */extensions.xml) s=extensions.xsd;; *) continue;;
+    */extensions.xml) s=extensions.xsd;; */documents.xml) s=documents.xsd;; *) continue;;
   esac
   xmllint --noout --schema "$xsd/$s" "$f" >/dev/null 2>"$tmp.err" || { fail=1; head -5 "$tmp.err"; }
 done

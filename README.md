@@ -123,7 +123,7 @@ View 탭 → Model Check. 중복 ID, 없는 호스트·레벨·패밀리·유형
 
 ### 이슈 (BCF)
 
-View 탭 → Issues. 지금 3D 화면의 카메라, 선택, 숨김, 단면 상자, 레드라인, 스크린샷으로 이슈를 만들고 상태·담당자·기한·주석을 관리합니다. Clash Detective의 결과에서 Create BCF Issue로 연결합니다. BCF 2.1·3.0을 가져오고 내보냅니다. 형식 선택과 확인 절차는 [docs/BCF.md](docs/BCF.md)를 참고하십시오.
+View 탭 → Issues. 지금 3D 화면의 카메라, 선택, 숨김, 단면 상자, 레드라인, 스크린샷으로 이슈를 만들고 상태·담당자·기한·주석을 관리합니다. Clash Detective의 결과에서 Create BCF Issue로 연결합니다. 링크 모델의 객체도 선택·숨김·색으로 연결합니다. 첨부 문서와 관련 이슈를 관리하며, BCF 2.1·3.0을 가져오고 내보냅니다. 형식 선택과 확인 절차는 [docs/BCF.md](docs/BCF.md)를 참고하십시오.
 
 ### 모델 비교
 

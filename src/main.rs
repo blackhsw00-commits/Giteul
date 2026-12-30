@@ -2,6 +2,7 @@
 
 mod analysis;
 mod annotate;
+mod attach;
 mod bcf;
 mod bcf_ui;
 mod clash_ui;
@@ -3147,7 +3148,7 @@ impl App {
                 unseen.extend(gone);
                 Some(paint)
             }
-            None => self.clash.paint().or_else(|| self.compare.paint()),
+            None => self.clash.paint().or_else(|| self.compare.paint()).or_else(|| self.issue_paint()),
         };
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
             rect,

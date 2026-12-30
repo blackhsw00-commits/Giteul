@@ -100,6 +100,12 @@ pub fn read(path: &Path, host: Location) -> Result<Loaded, String> {
 impl Project {
     /// 링크 모델을 추가하고 번호를 돌려준다.
     pub fn add_link(&mut self, level: u64, name: String, path: String, loaded: Loaded) -> u64 {
+        // 이슈가 링크를 이름으로 찾으므로 이름이 겹치지 않게 한다.
+        let base = name.clone();
+        let name = std::iter::once(name)
+            .chain((2..).map(|n| format!("{base} ({n})")))
+            .find(|n| !self.underlays.iter().any(|u| u.name == *n))
+            .unwrap_or(base.clone());
         self.add_underlay(level, name, vec![], vec![]);
         let id = self.underlays.last().map_or(0, |u| u.id);
         if let Some(u) = self.underlays.last_mut() {
