@@ -222,6 +222,25 @@ impl App {
         ui.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
+    /// 선택한 객체만 감싸는 단면 상자로 3D 뷰를 연다 (레빗의 선택 상자).
+    pub(crate) fn selection_box(&mut self) {
+        let points: Vec<DVec3> = self.project.prisms().iter().filter(|s| self.selection.contains(&s.owner))
+            .flat_map(|s| s.poly.iter().flat_map(|p| [p.extend(s.z0), p.extend(s.z1)])).collect();
+        let Some(&first) = points.first() else {
+            self.message = tr("Select model elements first", "모델 객체를 먼저 선택하십시오").into();
+            return;
+        };
+        let (lo, hi) = points.iter().fold((first, first), |(a, b), p| (a.min(*p), b.max(*p)));
+        let margin = DVec3::splat(500.0);
+        let mut view = self.project.view_settings.get("3d").copied().unwrap_or_default();
+        view.section_box = Some([lo - margin, hi + margin]);
+        self.edit(|p| p.view_settings.insert("3d".into(), view));
+        self.open_view(ViewId::ThreeD);
+        self.need_fit = false;
+        self.cam3.target = (lo + hi) / 2.0;
+        self.cam3.distance = ((hi - lo).length() * 2.2).max(4000.0);
+    }
+
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {
         if copy {
             self.selection = self.edit(|p| {

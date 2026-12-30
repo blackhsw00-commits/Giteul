@@ -1705,6 +1705,8 @@ impl<T: Clone + PartialEq> History<T> {
         }
         out
     }
+    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
+    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
     /// 값을 끌거나 입력하는 동안(active)의 변경은 하나의 되돌리기 단위로 묶는다.
     pub fn group(&mut self, active: bool) {
         self.hold = active;

@@ -74,6 +74,18 @@ impl Camera3D {
         self.target += (-self.right() * d.x as f64 + self.up() * d.y as f64) * per_pixel;
     }
     pub fn zoom(&mut self, factor: f64) { self.distance = (self.distance / factor).clamp(500.0, 2_000_000.0); }
+    /// 커서가 가리키는 곳이 화면에서 움직이지 않게 확대한다.
+    pub fn zoom_at(&mut self, r: Rect, pointer: Pos2, factor: f64) {
+        let (origin, dir) = self.ray(r, pointer);
+        let forward = -self.back();
+        let along = dir.dot(forward);
+        let old = self.distance;
+        self.zoom(factor);
+        if along.abs() > 1e-6 {
+            let point = origin + dir * ((self.target - origin).dot(forward) / along);
+            self.target += (point - self.target) * (1.0 - self.distance / old);
+        }
+    }
     pub fn fit(&mut self, prisms: &[Prism]) {
         let mut lo = DVec3::splat(f64::MAX);
         let mut hi = DVec3::splat(f64::MIN);
@@ -508,5 +520,24 @@ impl egui_wgpu::CallbackTrait for Scene {
         pass.set_pipeline(&gpu.lines);
         pass.set_vertex_buffer(0, gpu.line_buf.slice(..));
         pass.draw(0..gpu.line_count, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    #[test]
+    fn zoom_keeps_point_under_cursor() {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        for ortho in [false, true] {
+            let mut cam = Camera3D { ortho, ..Camera3D::new() };
+            let pointer = Pos2::new(600.0, 200.0);
+            let (origin, dir) = cam.ray(r, pointer);
+            let forward = (cam.target - cam.eye()).normalize();
+            let point = origin + dir * ((cam.target - origin).dot(forward) / dir.dot(forward));
+            cam.zoom_at(r, pointer, 2.0);
+            assert!(cam.project(r, point).unwrap().distance(pointer) < 1.0);
+        }
     }
 }

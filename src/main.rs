@@ -206,7 +206,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool) }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -216,6 +216,8 @@ struct App {
     drag_level: Option<u64>,
     /// 선택 객체를 끌어 옮기는 시작점
     moving: Option<DVec2>,
+    /// 다음 영역 끌기는 선택이 아니라 확대 (ZR)
+    zoom_region: bool,
     /// Tab으로 고른 겹친 객체 (커서 위치, 순번)
     tab_pick: Option<(Pos2, usize)>,
     cut: f64,
@@ -339,6 +341,7 @@ impl App {
             drag_end: None,
             drag_level: None,
             moving: None,
+            zoom_region: false,
             tab_pick: None,
             cut: CUT_HEIGHT,
             chain: None,
@@ -696,6 +699,14 @@ impl App {
                 self.open_view(ViewId::Plan(id, 0));
             }
             Action::Fit => self.need_fit = true,
+            Action::ZoomRegion => {
+                if matches!(self.view, ViewId::Plan(..)) {
+                    self.set_tool(Tool::Select);
+                    self.zoom_region = true;
+                    self.message = tr("Drag a region to zoom into", "확대할 영역을 끌어 지정하십시오").into();
+                }
+            }
+            Action::SelectionBox => self.selection_box(),
             // 방향키: 100mm씩, Shift는 1000mm씩
             Action::Nudge(x, y, big) => {
                 if self.tool == Tool::Select && matches!(self.view, ViewId::Plan(..)) && !self.selection.is_empty() {
@@ -740,6 +751,10 @@ impl App {
                 self.open_view(ViewId::ThreeD);
                 self.cam3.target = glam::DVec3::ZERO;
                 self.cam3.distance = 120_000.0;
+            }
+            Action::Cancel if self.zoom_region => {
+                self.zoom_region = false;
+                self.message.clear();
             }
             Action::Cancel => {
                 if self.points.is_empty() {
@@ -1570,6 +1585,8 @@ impl App {
                                 "DE" => Some(Action::Delete),
                                 "LL" => Some(Action::AddLevel),
                                 "ZF" | "ZE" => Some(Action::Fit),
+                                "ZR" => Some(Action::ZoomRegion),
+                                "BX" => Some(Action::SelectionBox),
                                 "RR" => Some(Action::Render),
                                 "SA" => Some(Action::SelectAll),
                                 "CS" => Some(Action::CreateSimilar),
@@ -1882,7 +1899,10 @@ impl App {
                 }
                 response.context_menu(|ui| self.context_actions(ui));
                 let holding = self.end_handles(ui, &painter, rect, &cam, &response);
-                let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding);
+                let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
+                if self.zoom_region {
+                    ui.set_cursor_icon(egui::CursorIcon::ZoomIn);
+                }
                 if holding || moving {
                     self.box_start = None;
                 } else if response.drag_started_by(egui::PointerButton::Primary) {
@@ -1918,7 +1938,24 @@ impl App {
                         found.extend(self.project.spots.iter().filter(|s| s.level == level && inside(&[s.position])).map(|s| s.id));
                         found.extend(self.project.regions.iter().filter(|r| r.level == level && inside(&r.points)).map(|r| r.id));
                         found.retain(|id| !self.hidden.contains(id));
-                        self.previous = std::mem::replace(&mut self.selection, self.project.expand(&found));
+                        let found = self.project.expand(&found);
+                        let chosen = if self.zoom_region {
+                            self.selection.clone()
+                        } else if ctrl {
+                            let new: Vec<u64> = found.iter().copied().filter(|id| !self.selection.contains(id)).collect();
+                            self.selection.iter().copied().chain(new).collect()
+                        } else if shift {
+                            self.selection.iter().copied().filter(|id| !found.contains(id)).collect()
+                        } else {
+                            found
+                        };
+                        self.previous = std::mem::replace(&mut self.selection, chosen);
+                        if std::mem::take(&mut self.zoom_region) {
+                            let corners = [cam.to_world(rect, area.min), cam.to_world(rect, area.max)];
+                            let mut zoomed = cam;
+                            zoomed.fit(rect, &corners);
+                            self.cam2.insert(level, zoomed);
+                        }
                         self.box_start = None;
                     }
                 }
@@ -2201,7 +2238,11 @@ impl App {
             (i.pointer.hover_pos(), i.smooth_scroll_delta.y, i.zoom_delta(), i.modifiers.shift, i.pointer.delta())
         });
         if response.contains_pointer() {
-            cam.zoom(pinch as f64 * (scroll as f64 * 0.003).exp());
+            let factor = pinch as f64 * (scroll as f64 * 0.003).exp();
+            match pointer {
+                Some(p) if factor != 1.0 => cam.zoom_at(rect, p, factor),
+                _ => cam.zoom(factor),
+            }
         }
         let sculpting = self.tool == Tool::Sculpt && !flat;
         let mut ring = None;
@@ -2255,11 +2296,25 @@ impl App {
             let inside = |s: &Prism| settings.section_box.is_none_or(|[lo, hi]| s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
             let shown: Vec<Prism> = prisms.iter().filter(|s| inside(s)).cloned().collect();
             let found = pointer.and_then(|p| cam.pick(rect, p, &shown));
-            self.selection = found.into_iter().collect();
+            let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            match found {
+                Some(id) if add && self.selection.contains(&id) => self.selection.retain(|s| *s != id),
+                Some(id) if add => self.selection.push(id),
+                Some(id) => self.selection = vec![id],
+                None if !add => self.selection.clear(),
+                None => {}
+            }
         }
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden)));
-        self.hover_3d(ui, crop, &cam, &prisms, &response);
+        match settings.section_box {
+            Some([lo, hi]) => {
+                // 잘려서 보이지 않는 객체는 강조하지 않는다.
+                let shown: Vec<Prism> = prisms.iter().filter(|s| s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)).cloned().collect();
+                self.hover_3d(ui, crop, &cam, &shown, &response);
+            }
+            None => self.hover_3d(ui, crop, &cam, &prisms, &response),
+        }
         // 브러시 범위
         if let (Some(center), Some(ground)) = (ring, self.project.ground()) {
             let painter = ui.painter_at(rect);
@@ -2366,7 +2421,12 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for (label, a) in [("3D", Action::OpenView(ViewId::ThreeD)), (tr("Zoom Fit (ZF)", "전체 보기 (ZF)"), Action::Fit), (tr("Redo", "다시 실행"), Action::Redo), (tr("Undo", "되돌리기"), Action::Undo)] {
-                    if theme::tool(ui, false, label).clicked() {
+                    let enabled = match a {
+                        Action::Undo => self.history.can_undo(),
+                        Action::Redo => self.history.can_redo(),
+                        _ => true,
+                    };
+                    if ui.add_enabled_ui(enabled, |ui| theme::tool(ui, false, label)).inner.clicked() {
                         actions.push(a);
                     }
                 }
