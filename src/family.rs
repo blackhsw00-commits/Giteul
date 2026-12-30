@@ -392,6 +392,42 @@ fn void_ring(s: &Solid, b: &Block) -> Option<Vec<[f64; 2]>> {
     Some((0..32).map(point).collect())
 }
 
+/// 높이에 따라 달라지는 보이드를 나누는 마디 수
+const VOID_SLICES: usize = 16;
+
+/// 회전 형상(원뿔·구)과 블렌드 보이드를 높이별 마디로 근사한다. 마디마다 가운데 높이의 단면을 쓴다.
+fn sliced_void(s: &Solid, b: &Block) -> Vec<(Block, Option<Vec<[f64; 2]>>)> {
+    let [lo, hi] = b.frame;
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    let at = |p: [f64; 2]| [lo[0] + size[0] * p[0], lo[1] + size[1] * p[1]];
+    let ring = |t: f64| -> Option<Vec<[f64; 2]>> {
+        if let Some(x) = b.section.as_ref() {
+            let blend = x.valid() && !x.horizontal && x.path.is_empty() && !x.top.is_empty();
+            let mix = |(p, q): (&[f64; 2], &[f64; 2])| at([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+            return blend.then(|| x.profile.iter().zip(&x.top).map(mix).collect());
+        }
+        // 회전 단면: (반지름 비율, 높이 비율)
+        let radius = s.profile.windows(2).find_map(|w| {
+            let ([r0, h0], [r1, h1]) = (w[0], w[1]);
+            (h0.min(h1) <= t && t <= h0.max(h1) && (h1 - h0).abs() > 1e-9).then(|| r0 + (r1 - r0) * (t - h0) / (h1 - h0))
+        })?;
+        let point = |i: usize| {
+            let a = std::f64::consts::TAU * i as f64 / 32.0;
+            at([0.5 + radius / 2.0 * a.cos(), 0.5 + radius / 2.0 * a.sin()])
+        };
+        (radius > 0.01).then(|| (0..32).map(point).collect())
+    };
+    let height = |i: usize| b.min[2] + (b.max[2] - b.min[2]) * i as f64 / VOID_SLICES as f64;
+    (0..VOID_SLICES)
+        .filter_map(|i| {
+            let ring = ring((i as f64 + 0.5) / VOID_SLICES as f64)?;
+            let mut slice = b.clone();
+            (slice.min[2], slice.max[2]) = (height(i), height(i + 1));
+            Some((slice, Some(ring)))
+        })
+        .collect()
+}
+
 /// 이보다 얇게 겹치면 맞닿은 것으로 본다 (mm).
 const OVERLAP: f64 = 1e-6;
 
@@ -722,8 +758,14 @@ impl Family {
             if s.void {
                 let ring = void_ring(s, &b);
                 let boxed = s.section.is_none() && s.profile.is_empty();
+                // 높이에 따라 달라지는 보이드(원뿔·구·블렌드)는 얇은 마디로 나눠 자른다.
+                let cutters: Vec<(Block, Option<Vec<[f64; 2]>>)> = match ring {
+                    Some(ring) => vec![(b.clone(), Some(ring))],
+                    None if boxed => vec![(b.clone(), None)],
+                    None => sliced_void(s, &b),
+                };
                 // 지원하지 않는 모양을 외접 직육면체로 대신 자르지 않는다.
-                if ring.is_none() && !boxed {
+                if cutters.is_empty() {
                     warnings.push(trf!(
                         "{}: this void shape is not supported and was not applied",
                         "{}: 지원하지 않는 보이드 모양이라 적용하지 않았습니다",
@@ -731,27 +773,30 @@ impl Family {
                     ));
                     continue;
                 }
-                if let Some(ring) = &ring {
+                let broken = cutters.iter().filter_map(|c| c.1.as_ref()).find_map(|ring| {
                     let flat: Vec<DVec2> = ring.iter().map(|p| DVec2::from_array(*p)).collect();
-                    if let Err(e) = crate::cut::clean(&flat) {
-                        warnings.push(format!("{}: {e}", s.name));
-                        continue;
-                    }
+                    crate::cut::clean(&flat).err()
+                });
+                if let Some(e) = broken {
+                    warnings.push(format!("{}: {e}", s.name));
+                    continue;
                 }
-                let rect = vec![[b.min[0], b.min[1]], [b.max[0], b.min[1]], [b.max[0], b.max[1]], [b.min[0], b.max[1]]];
                 for o in out.iter().filter(|o| o.round && o.outline.is_none() && o.overlaps(&b)) {
                     let name = &self.solids[o.solid].name;
                     warnings.push(trf!("{name}: this shape cannot be cut by a void", "{name}: 이 모양은 보이드로 자를 수 없습니다"));
                 }
-                out = out
-                    .iter()
-                    .flat_map(|o| match &ring {
-                        Some(ring) => o.pierce(&b, ring),
-                        // 다각형 솔리드나 이미 뚫린 조각은 직육면체 보이드도 다각형으로 뺀다.
-                        None if o.outline.is_some() || o.section.is_some() || !o.cuts.is_empty() => o.pierce(&b, &rect),
-                        None => o.subtract(&b),
-                    })
-                    .collect();
+                for (b, ring) in cutters {
+                    let rect = vec![[b.min[0], b.min[1]], [b.max[0], b.min[1]], [b.max[0], b.max[1]], [b.min[0], b.max[1]]];
+                    out = out
+                        .iter()
+                        .flat_map(|o| match &ring {
+                            Some(ring) => o.pierce(&b, ring),
+                            // 다각형 솔리드나 이미 뚫린 조각은 직육면체 보이드도 다각형으로 뺀다.
+                            None if o.outline.is_some() || o.section.is_some() || !o.cuts.is_empty() => o.pierce(&b, &rect),
+                            None => o.subtract(&b),
+                        })
+                        .collect();
+                }
             } else {
                 out.push(b);
             }
@@ -1157,6 +1202,36 @@ mod tests {
     }
 
     #[test]
+    fn cone_and_blend_voids_are_cut_in_slices() {
+        let full = 1000.0 * 1000.0 * 100.0;
+        let (mut f, x, y, z) = slab();
+        f.add_solid("Cone", x, y, z, true, Material::Wood);
+        f.solids[1].profile = vec![[1.0, 0.0], [0.0, 1.0]];
+        let cone = std::f64::consts::PI * 500.0 * 500.0 * 100.0 / 3.0;
+        let removed = full - placed_volume(&f);
+        assert!((removed - cone).abs() < cone * 0.02, "{removed} {cone}");
+        // 구 보이드: 판 두께를 지름으로 하는 타원체
+        let (mut f, x, y, z) = slab();
+        f.add_solid("Ball", x, y, z, true, Material::Wood);
+        f.solids[1].profile = sphere();
+        let ball = std::f64::consts::PI / 6.0 * 1000.0 * 1000.0 * 100.0;
+        let removed = full - placed_volume(&f);
+        assert!((removed - ball).abs() < ball * 0.06, "{removed} {ball}");
+        assert!(f.warnings(None).is_empty());
+        // 아래는 전체, 위는 절반 크기의 사각 블렌드
+        let (mut f, x, y, z) = slab();
+        f.add_solid("Blend", x, y, z, true, Material::Wood);
+        f.solids[1].section = Some(Section {
+            profile: Section::square(),
+            top: vec![[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]],
+            ..Default::default()
+        });
+        let blend = 100.0 / 3.0 * (1000.0 * 1000.0 + 1000.0 * 500.0 + 500.0 * 500.0);
+        let removed = full - placed_volume(&f);
+        assert!((removed - blend).abs() < blend * 0.02, "{removed} {blend}");
+    }
+
+    #[test]
     fn voids_change_volume_exactly() {
         let (mut f, x, y, z) = slab();
         let full = 1000.0 * 1000.0 * 100.0;
@@ -1191,10 +1266,6 @@ mod tests {
         let (mut f, x, y, z) = slab();
         let full = placed_volume(&f);
         f.add_solid("Ball", x, y, z, true, Material::Wood);
-        f.solids[1].profile = sphere();
-        assert!((placed_volume(&f) - full).abs() < 1.0);
-        assert_eq!(f.warnings(None).len(), 1);
-        f.solids[1].profile = Vec::new();
         f.solids[1].section = Some(Section::swept_blend());
         assert!((placed_volume(&f) - full).abs() < 1.0);
         assert_eq!(f.warnings(None).len(), 1);
