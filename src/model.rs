@@ -331,6 +331,9 @@ pub struct Project {
     /// 뷰 키 -> 선 표시와 상세 수준
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub graphics: std::collections::BTreeMap<String, crate::graphics::Graphics>,
+    /// 뷰 키 -> 연결한 템플릿 이름. 템플릿을 다시 저장하면 연결된 뷰도 바뀐다.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub template_links: std::collections::BTreeMap<String, String>,
     /// 뷰 템플릿
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<crate::graphics::ViewTemplate>,
@@ -943,6 +946,8 @@ pub enum Lock {
     Spacing { first: u64, second: u64, value: f64 },
     /// 벽 시작점에서 문·창 중심까지의 거리
     Opening { id: u64, value: f64 },
+    /// 곡선 벽의 반지름
+    Radius { wall: u64, value: f64 },
 }
 
 impl Project {
@@ -1063,6 +1068,7 @@ impl Project {
             locks: vec![],
             graphics: Default::default(),
             templates: vec![],
+            template_links: Default::default(),
             remarks: Default::default(),
             hidden_categories: vec![],
         };
@@ -1647,6 +1653,37 @@ impl Project {
             .collect();
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
         list
+    }
+
+    /// 다른 벽이 가로지르고 있는 문·창.
+    pub fn blocked_openings(&self) -> std::collections::BTreeSet<u64> {
+        let mut out = std::collections::BTreeSet::new();
+        for e in &self.elements {
+            let Kind::Opening { host, .. } = e.kind else { continue };
+            let Some(s) = self.wall_shape(host).filter(|s| !s.curve.is_arc()) else { continue };
+            let (Some((from, to, low, high, _)), Some(_)) = (self.openings(host).into_iter().find(|o| o.4 == e.id), self.wall_z(host))
+            else {
+                continue;
+            };
+            let (dir, length) = (s.curve.tangent(0.0), s.length);
+            let crossed = self.elements.iter().any(|o| {
+                let Kind::Wall { a, b, bulge, .. } = o.kind else { return false };
+                let Some((z0, z1)) = self.wall_z(o.id) else { return false };
+                if o.id == host || bulge != 0.0 || z1.min(high) - z0.max(low) <= 0.5 {
+                    return false;
+                }
+                let Some(hit) = line_intersection(s.curve.a, dir, a, b - a) else { return false };
+                let along = (hit - s.curve.a).dot(dir);
+                let across = (hit - a).dot(b - a) / (b - a).length_squared();
+                let half = self.ty(o.type_id).map_or(0.0, |t| t.thickness / 2.0);
+                // 벽 끝에서 만나는 L자 결합은 제외한다.
+                along > 1.0 && along < length - 1.0 && (-1e-6..=1.0 + 1e-6).contains(&across) && along + half > from && along - half < to
+            });
+            if crossed {
+                out.insert(e.id);
+            }
+        }
+        out
     }
 
     /// 벽에 폭 width의 개구부를 넣을 수 있는 위치로 보정한다. 자리가 없으면 None.
@@ -3093,5 +3130,18 @@ mod tests {
         let far = p.add(t, Kind::Opening { host: w, along: 5000.0, sill: 0.0, flip: false, hand: false });
         p.set_wall_length(w, 3000.0).unwrap();
         assert!(p.element(near).is_some() && p.element(far).is_none());
+    }
+
+    #[test]
+    fn walls_across_openings_are_reported() {
+        let mut p = Project::new();
+        let host = wall(&mut p, v(0.0, 0.0), v(6000.0, 0.0));
+        let door_type = p.types_of(Category::Door).next().unwrap().id;
+        let door = p.add(door_type, Kind::Opening { host, along: 2000.0, sill: 0.0, flip: false, hand: false });
+        wall(&mut p, v(0.0, 0.0), v(0.0, 3000.0));
+        wall(&mut p, v(4000.0, -1000.0), v(4000.0, 1000.0));
+        assert!(p.blocked_openings().is_empty());
+        wall(&mut p, v(2000.0, -1000.0), v(2000.0, 1000.0));
+        assert_eq!(p.blocked_openings().into_iter().collect::<Vec<_>>(), vec![door]);
     }
 }

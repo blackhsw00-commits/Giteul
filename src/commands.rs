@@ -278,6 +278,7 @@ impl App {
         let old_graphics = key.as_ref().map(|k| self.project.graphics_of(k)).unwrap_or_default();
         let mut graphics = old_graphics.clone();
         let templates: Vec<String> = self.project.templates.iter().map(|t| t.name.clone()).collect();
+        let linked = key.as_ref().and_then(|k| self.project.template_links.get(k)).cloned();
         let mut template = None;
         egui::Window::new(tr("Visibility/Graphics", "가시성/그래픽"))
             .open(&mut open)
@@ -346,7 +347,11 @@ impl App {
                 });
                 for name in &templates {
                     ui.horizontal(|ui| {
-                        ui.label(name);
+                        if linked.as_ref() == Some(name) {
+                            ui.label(format!("{name} ({})", tr("linked", "연결됨")));
+                        } else {
+                            ui.label(name);
+                        }
                         if ui.add_enabled(key.is_some(), egui::Button::new(tr("Apply", "적용"))).clicked() {
                             template = Some(TemplateAction::Apply(name.clone()));
                         }
@@ -364,12 +369,18 @@ impl App {
         }
         if view != old {
             if let Some(key) = &key {
-                self.edit(|p| p.view_settings.insert(key.clone(), view));
+                self.edit(|p| {
+                    p.template_links.remove(key);
+                    p.view_settings.insert(key.clone(), view)
+                });
             }
         }
         if graphics != old_graphics {
             if let Some(key) = &key {
-                self.edit(|p| p.set_graphics(key, graphics));
+                self.edit(|p| {
+                    p.template_links.remove(key);
+                    p.set_graphics(key, graphics)
+                });
             }
         }
         if let Some(action) = template {
@@ -377,7 +388,7 @@ impl App {
                 (TemplateAction::Save(name), Some(key)) => p.save_template(key, &name),
                 (TemplateAction::Apply(name), Some(key)) => p.apply_template(&name, key),
                 (TemplateAction::AllPlans(name), _) => p.plan_keys().iter().for_each(|k| p.apply_template(&name, k)),
-                (TemplateAction::Delete(name), _) => p.templates.retain(|t| t.name != name),
+                (TemplateAction::Delete(name), _) => p.delete_template(&name),
                 _ => {}
             });
         }

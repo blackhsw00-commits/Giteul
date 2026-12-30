@@ -9,7 +9,7 @@ impl Lock {
     /// 잠근 대상 객체
     fn targets(&self) -> Vec<u64> {
         match *self {
-            Lock::Length { wall, .. } => vec![wall],
+            Lock::Length { wall, .. } | Lock::Radius { wall, .. } => vec![wall],
             Lock::Spacing { first, second, .. } => vec![first, second],
             Lock::Opening { id, .. } => vec![id],
         }
@@ -191,6 +191,12 @@ impl Project {
         self.straight(wall).ok()
     }
 
+    pub fn radius_of(&self, wall: u64) -> Option<f64> {
+        let Some(Kind::Wall { a, b, bulge, .. }) = self.element(wall).map(|e| e.kind.clone()) else { return None };
+        let curve = crate::curve::Curve { a, b, bulge };
+        curve.is_arc().then(|| curve.radius())
+    }
+
     /// 두 벽이 나란하면 첫 벽에서 둘째 벽까지의 부호 있는 거리.
     pub fn spacing(&self, first: u64, second: u64) -> Option<f64> {
         let ((a, b), (c, d)) = (self.ends_of(first)?, self.ends_of(second)?);
@@ -223,7 +229,7 @@ impl Project {
         locks.retain(|l| l.targets().iter().all(|id| self.element(*id).is_some()));
         for lock in &mut locks {
             match lock {
-                Lock::Length { .. } => {}
+                Lock::Length { .. } | Lock::Radius { .. } => {}
                 Lock::Spacing { first, second, value } => {
                     let (first, second) = (*first, *second);
                     let Some(now) = self.spacing(first, second) else { continue };
@@ -277,6 +283,7 @@ impl Project {
             Lock::Length { wall, value } => self.ends_of(wall).is_some_and(|(a, b)| (a.distance(b) - value).abs() <= 0.5),
             Lock::Spacing { first, second, value } => self.spacing(first, second).is_some_and(|s| (s.abs() - value).abs() <= 0.5),
             Lock::Opening { .. } => true,
+            Lock::Radius { wall, value } => self.radius_of(wall).is_some_and(|r| (r - value).abs() <= 0.5),
         });
         self.locks = locks;
         if kept { Ok(()) } else { Err(conflict()) }

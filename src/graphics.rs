@@ -77,15 +77,27 @@ impl Project {
             Some(old) => *old = template,
             None => self.templates.push(template),
         }
+        // 이 뷰와, 같은 템플릿에 연결된 뷰를 새 값으로 맞춘다.
+        self.template_links.insert(key.to_string(), name.to_string());
+        let linked: Vec<String> = self.template_links.iter().filter(|l| l.1 == name).map(|l| l.0.clone()).collect();
+        for key in linked {
+            self.apply_template(name, &key);
+        }
     }
 
-    /// 템플릿 값을 뷰에 복사한다 (연결되지는 않는다).
+    pub fn delete_template(&mut self, name: &str) {
+        self.templates.retain(|t| t.name != name);
+        self.template_links.retain(|_, n| n != name);
+    }
+
+    /// 템플릿 값을 뷰에 적용하고 연결한다. 뷰에서 직접 바꾸면 연결이 풀린다.
     pub fn apply_template(&mut self, name: &str, key: &str) {
         let Some(t) = self.templates.iter().find(|t| t.name == name).cloned() else { return };
         let mut settings = t.settings;
         settings.section_box = self.view_settings.get(key).and_then(|s| s.section_box);
         self.view_settings.insert(key.to_string(), settings);
         self.set_graphics(key, t.graphics);
+        self.template_links.insert(key.to_string(), t.name);
     }
 
     pub fn plan_keys(&self) -> Vec<String> {
@@ -133,6 +145,12 @@ mod tests {
         assert_eq!(p.view_settings["plan9-0"].hidden, 1 << 2);
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+        // 템플릿을 다시 저장하면 연결된 뷰도 바뀐다.
+        p.set_graphics("plan1-0", Graphics::default());
+        p.save_template("plan1-0", "Walls");
+        assert_eq!(p.graphics_of("plan9-0"), Graphics::default());
+        p.delete_template("Walls");
+        assert!(p.template_links.is_empty());
         g.set_line(LineStyle { category: Category::Wall, color: None, weight: None });
         assert!(g.lines.is_empty());
     }

@@ -578,6 +578,7 @@ impl App {
     }
 
     fn edit<T>(&mut self, f: impl FnOnce(&mut Project) -> T) -> T {
+        let blocked = self.project.blocked_openings();
         let mut conflict = None;
         let out = self.history.run(&mut self.project, |p| {
             let before = (!p.locks.is_empty()).then(|| p.clone());
@@ -593,6 +594,8 @@ impl App {
         });
         if let Some(e) = conflict {
             self.message = e;
+        } else if self.project.blocked_openings().difference(&blocked).next().is_some() {
+            self.message = tr("Warning: a wall now crosses a door or window", "경고: 벽이 문 또는 창을 가로지릅니다").to_string();
         }
         out
     }
@@ -2703,11 +2706,20 @@ impl App {
             return;
         }
         let mut shown = Vec::new();
+        // 문·창: 벽 끝에서의 거리
+        if let Some(Kind::Opening { host, along, .. }) = self.project.element(id).map(|e| e.kind.clone()) {
+            if let Some(w) = self.project.wall_shape(host).filter(|w| !w.curve.is_arc()) {
+                let shift = w.curve.tangent(0.0).perp() * (w.half + 24.0 / cam.scale);
+                let from_end = w.length - along;
+                shown.push((w.curve.b + shift, w.point(along) + shift, from_end, DimEdit::FromEnd(w.length), None));
+            }
+        }
         if let Some(Kind::Wall { a, b, bulge, .. }) = self.project.element(id).map(|e| e.kind.clone()) {
             let curve = curve::Curve { a, b, bulge };
             if curve.is_arc() {
                 let (center, on) = (curve.center(), curve.point(curve.length() / 2.0));
-                shown.push((center, on, curve.radius(), None, None));
+                let lock = model::Lock::Radius { wall: id, value: curve.radius() };
+                shown.push((center, on, curve.radius(), DimEdit::Radius, Some(lock)));
             } else {
                 for (from, to, normal) in self.project.neighbors(id) {
                     // 이웃 벽을 찾아 간격 잠금의 대상으로 삼는다.
@@ -2718,11 +2730,11 @@ impl App {
                             && matches!(e.kind, Kind::Wall { a, b, .. } if curve::Curve { a, b, bulge: 0.0 }.project(to).1 < 1.0)
                     });
                     let lock = other.map(|o| model::Lock::Spacing { first: id, second: o.id, value: gap });
-                    shown.push((from, to, gap, Some(normal), lock));
+                    shown.push((from, to, gap, DimEdit::Move(normal), lock));
                 }
             }
         }
-        for (i, (from, to, value, normal, lock)) in shown.into_iter().enumerate() {
+        for (i, (from, to, value, action, lock)) in shown.into_iter().enumerate() {
             let (a, b) = (cam.to_screen(rect, from), cam.to_screen(rect, to));
             painter.line_segment([a, b], Stroke::new(1.0, BLUE));
             painter.circle_filled(a, 2.5, BLUE);
@@ -2739,10 +2751,15 @@ impl App {
                     ui.data_mut(|d| d.remove::<String>(key));
                     let parsed = model::parse_length(&text).filter(|v| *v > 0.0);
                     if let (true, Some(v)) = (ui.input(|i| i.key_pressed(Key::Enter)), parsed) {
-                        match normal {
-                            // normal은 선택한 벽에서 이웃 벽으로 향하는 방향
-                            Some(n) => self.edit(|p| p.move_joined(&[id], n * (value - v))),
-                            None => self.edit(|p| p.set_radius(id, v)),
+                        match action {
+                            // n은 선택한 벽에서 이웃 벽으로 향하는 방향
+                            DimEdit::Move(n) => self.edit(|p| p.move_joined(&[id], n * (value - v))),
+                            DimEdit::Radius => self.edit(|p| p.set_radius(id, v)),
+                            DimEdit::FromEnd(length) => {
+                                if let Err(e) = self.edit(|p| p.set_opening_along(id, length - v)) {
+                                    self.message = e;
+                                }
+                            }
                         }
                     }
                 } else {
@@ -2751,7 +2768,11 @@ impl App {
                 }
             } else {
                 painter.rect_filled(area, 3.0, Color32::from_rgb(24, 40, 62));
-                let text = if normal.is_some() { model::format_length(value) } else { format!("R {}", model::format_length(value)) };
+                let text = if !matches!(action, DimEdit::Radius) {
+                    model::format_length(value)
+                } else {
+                    format!("R {}", model::format_length(value))
+                };
                 painter.text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), BLUE);
                 if ui.interact(area, key, Sense::click()).clicked() {
                     if lock.is_some_and(|l| self.project.is_locked(&l)) {
@@ -4356,6 +4377,15 @@ fn layer_editor(ui: &mut egui::Ui, t: &mut model::FamilyType) {
     if !t.layers.is_empty() {
         t.thickness = t.layers.iter().map(|l| l.thickness).sum();
     }
+}
+
+/// 임시 치수에 값을 입력했을 때 하는 일
+#[derive(Clone, Copy)]
+enum DimEdit {
+    Move(DVec2),
+    Radius,
+    /// 벽 끝에서의 거리 (벽 길이)
+    FromEnd(f64),
 }
 
 fn locked_value() -> String {
