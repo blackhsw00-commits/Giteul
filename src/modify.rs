@@ -5,6 +5,26 @@ use crate::i18n::tr;
 use crate::model::*;
 use glam::DVec2;
 
+impl Lock {
+    /// 잠근 대상 객체
+    fn targets(&self) -> Vec<u64> {
+        match *self {
+            Lock::Length { wall, .. } => vec![wall],
+            Lock::Spacing { first, second, .. } => vec![first, second],
+            Lock::Opening { id, .. } => vec![id],
+        }
+    }
+
+    fn same_target(&self, other: &Lock) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other) && {
+            let (mut a, mut b) = (self.targets(), other.targets());
+            a.sort_unstable();
+            b.sort_unstable();
+            a == b
+        }
+    }
+}
+
 fn pinned() -> String {
     tr("The element is pinned", "고정된 객체입니다").into()
 }
@@ -165,6 +185,101 @@ impl Project {
         if !self.pinned.contains(&wall) {
             self.attached.remove(&wall);
         }
+    }
+
+    fn ends_of(&self, wall: u64) -> Option<(DVec2, DVec2)> {
+        self.straight(wall).ok()
+    }
+
+    /// 두 벽이 나란하면 첫 벽에서 둘째 벽까지의 부호 있는 거리.
+    pub fn spacing(&self, first: u64, second: u64) -> Option<f64> {
+        let ((a, b), (c, d)) = (self.ends_of(first)?, self.ends_of(second)?);
+        let dir = (b - a).try_normalize()?;
+        ((d - c).normalize_or_zero().perp_dot(dir).abs() < 1e-3).then(|| (c - a).dot(dir.perp()))
+    }
+
+    /// 지금 값으로 잠그거나, 이미 잠겨 있으면 푼다.
+    pub fn toggle_lock(&mut self, lock: Lock) {
+        match self.locks.iter().position(|l| l.same_target(&lock)) {
+            Some(i) => {
+                self.locks.remove(i);
+            }
+            None => self.locks.push(lock),
+        }
+    }
+
+    pub fn is_locked(&self, lock: &Lock) -> bool {
+        self.locks.iter().any(|l| l.same_target(lock))
+    }
+
+    /// 편집 뒤에 잠근 치수를 유지한다. 간격은 상대 벽이, 문·창은 거리가 따라간다.
+    /// 유지할 수 없으면 Err이고, 호출한 쪽은 편집 전 상태로 되돌린다.
+    pub fn enforce_locks(&mut self, before: &Project) -> Result<(), String> {
+        let conflict = || {
+            tr("This conflicts with a locked dimension. Unlock it first", "잠긴 치수와 충돌합니다. 먼저 잠금을 해제하십시오").to_string()
+        };
+        // 지워진 객체의 잠금은 버린다.
+        let mut locks = std::mem::take(&mut self.locks);
+        locks.retain(|l| l.targets().iter().all(|id| self.element(*id).is_some()));
+        for lock in &mut locks {
+            match lock {
+                Lock::Length { .. } => {}
+                Lock::Spacing { first, second, value } => {
+                    let (first, second) = (*first, *second);
+                    let Some(now) = self.spacing(first, second) else { continue };
+                    if (now.abs() - *value).abs() <= 0.5 {
+                        continue;
+                    }
+                    let moved = |id: u64| self.ends_of(id) != before.ends_of(id);
+                    let (lead, follow) = match (moved(first), moved(second)) {
+                        (true, false) => (first, second),
+                        (false, true) => (second, first),
+                        _ => return Err(conflict()),
+                    };
+                    if self.pinned.contains(&follow) {
+                        return Err(conflict());
+                    }
+                    let (Some(gap), Some((a, b)), Some((old, _))) =
+                        (before.spacing(lead, follow), self.ends_of(lead), self.ends_of(follow))
+                    else {
+                        return Err(conflict());
+                    };
+                    let normal = (b - a).normalize_or_zero().perp();
+                    self.move_joined(&[follow], normal * (gap - (old - a).dot(normal)));
+                }
+                Lock::Opening { id, value } => {
+                    let Some(Kind::Opening { host, along, .. }) = self.element(*id).map(|e| e.kind.clone()) else { continue };
+                    // 벽을 뒤집으면 시작점이 바뀌므로 거리를 새 시작점 기준으로 바꾼다.
+                    if let (Some((a, b)), Some((c, d))) = (before.ends_of(host), self.ends_of(host)) {
+                        if a == d && b == c {
+                            *value = a.distance(b) - *value;
+                        }
+                    }
+                    if (along - *value).abs() <= 0.5 {
+                        continue;
+                    }
+                    if before.ends_of(host) == self.ends_of(host) {
+                        return Err(conflict());
+                    }
+                    let fitted = self.ty(self.element(*id).map_or(0, |e| e.type_id)).map(|t| t.width);
+                    let fitted = fitted.and_then(|w| self.fit_opening(host, *value, w, *id));
+                    if fitted.is_none_or(|f| (f - *value).abs() > 0.5) {
+                        return Err(conflict());
+                    }
+                    if let Some(Kind::Opening { along, .. }) = self.element_mut(*id).map(|e| &mut e.kind) {
+                        *along = *value;
+                    }
+                }
+            }
+        }
+        // 마지막으로 모든 잠금이 지켜졌는지 확인한다.
+        let kept = locks.iter().all(|lock| match *lock {
+            Lock::Length { wall, value } => self.ends_of(wall).is_some_and(|(a, b)| (a.distance(b) - value).abs() <= 0.5),
+            Lock::Spacing { first, second, value } => self.spacing(first, second).is_some_and(|s| (s.abs() - value).abs() <= 0.5),
+            Lock::Opening { .. } => true,
+        });
+        self.locks = locks;
+        if kept { Ok(()) } else { Err(conflict()) }
     }
 
     /// 두 벽을 연장하거나 잘라 모서리를 만든다. 클릭한 쪽이 남는다. 곡선 벽도 지원한다.
@@ -426,6 +541,44 @@ mod tests {
         // 고정한 벽에 이어진 벽을 늘려도 고정한 벽은 그대로다.
         p.set_wall_length(other, 2000.0).unwrap();
         assert_eq!(p.element(w), before.element(w));
+    }
+
+    /// 편집 함수를 실행하고 잠금을 적용한다. 충돌하면 되돌린다.
+    fn apply(p: &mut Project, f: impl FnOnce(&mut Project)) -> bool {
+        let before = p.clone();
+        f(p);
+        let ok = p.enforce_locks(&before).is_ok();
+        if !ok {
+            *p = before;
+        }
+        ok
+    }
+
+    #[test]
+    fn locked_dimensions_are_kept_through_edits() {
+        let mut p = Project::new();
+        let bottom = wall(&mut p, (0.0, 0.0), (6000.0, 0.0));
+        let top = wall(&mut p, (0.0, 4000.0), (6000.0, 4000.0));
+        let door_type = p.types_of(Category::Door).next().unwrap().id;
+        let door = p.add(door_type, Kind::Opening { host: bottom, along: 2000.0, sill: 0.0, flip: false, hand: false });
+        p.toggle_lock(Lock::Spacing { first: bottom, second: top, value: 4000.0 });
+        // 한 벽을 옮기면 상대 벽이 따라간다.
+        assert!(apply(&mut p, |p| p.move_joined(&[bottom], DVec2::new(0.0, -500.0))));
+        assert_eq!(p.straight(top).unwrap().0.y, 3500.0);
+        p.toggle_lock(Lock::Length { wall: bottom, value: 6000.0 });
+        let kept = p.clone();
+        assert!(!apply(&mut p, |p| p.set_wall_length(bottom, 5000.0).unwrap()));
+        assert_eq!(p, kept);
+        p.toggle_lock(Lock::Length { wall: bottom, value: 0.0 });
+        p.toggle_lock(Lock::Opening { id: door, value: 2000.0 });
+        assert!(!apply(&mut p, |p| p.set_opening_along(door, 3000.0).unwrap()));
+        // 벽 시작점을 늘려도 시작점에서의 거리는 유지된다.
+        assert!(apply(&mut p, |p| p.set_ends(bottom, DVec2::new(-1000.0, -500.0), DVec2::new(6000.0, -500.0))));
+        assert!(matches!(p.element(door).unwrap().kind, Kind::Opening { along, .. } if along == 2000.0));
+        assert!(apply(&mut p, |p| p.flip_wall(bottom)));
+        assert!(matches!(p.element(door).unwrap().kind, Kind::Opening { along, .. } if along == 5000.0));
+        assert!(apply(&mut p, |p| p.delete(&[top, door])));
+        assert!(p.locks.is_empty());
     }
 
     #[test]

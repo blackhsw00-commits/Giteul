@@ -567,11 +567,23 @@ impl App {
     }
 
     fn edit<T>(&mut self, f: impl FnOnce(&mut Project) -> T) -> T {
-        self.history.run(&mut self.project, |p| {
+        let mut conflict = None;
+        let out = self.history.run(&mut self.project, |p| {
+            let before = (!p.locks.is_empty()).then(|| p.clone());
             let result = f(p);
+            if let Some(before) = before {
+                if let Err(e) = p.enforce_locks(&before) {
+                    *p = before;
+                    conflict = Some(e);
+                }
+            }
             p.prune_viewports();
             result
-        })
+        });
+        if let Some(e) = conflict {
+            self.message = e;
+        }
+        out
     }
 
     fn import_dxf(&mut self, level: u64, path: &std::path::Path) {
@@ -2594,6 +2606,11 @@ impl App {
             painter.circle_filled(p, 2.5, BLUE);
         }
         let area = Rect::from_center_size(a.lerp(b, 0.5), Vec2::new(70.0, 22.0));
+        let lock = match e.kind {
+            Kind::Wall { .. } => model::Lock::Length { wall: id, value },
+            _ => model::Lock::Opening { id, value },
+        };
+        self.lock_toggle(ui, painter, area, egui::Id::unique("tempdim lock"), lock);
         match &mut self.dim_edit {
             Some(text) => {
                 let response = ui.put(area, egui::TextEdit::singleline(text));
@@ -2619,9 +2636,40 @@ impl App {
                 painter.rect_filled(area, 3.0, Color32::from_rgb(24, 40, 62));
                 painter.text(area.center(), Align2::CENTER_CENTER, model::format_length(value), FontId::proportional(14.0), BLUE);
                 if ui.interact(area, egui::Id::unique("tempdim"), Sense::click()).clicked() {
-                    self.dim_edit = Some(model::format_length(value));
+                    if self.project.is_locked(&lock) {
+                        self.message = locked_value();
+                    } else {
+                        self.dim_edit = Some(model::format_length(value));
+                    }
                 }
             }
+        }
+    }
+
+    /// 치수 옆의 자물쇠. 누르면 지금 값으로 잠그거나 푼다.
+    fn lock_toggle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, value_box: Rect, key: egui::Id, lock: model::Lock) {
+        let center = Pos2::new(value_box.right() + 12.0, value_box.center().y);
+        let locked = self.project.is_locked(&lock);
+        let response = ui.interact(Rect::from_center_size(center, Vec2::splat(18.0)), key, Sense::click());
+        let color = if locked || response.hovered() { BLUE } else { Color32::from_gray(150) };
+        let body = Rect::from_center_size(center + Vec2::new(0.0, 3.0), Vec2::new(11.0, 8.0));
+        if locked {
+            painter.rect_filled(body, 1.5, color);
+        } else {
+            painter.rect_stroke(body, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+        }
+        // 풀린 자물쇠는 고리의 한쪽이 떠 있다.
+        let right = if locked { body.top() } else { body.top() - 3.0 };
+        let shackle = vec![
+            Pos2::new(center.x - 3.5, body.top()),
+            Pos2::new(center.x - 3.5, body.top() - 5.0),
+            Pos2::new(center.x + 3.5, body.top() - 5.0),
+            Pos2::new(center.x + 3.5, right),
+        ];
+        painter.add(Shape::line(shackle, Stroke::new(1.4, color)));
+        let hint = if locked { tr("Unlock dimension", "치수 잠금 해제") } else { tr("Lock dimension", "치수 잠금") };
+        if response.on_hover_text(hint).clicked() {
+            self.edit(|p| p.toggle_lock(lock));
         }
     }
 
@@ -2635,20 +2683,31 @@ impl App {
             let curve = curve::Curve { a, b, bulge };
             if curve.is_arc() {
                 let (center, on) = (curve.center(), curve.point(curve.length() / 2.0));
-                shown.push((center, on, curve.radius(), None));
+                shown.push((center, on, curve.radius(), None, None));
             } else {
                 for (from, to, normal) in self.project.neighbors(id) {
-                    shown.push((from, to, from.distance(to), Some(normal)));
+                    // 이웃 벽을 찾아 간격 잠금의 대상으로 삼는다.
+                    let gap = from.distance(to);
+                    let other = self.project.elements.iter().find(|e| {
+                        e.id != id
+                            && self.project.spacing(id, e.id).is_some_and(|s| (s.abs() - gap).abs() < 0.5)
+                            && matches!(e.kind, Kind::Wall { a, b, .. } if curve::Curve { a, b, bulge: 0.0 }.project(to).1 < 1.0)
+                    });
+                    let lock = other.map(|o| model::Lock::Spacing { first: id, second: o.id, value: gap });
+                    shown.push((from, to, gap, Some(normal), lock));
                 }
             }
         }
-        for (i, (from, to, value, normal)) in shown.into_iter().enumerate() {
+        for (i, (from, to, value, normal, lock)) in shown.into_iter().enumerate() {
             let (a, b) = (cam.to_screen(rect, from), cam.to_screen(rect, to));
             painter.line_segment([a, b], Stroke::new(1.0, BLUE));
             painter.circle_filled(a, 2.5, BLUE);
             painter.circle_filled(b, 2.5, BLUE);
             let key = egui::Id::unique(("neighbor", id, i));
             let area = Rect::from_center_size(a.lerp(b, 0.5), Vec2::new(70.0, 22.0));
+            if let Some(lock) = lock {
+                self.lock_toggle(ui, painter, area, egui::Id::unique(("neighbor lock", id, i)), lock);
+            }
             let editing: Option<String> = ui.data(|d| d.get_temp(key));
             if let Some(mut text) = editing {
                 let response = ui.put(area, egui::TextEdit::singleline(&mut text));
@@ -2671,7 +2730,11 @@ impl App {
                 let text = if normal.is_some() { model::format_length(value) } else { format!("R {}", model::format_length(value)) };
                 painter.text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), BLUE);
                 if ui.interact(area, key, Sense::click()).clicked() {
-                    ui.data_mut(|d| d.insert_temp(key, model::format_length(value)));
+                    if lock.is_some_and(|l| self.project.is_locked(&l)) {
+                        self.message = locked_value();
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(key, model::format_length(value)));
+                    }
                 }
             }
         }
@@ -4177,6 +4240,10 @@ fn layer_editor(ui: &mut egui::Ui, t: &mut model::FamilyType) {
     if !t.layers.is_empty() {
         t.thickness = t.layers.iter().map(|l| l.thickness).sum();
     }
+}
+
+fn locked_value() -> String {
+    tr("This dimension is locked. Unlock it to change the value", "잠긴 치수입니다. 값을 바꾸려면 잠금을 해제하십시오").to_string()
 }
 
 fn main() {

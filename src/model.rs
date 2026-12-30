@@ -328,6 +328,9 @@ pub struct Project {
     pub attached: std::collections::BTreeMap<u64, u64>,
     #[serde(default)]
     pub regions: Vec<Region>,
+    /// 잠근 치수. 편집 후에도 값이 유지되어야 한다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locks: Vec<Lock>,
     /// 결합을 막은 벽 끝 (벽 id, 0=시작 1=끝)
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub unjoined: std::collections::BTreeSet<(u64, u8)>,
@@ -925,6 +928,17 @@ pub struct Gap {
     pub z1: f64,
 }
 
+/// 잠근 치수의 종류와 값 (mm)
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum Lock {
+    /// 직선 벽의 길이
+    Length { wall: u64, value: f64 },
+    /// 나란한 두 직선 벽의 간격
+    Spacing { first: u64, second: u64, value: f64 },
+    /// 벽 시작점에서 문·창 중심까지의 거리
+    Opening { id: u64, value: f64 },
+}
+
 impl Project {
     /// 결합 우선순위: 구조층(없으면 전체)이 두꺼운 벽이 앞서고, 같으면 먼저 만든 벽이 앞선다.
     pub fn join_priority(&self, wall: u64) -> (u64, std::cmp::Reverse<u64>) {
@@ -1040,6 +1054,7 @@ impl Project {
             plan_views: vec![],
             regions: vec![],
             unjoined: Default::default(),
+            locks: vec![],
             remarks: Default::default(),
             hidden_categories: vec![],
         };
