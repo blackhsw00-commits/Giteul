@@ -328,6 +328,12 @@ pub struct Project {
     pub attached: std::collections::BTreeMap<u64, u64>,
     #[serde(default)]
     pub regions: Vec<Region>,
+    /// 뷰 키 -> 선 표시와 상세 수준
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub graphics: std::collections::BTreeMap<String, crate::graphics::Graphics>,
+    /// 뷰 템플릿
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<crate::graphics::ViewTemplate>,
     /// 잠근 치수. 편집 후에도 값이 유지되어야 한다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<Lock>,
@@ -1055,6 +1061,8 @@ impl Project {
             regions: vec![],
             unjoined: Default::default(),
             locks: vec![],
+            graphics: Default::default(),
+            templates: vec![],
             remarks: Default::default(),
             hidden_categories: vec![],
         };
@@ -1238,6 +1246,11 @@ impl Project {
         view.id = self.take_id();
         view.name = format!("{base} Copy {count}");
         self.plan_views.push(view.clone());
+        let (from, to) = (format!("plan{level}-{id}"), format!("plan{level}-{}", view.id));
+        if let Some(s) = self.view_settings.get(&from).copied() {
+            self.view_settings.insert(to.clone(), s);
+        }
+        self.set_graphics(&to, self.graphics_of(&from));
         view.id
     }
 

@@ -9,6 +9,7 @@ mod dxf;
 mod editor;
 mod family;
 mod feel;
+mod graphics;
 mod group;
 mod handles;
 mod hole;
@@ -397,6 +398,12 @@ struct App {
     moving3: Option<glam::DVec3>,
     /// 탐색기에서 이름을 고치는 중인 뷰
     renaming: Option<(ViewId, String)>,
+    /// 탐색기 검색어, 이름순 정렬, 이름을 바꾸는 중인 유형
+    browser_search: String,
+    browser_sort: bool,
+    renaming_type: Option<(u64, String)>,
+    /// 새 뷰 템플릿 이름
+    template_name: String,
     /// 복사 도구를 끝내지 않고 계속 붙인다
     copy_multiple: bool,
     /// 다음 영역 끌기는 선택이 아니라 확대 (ZR)
@@ -531,6 +538,10 @@ impl App {
             moving: None,
             moving3: None,
             renaming: None,
+            browser_search: String::new(),
+            browser_sort: false,
+            renaming_type: None,
+            template_name: String::new(),
             copy_multiple: false,
             zoom_region: false,
             tab_pick: None,
@@ -2103,7 +2114,15 @@ impl App {
         }
 
         let selected = |id: u64| self.selection.contains(&id);
-        let color = |id: u64| if selected(id) { BLUE } else { crate::theme::ink() };
+        // 이 뷰의 분류별 선 색상·두께
+        let graphics = self.project.graphics_of(&format!("plan{level}-{variant}"));
+        let pen = |id: u64| self.project.element(id).map(|e| graphics.line(self.project.category_of(e)));
+        let color = |id: u64| match pen(id).and_then(|p| p.color) {
+            _ if selected(id) => BLUE,
+            Some([r, g, b]) => Color32::from_rgb(r, g, b),
+            None => crate::theme::ink(),
+        };
+        let weight = |id: u64| pen(id).and_then(|p| p.weight).unwrap_or(1.0);
 
         // 바닥과 지붕
         for e in &self.project.elements {
@@ -2124,7 +2143,7 @@ impl App {
             }
             let mut outline: Vec<Pos2> = points.iter().map(|p| at(*p)).collect();
             outline.push(outline[0]);
-            let stroke = Stroke::new(if selected(e.id) { 2.0 } else { 1.0 }, color(e.id));
+            let stroke = Stroke::new(if selected(e.id) { 2.0 } else { 1.0 } * weight(e.id), color(e.id));
             if roof {
                 painter.extend(Shape::dashed_line(&outline, stroke, 8.0, 5.0));
             } else {
@@ -2159,12 +2178,17 @@ impl App {
                     painter.add(Shape::convex_polygon(vec![at(w[0][1]), at(w[1][1]), at(w[1][0]), at(w[0][0])], fill, Stroke::NONE));
                 }
                 for side in 0..2 {
-                    painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5, color(e.id))));
+                    painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5 * weight(e.id), color(e.id))));
                 }
                 // 복합 구조의 층 경계
-                for share in self.project.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
+                for share in self
+                    .project
+                    .ty(e.type_id)
+                    .filter(|_| graphics.detail == graphics::Detail::Fine)
+                    .map_or_else(Vec::new, |t| t.layer_lines())
+                {
                     let line = sections.iter().map(|c| at(c[0].lerp(c[1], share))).collect();
-                    painter.add(Shape::line(line, Stroke::new(0.75, color(e.id))));
+                    painter.add(Shape::line(line, Stroke::new(0.75 * weight(e.id), color(e.id))));
                 }
             }
             // 다른 벽과 결합되지 않은 끝에만 마감선을 그린다.
@@ -2176,20 +2200,20 @@ impl App {
                     _ => false,
                 });
                 if square && !joined {
-                    painter.line_segment([at(cap[0]), at(cap[1])], Stroke::new(1.5, color(e.id)));
+                    painter.line_segment([at(cap[0]), at(cap[1])], Stroke::new(1.5 * weight(e.id), color(e.id)));
                 }
             }
         }
 
         // 문과 창
         let draw_opening =
-            |painter: &egui::Painter, s: &WallShape, along: f64, width: f64, door: bool, flip: bool, hand: bool, c: Color32| {
+            |painter: &egui::Painter, s: &WallShape, along: f64, width: f64, door: bool, flip: bool, hand: bool, c: Color32, w: f32| {
                 let normal = s.normal(along);
                 let n = normal * s.half;
                 let l = s.point(along) - s.tangent(along) * (width / 2.0);
                 let r = s.point(along) + s.tangent(along) * (width / 2.0);
                 painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], crate::theme::canvas(), Stroke::NONE));
-                let thin = Stroke::new(1.2, c);
+                let thin = Stroke::new(1.2 * w, c);
                 painter.line_segment([at(l - n), at(l + n)], thin);
                 painter.line_segment([at(r - n), at(r + n)], thin);
                 if door {
@@ -2198,7 +2222,7 @@ impl App {
                     let h = hinge + n * side;
                     let closed = other + n * side - h;
                     let open = normal * side * width;
-                    painter.line_segment([at(h), at(h + open)], Stroke::new(2.0, c));
+                    painter.line_segment([at(h), at(h + open)], Stroke::new(2.0 * w, c));
                     let turn = closed.angle_to(open);
                     let arc: Vec<Pos2> = (0..=16).map(|i| at(h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed))).collect();
                     painter.add(Shape::line(arc, thin));
@@ -2216,7 +2240,7 @@ impl App {
                 continue;
             }
             let (Some(s), Some(t)) = (self.project.wall_shape(host), self.project.ty(e.type_id)) else { continue };
-            draw_opening(&painter, &s, along, t.width, t.category == Category::Door, flip, hand, color(e.id));
+            draw_opening(&painter, &s, along, t.width, t.category == Category::Door, flip, hand, color(e.id), weight(e.id));
         }
         draw_underlays(&painter, true);
 
@@ -2233,7 +2257,7 @@ impl App {
                 if matches!(e.kind, Kind::Column { .. }) {
                     painter.add(Shape::convex_polygon(points.clone(), Color32::from_gray(90), Stroke::NONE));
                 }
-                painter.add(Shape::closed_line(points, Stroke::new(1.0, color(e.id))));
+                painter.add(Shape::closed_line(points, Stroke::new(weight(e.id), color(e.id))));
             }
             // 계단의 오르는 방향
             if let Kind::Stair { start, end, ref turns, .. } = e.kind {
@@ -2429,7 +2453,7 @@ impl App {
                         let (width, sill, door) =
                             self.project.ty(type_id).map_or((900.0, 0.0, true), |t| (t.width, t.sill, t.category == Category::Door));
                         if let Some(s) = self.project.wall_shape(host) {
-                            draw_opening(&painter, &s, along, width, door, flip, self.hand, BLUE);
+                            draw_opening(&painter, &s, along, width, door, flip, self.hand, BLUE, 1.0);
                             painter.text(
                                 at(s.point(along)) - Vec2::new(0.0, 16.0),
                                 Align2::CENTER_BOTTOM,
@@ -3768,10 +3792,20 @@ impl App {
 
     fn browser(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.heading(tr("Project Browser", "프로젝트 탐색기"));
+        ui.add(egui::TextEdit::singleline(&mut self.browser_search).hint_text(tr("Search", "검색")).desired_width(f32::INFINITY));
+        ui.checkbox(&mut self.browser_sort, tr("Sort by name", "이름순 정렬"));
+        let query = self.browser_search.trim().to_lowercase();
+        let found = |name: &str| query.is_empty() || name.to_lowercase().contains(&query);
+        let sort = self.browser_sort;
+        // 검색 중에는 모든 묶음을 펼친다.
+        let open = (!query.is_empty()).then_some(true);
         let mut renaming = self.renaming.take();
         let mut renamed = None;
         let mut command = None;
         let mut item = |ui: &mut egui::Ui, v: ViewId, name: String| {
+            if !found(&name) {
+                return;
+            }
             if let Some((_, text)) = renaming.as_mut().filter(|r| r.0 == v) {
                 let response = ui.text_edit_singleline(text);
                 if response.lost_focus() {
@@ -3819,46 +3853,128 @@ impl App {
                 });
             }
         };
-        ui.collapsing(tr("Floor Plans", "평면도"), |ui| {
-            for l in &self.project.levels {
+        egui::CollapsingHeader::new(tr("Floor Plans", "평면도")).open(open).show(ui, |ui| {
+            let mut levels: Vec<&model::Level> = self.project.levels.iter().collect();
+            if sort {
+                levels.sort_by_key(|l| l.name.to_lowercase());
+            }
+            for l in levels {
                 item(ui, ViewId::Plan(l.id, 0), self.view_name(ViewId::Plan(l.id, 0)).replacen(tr("Plan: ", "평면: "), "", 1));
-                for v in self.project.plan_views.iter().filter(|v| v.level == l.id && v.id != 0) {
+                let mut copies: Vec<&model::PlanView> = self.project.plan_views.iter().filter(|v| v.level == l.id && v.id != 0).collect();
+                if sort {
+                    copies.sort_by_key(|v| v.name.to_lowercase());
+                }
+                for v in copies {
                     item(ui, ViewId::Plan(l.id, v.id), v.name.clone());
                 }
             }
         });
-        egui::CollapsingHeader::new(tr("3D Views", "3D 뷰")).default_open(true).show(ui, |ui| item(ui, ViewId::ThreeD, "3D".into()));
-        egui::CollapsingHeader::new(tr("Elevation", "입면도")).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(tr("3D Views", "3D 뷰"))
+            .default_open(true)
+            .open(open)
+            .show(ui, |ui| item(ui, ViewId::ThreeD, "3D".into()));
+        egui::CollapsingHeader::new(tr("Elevation", "입면도")).default_open(true).open(open).show(ui, |ui| {
             for (i, name) in elevation_names().iter().enumerate() {
                 item(ui, ViewId::Elevation(i), name.to_string());
             }
         });
-        egui::CollapsingHeader::new(tr("Sections", "단면도")).default_open(true).show(ui, |ui| {
-            for x in &self.project.sections {
+        egui::CollapsingHeader::new(tr("Sections", "단면도")).default_open(true).open(open).show(ui, |ui| {
+            let mut sections: Vec<&model::Section> = self.project.sections.iter().collect();
+            if sort {
+                sections.sort_by_key(|x| x.name.to_lowercase());
+            }
+            for x in sections {
                 item(ui, ViewId::Section(x.id), x.name.clone());
             }
         });
-        ui.collapsing(tr("Schedules", "일람표"), |ui| {
+        egui::CollapsingHeader::new(tr("Schedules", "일람표")).open(open).show(ui, |ui| {
             item(ui, ViewId::RoomSchedule, tr("Room", "룸").into());
             item(ui, ViewId::Takeoff, tr("Material Takeoff", "재료 물량").into());
             for c in Category::ALL {
                 item(ui, ViewId::Schedule(c), c.label().into());
             }
         });
-        egui::CollapsingHeader::new(tr("Sheets", "시트")).default_open(true).show(ui, |ui| {
-            for x in &self.project.sheets {
+        egui::CollapsingHeader::new(tr("Sheets", "시트")).default_open(true).open(open).show(ui, |ui| {
+            let mut sheets: Vec<_> = self.project.sheets.iter().collect();
+            if sort {
+                sheets.sort_by_key(|x| x.name.to_lowercase());
+            }
+            for x in sheets {
                 item(ui, ViewId::Sheet(x.id), format!("{} {}", x.number, x.name));
             }
         });
-        ui.collapsing(tr("Family", "패밀리"), |ui| {
+        let mut renaming_type = self.renaming_type.take();
+        let (mut renamed_type, mut picked) = (None, None);
+        egui::CollapsingHeader::new(tr("Family", "패밀리")).open(open).show(ui, |ui| {
             for c in Category::ALL {
-                ui.collapsing(c.label(), |ui| {
-                    for t in self.project.types_of(c) {
-                        ui.label(format!("{} : {}", t.family, t.name));
+                let mut types: Vec<_> = self.project.types_of(c).filter(|t| found(&format!("{} : {}", t.family, t.name))).collect();
+                if types.is_empty() && !query.is_empty() {
+                    continue;
+                }
+                if sort {
+                    types.sort_by_key(|t| (t.family.to_lowercase(), t.name.to_lowercase()));
+                }
+                egui::CollapsingHeader::new(c.label()).open(open).show(ui, |ui| {
+                    for t in types {
+                        if let Some((_, text)) = renaming_type.as_mut().filter(|r| r.0 == t.id) {
+                            let response = ui.text_edit_singleline(text);
+                            if response.lost_focus() {
+                                if !ui.input(|i| i.key_pressed(Key::Escape)) {
+                                    renamed_type = Some((t.id, text.clone()));
+                                }
+                                renaming_type = None;
+                            } else {
+                                response.request_focus();
+                            }
+                            continue;
+                        }
+                        let label = ui.selectable_label(false, format!("{} : {}", t.family, t.name));
+                        if label.clicked() {
+                            picked = Some((c, t.id));
+                        }
+                        if t.source == 0 {
+                            label.context_menu(|ui| {
+                                if ui.button(tr("Rename", "이름 바꾸기")).clicked() {
+                                    renaming_type = Some((t.id, t.name.clone()));
+                                    ui.close();
+                                }
+                            });
+                        }
                     }
                 });
             }
         });
+        self.renaming_type = renaming_type;
+        if let Some((id, name)) = renamed_type {
+            if !self.edit(|p| p.rename_type(id, &name)) {
+                self.message = tr("The name is empty or already used", "이름이 비었거나 이미 있습니다").into();
+            }
+        }
+        // 유형을 누르면 그 유형으로 배치 도구를 시작한다.
+        if let Some((category, id)) = picked {
+            let tools = [
+                Tool::Wall,
+                Tool::Door,
+                Tool::Window,
+                Tool::Floor,
+                Tool::Ceiling,
+                Tool::Roof,
+                Tool::Component,
+                Tool::Pad,
+                Tool::Column,
+                Tool::Stair,
+                Tool::Railing,
+            ];
+            if let Some(tool) = tools.into_iter().find(|t| t.category() == Some(category)) {
+                self.chosen[category as usize] = id;
+                if !matches!(self.view, ViewId::Plan(..)) {
+                    if let Some(level) = self.project.levels.first().map(|l| l.id) {
+                        self.open_view(ViewId::Plan(level, 0));
+                    }
+                }
+                self.set_tool(tool);
+            }
+        }
         self.renaming = renaming;
         if let Some((view, name)) = renamed {
             self.rename_view(view, &name);

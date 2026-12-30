@@ -82,9 +82,14 @@ fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
 fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     let Some(z) = p.level(level).map(|l| l.elevation) else { return vec![] };
     let cut_z = z + p.plan_settings(level, variant).cut;
+    let key = format!("plan{level}-{variant}");
+    let fine = p.graphics_of(&key).detail == crate::graphics::Detail::Fine;
+    // 뷰에서 끈 분류는 시트에도 그리지 않는다.
+    let hidden: std::collections::HashSet<u64> = p.elements.iter().filter(|e| p.hidden_in(&key, e)).map(|e| e.id).collect();
     let mut prisms: Vec<Prism> = p
         .prisms()
         .into_iter()
+        .filter(|s| !hidden.contains(&s.owner))
         .filter(|s| s.z0 <= cut_z && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
         .collect();
     prisms.sort_by(|a, b| a.z1.total_cmp(&b.z1));
@@ -96,20 +101,20 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         .collect();
     for e in &p.elements {
         let Kind::Floor { level: l, points, .. } = &e.kind else { continue };
-        if *l != level || !cut(e.id) {
+        if *l != level || !cut(e.id) || hidden.contains(&e.id) {
             continue;
         }
         out.extend(p.floor_outline(e.id, points).into_iter().map(|[a, b]| Prim::Line(a, b, 0.25)));
     }
     // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
     for e in &p.elements {
-        if let (Some(w), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) {
+        if let (Some(w), Some((z0, z1)), false) = (p.wall_shape(e.id), p.wall_z(e.id), hidden.contains(&e.id)) {
             if z0 <= cut_z && z1 > z + 1.0 {
                 for run in p.wall_runs(e.id, &w, cut_z) {
                     let ring = run.iter().map(|c| c[1]).chain(run.iter().rev().map(|c| c[0])).collect();
                     out.push(Prim::Polygon(ring, Some(0.75)));
                 }
-                for at in p.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
+                for at in p.ty(e.type_id).filter(|_| fine).map_or_else(Vec::new, |t| t.layer_lines()) {
                     for run in p.wall_runs(e.id, &w, cut_z) {
                         let line: Vec<DVec2> = run.iter().map(|[a, b]| a.lerp(*b, at)).collect();
                         out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
@@ -131,7 +136,7 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     for e in &p.elements {
         let Kind::Opening { host, along, flip, hand, .. } = e.kind else { continue };
         let (Some(w), Some((z0, z1)), Some(t)) = (p.wall_shape(host), p.wall_z(host), p.ty(e.type_id)) else { continue };
-        if t.category != Category::Door || z0 > cut_z || z1 <= z + 1.0 {
+        if hidden.contains(&e.id) || hidden.contains(&host) || t.category != Category::Door || z0 > cut_z || z1 <= z + 1.0 {
             continue;
         }
         let normal = w.normal(along);

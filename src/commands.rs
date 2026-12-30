@@ -1,5 +1,6 @@
 //! 레빗의 편집 보조 명령: 인스턴스 선택, 유사 작성, 마지막 명령 반복, 우클릭 메뉴, 가시성, 선택 필터.
 
+use crate::graphics::Detail;
 use crate::i18n::{tr, trf};
 use crate::model::{Category, Kind, Project};
 use crate::settings::shortcut_label;
@@ -20,6 +21,13 @@ pub const CATEGORIES: [Category; 11] = [
     Category::Component,
     Category::Pad,
 ];
+
+enum TemplateAction {
+    Save(String),
+    Apply(String),
+    AllPlans(String),
+    Delete(String),
+}
 
 impl Project {
     /// 선택한 요소와 같은 유형의 모든 요소
@@ -265,16 +273,26 @@ impl App {
         let key = self.view_key();
         let old = key.as_ref().and_then(|k| self.project.view_settings.get(k)).copied().unwrap_or_default();
         let mut view = old;
+        // 선 설정과 상세 수준은 평면 뷰에 적용한다.
+        let plan = matches!(self.view, ViewId::Plan(..));
+        let old_graphics = key.as_ref().map(|k| self.project.graphics_of(k)).unwrap_or_default();
+        let mut graphics = old_graphics.clone();
+        let templates: Vec<String> = self.project.templates.iter().map(|t| t.name.clone()).collect();
+        let mut template = None;
         egui::Window::new(tr("Visibility/Graphics", "가시성/그래픽"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_pos([360.0, 120.0])
             .show(ctx, |ui| {
-                egui::Grid::new("visibility").num_columns(3).show(ui, |ui| {
+                egui::Grid::new("visibility").num_columns(if plan { 5 } else { 3 }).show(ui, |ui| {
                     ui.label(tr("Category", "분류"));
                     ui.label(tr("All views", "모든 뷰"));
                     ui.label(tr("This view", "이 뷰"));
+                    if plan {
+                        ui.label(tr("Line color", "선 색상"));
+                        ui.label(tr("Line weight", "선 두께"));
+                    }
                     ui.end_row();
                     for (i, category) in CATEGORIES.into_iter().enumerate() {
                         ui.label(category.label());
@@ -290,17 +308,78 @@ impl App {
                         if ui.add_enabled(key.is_some(), egui::Checkbox::new(&mut here, "")).changed() {
                             view.hidden ^= 1 << i;
                         }
+                        if plan {
+                            let mut style = graphics.line(category);
+                            ui.horizontal(|ui| {
+                                let mut custom = style.color.is_some();
+                                if ui.checkbox(&mut custom, tr("Custom", "지정")).changed() {
+                                    style.color = custom.then_some([255, 159, 10]);
+                                }
+                                if let Some(color) = &mut style.color {
+                                    ui.color_edit_button_srgb(color);
+                                }
+                            });
+                            let mut weight = style.weight.unwrap_or(1.0);
+                            if ui.add(egui::DragValue::new(&mut weight).range(0.5..=5.0).speed(0.05).prefix("×")).changed() {
+                                style.weight = (weight != 1.0).then_some(weight);
+                            }
+                            graphics.set_line(style);
+                        }
                         ui.end_row();
                     }
                 });
+                if plan {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Detail level", "상세 수준"));
+                        ui.selectable_value(&mut graphics.detail, Detail::Coarse, tr("Coarse", "낮음"));
+                        ui.selectable_value(&mut graphics.detail, Detail::Fine, tr("Fine", "높음"));
+                    });
+                }
+                ui.separator();
+                ui.label(tr("View templates", "뷰 템플릿"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.template_name).desired_width(160.0).hint_text(tr("Name", "이름")));
+                    let ready = key.is_some() && !self.template_name.trim().is_empty();
+                    if ui.add_enabled(ready, egui::Button::new(tr("Save this view", "이 뷰 저장"))).clicked() {
+                        template = Some(TemplateAction::Save(self.template_name.clone()));
+                    }
+                });
+                for name in &templates {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        if ui.add_enabled(key.is_some(), egui::Button::new(tr("Apply", "적용"))).clicked() {
+                            template = Some(TemplateAction::Apply(name.clone()));
+                        }
+                        if ui.button(tr("Apply to all plans", "모든 평면에 적용")).clicked() {
+                            template = Some(TemplateAction::AllPlans(name.clone()));
+                        }
+                        if ui.button(tr("Delete", "삭제")).clicked() {
+                            template = Some(TemplateAction::Delete(name.clone()));
+                        }
+                    });
+                }
             });
         if off != self.project.hidden_categories {
             self.edit(|p| p.hidden_categories = off);
         }
         if view != old {
-            if let Some(key) = key {
-                self.edit(|p| p.view_settings.insert(key, view));
+            if let Some(key) = &key {
+                self.edit(|p| p.view_settings.insert(key.clone(), view));
             }
+        }
+        if graphics != old_graphics {
+            if let Some(key) = &key {
+                self.edit(|p| p.set_graphics(key, graphics));
+            }
+        }
+        if let Some(action) = template {
+            self.edit(|p| match (action, &key) {
+                (TemplateAction::Save(name), Some(key)) => p.save_template(key, &name),
+                (TemplateAction::Apply(name), Some(key)) => p.apply_template(&name, key),
+                (TemplateAction::AllPlans(name), _) => p.plan_keys().iter().for_each(|k| p.apply_template(&name, k)),
+                (TemplateAction::Delete(name), _) => p.templates.retain(|t| t.name != name),
+                _ => {}
+            });
         }
         self.visibility_open = open;
     }
