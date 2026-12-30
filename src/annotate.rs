@@ -20,8 +20,12 @@ pub fn room_boundary(p: &Project, level: u64, at: DVec2) -> Option<Vec<DVec2>> {
         for (i, s) in stations.windows(2).enumerate() {
             let (mut a, mut b) = (w.point(s[0]), w.point(s[1]));
             let dir = (b - a).normalize_or_zero();
-            if i == 0 { a -= dir * REACH; }
-            if i + 2 == stations.len() { b += dir * REACH; }
+            if i == 0 {
+                a -= dir * REACH;
+            }
+            if i + 2 == stations.len() {
+                b += dir * REACH;
+            }
             lines.push((a, b, w.half));
         }
     }
@@ -89,14 +93,27 @@ pub fn room_boundary(p: &Project, level: u64, at: DVec2) -> Option<Vec<DVec2>> {
         path.push((from, half));
         let incoming = (nodes[to] - nodes[from]).to_angle();
         // 가장 크게 왼쪽으로 꺾는 변 (되돌아가기는 마지막 선택)
-        let next = edges.iter().filter_map(|e| if e.0 == to { Some(e.1) } else if e.1 == to { Some(e.0) } else { None }).max_by(|&x, &y| {
-            let turn = |n: usize| {
-                if n == from { return -10.0; }
-                let a = (nodes[n] - nodes[to]).to_angle() - incoming;
-                (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
-            };
-            turn(x).total_cmp(&turn(y))
-        })?;
+        let next = edges
+            .iter()
+            .filter_map(|e| {
+                if e.0 == to {
+                    Some(e.1)
+                } else if e.1 == to {
+                    Some(e.0)
+                } else {
+                    None
+                }
+            })
+            .max_by(|&x, &y| {
+                let turn = |n: usize| {
+                    if n == from {
+                        return -10.0;
+                    }
+                    let a = (nodes[n] - nodes[to]).to_angle() - incoming;
+                    (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+                };
+                turn(x).total_cmp(&turn(y))
+            })?;
         (from, to) = (to, next);
         if (from, to) == (first, second) {
             break;
@@ -107,16 +124,20 @@ pub fn room_boundary(p: &Project, level: u64, at: DVec2) -> Option<Vec<DVec2>> {
     }
     // 각 변을 반두께만큼 안으로 옮기고 모서리를 다시 구한다.
     let n = path.len();
-    let shifted: Vec<(DVec2, DVec2)> = (0..n).map(|i| {
-        let (a, b) = (nodes[path[i].0], nodes[path[(i + 1) % n].0]);
-        let dir = (b - a).normalize_or_zero();
-        (a + dir.perp() * path[i].1, dir)
-    }).collect();
-    let corners: Vec<DVec2> = (0..n).map(|i| {
-        let ((a, d), (c, f)) = (shifted[(i + n - 1) % n], shifted[i]);
-        let det = d.perp_dot(f);
-        if det.abs() < 1e-3 { c } else { a + d * ((c - a).perp_dot(f) / det) }
-    }).collect();
+    let shifted: Vec<(DVec2, DVec2)> = (0..n)
+        .map(|i| {
+            let (a, b) = (nodes[path[i].0], nodes[path[(i + 1) % n].0]);
+            let dir = (b - a).normalize_or_zero();
+            (a + dir.perp() * path[i].1, dir)
+        })
+        .collect();
+    let corners: Vec<DVec2> = (0..n)
+        .map(|i| {
+            let ((a, d), (c, f)) = (shifted[(i + n - 1) % n], shifted[i]);
+            let det = d.perp_dot(f);
+            if det.abs() < 1e-3 { c } else { a + d * ((c - a).perp_dot(f) / det) }
+        })
+        .collect();
     (polygon_area(&corners) > 1.0 && point_in_polygon(at, &corners)).then_some(corners)
 }
 
@@ -136,8 +157,15 @@ pub fn plan_dxf(p: &Project, level: u64) -> String {
             continue;
         }
         let layer = match s.category {
-            Category::Wall => "A-WALL", Category::Door => "A-DOOR", Category::Window => "A-GLAZ", Category::Floor => "A-FLOR",
-            Category::Column => "A-COLS", Category::Stair => "A-STRS", Category::Railing => "A-RAIL", Category::Ceiling => "A-CLNG", _ => "A-FURN",
+            Category::Wall => "A-WALL",
+            Category::Door => "A-DOOR",
+            Category::Window => "A-GLAZ",
+            Category::Floor => "A-FLOR",
+            Category::Column => "A-COLS",
+            Category::Stair => "A-STRS",
+            Category::Railing => "A-RAIL",
+            Category::Ceiling => "A-CLNG",
+            _ => "A-FURN",
         };
         for i in 0..s.poly.len() {
             line(&mut out, layer, s.poly[i], s.poly[(i + 1) % s.poly.len()]);

@@ -1,42 +1,42 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod curve;
-mod editor;
-mod family;
-mod i18n;
-mod model;
-mod terrain;
-mod theme;
-mod docs;
-mod dxf;
-mod feel;
-mod schedule;
-mod settings;
-mod roof;
 mod annotate;
-mod modify;
 mod clip;
 mod commands;
+mod curve;
+mod docs;
+mod dxf;
+mod editor;
+mod family;
+mod feel;
 mod group;
 mod handles;
+mod hole;
+mod i18n;
 mod ifc;
 mod ifc_import;
+mod model;
+mod modify;
 mod render;
-mod hole;
+mod roof;
+mod schedule;
+mod settings;
 mod sheet;
+mod terrain;
+mod theme;
 mod view;
 
 use crate::i18n::{tr, trf};
 use curve::Curve;
 use editor::Editor;
-use terrain::{Brush, Terrain};
-use family::{Family, FamilyCategory};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use eframe::egui_wgpu;
+use family::{Family, FamilyCategory};
 use glam::{DVec2, DVec3};
 use model::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use terrain::{Brush, Terrain};
 use view::{Camera2D, Camera3D};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -44,7 +44,9 @@ const FONT: &[u8] = include_bytes!("../assets/NanumGothic-Regular.ttf");
 const WARMUP_SECS: f64 = 1.0;
 const MEASURE_SECS: f64 = 4.0;
 const CUT_HEIGHT: f64 = 1200.0;
-fn elevation_names() -> [&'static str; 4] { [tr("South", "남쪽 입면"), tr("East", "동쪽 입면"), tr("North", "북쪽 입면"), tr("West", "서쪽 입면")] }
+fn elevation_names() -> [&'static str; 4] {
+    [tr("South", "남쪽 입면"), tr("East", "동쪽 입면"), tr("North", "북쪽 입면"), tr("West", "서쪽 입면")]
+}
 // 다크 모드 색상
 use theme::ACCENT as BLUE;
 
@@ -119,11 +121,25 @@ fn sample_project() -> Project {
     p.name = "Sample House".into();
     let (l1, l2) = (p.levels[0].id, p.levels[1].id);
     let ty = |p: &Project, c| p.types_of(c).next().unwrap().id;
-    let (wall, door, window, floor, roof) = (ty(&p, Category::Wall), ty(&p, Category::Door), ty(&p, Category::Window), ty(&p, Category::Floor), ty(&p, Category::Roof));
+    let (wall, door, window, floor, roof) =
+        (ty(&p, Category::Wall), ty(&p, Category::Door), ty(&p, Category::Window), ty(&p, Category::Floor), ty(&p, Category::Roof));
     let pts = [DVec2::new(-4000.0, -3000.0), DVec2::new(-4000.0, 3000.0), DVec2::new(4000.0, 3000.0), DVec2::new(4000.0, -3000.0)];
-    let walls: Vec<u64> = (0..4).map(|i| p.add(wall, Kind::Wall {
-        a: pts[i], b: pts[(i + 1) % 4], location: LocationLine::Center, base: l1, base_offset: 0.0,
-        top: WallTop::Level { level: l2, offset: 0.0 }, bulge: 0.0 })).collect();
+    let walls: Vec<u64> = (0..4)
+        .map(|i| {
+            p.add(
+                wall,
+                Kind::Wall {
+                    a: pts[i],
+                    b: pts[(i + 1) % 4],
+                    location: LocationLine::Center,
+                    base: l1,
+                    base_offset: 0.0,
+                    top: WallTop::Level { level: l2, offset: 0.0 },
+                    bulge: 0.0,
+                },
+            )
+        })
+        .collect();
     p.add(door, Kind::Opening { host: walls[3], along: 2500.0, sill: 0.0, flip: true, hand: false });
     for (host, along) in [(walls[3], 6000.0), (walls[1], 2000.0), (walls[1], 6000.0), (walls[2], 3000.0)] {
         p.add(window, Kind::Opening { host, along, sill: 900.0, flip: false, hand: false });
@@ -148,7 +164,10 @@ fn model_checks() -> Vec<Check> {
     let mut with_family = Project::new();
     let family = with_family.load_family(&Family::template(FamilyCategory::Window));
     vec![
-        Check { name: tr("Family (.gfa) load", "패밀리(.gfa) 로드"), result: family.map(|_| trf!("{} types", "유형 {}개", with_family.types.iter().filter(|t| t.source != 0).count())) },
+        Check {
+            name: tr("Family (.gfa) load", "패밀리(.gfa) 로드"),
+            result: family.map(|_| trf!("{} types", "유형 {}개", with_family.types.iter().filter(|t| t.source != 0).count())),
+        },
         Check {
             name: tr("Project file (.gtl)", "프로젝트 파일(.gtl)"),
             result: match file {
@@ -159,7 +178,11 @@ fn model_checks() -> Vec<Check> {
         },
         Check {
             name: tr("Wall joins and openings", "벽 결합과 문·창 구멍"),
-            result: if (volume - expected).abs() < 1000.0 { Ok(tr("Volume matches", "부피 일치").into()) } else { Err(trf!("Volume {volume:.0}, expected {expected:.0}", "부피 {volume:.0}, 기준 {expected:.0}")) },
+            result: if (volume - expected).abs() < 1000.0 {
+                Ok(tr("Volume matches", "부피 일치").into())
+            } else {
+                Err(trf!("Volume {volume:.0}, expected {expected:.0}", "부피 {volume:.0}, 기준 {expected:.0}"))
+            },
         },
     ]
 }
@@ -167,48 +190,203 @@ fn model_checks() -> Vec<Check> {
 // ---------------------------------------------------------------- 상태
 
 #[derive(Clone, Copy, PartialEq)]
-enum ViewId { Plan(u64, u64), ThreeD, Elevation(usize), Section(u64), Schedule(Category), RoomSchedule, Takeoff, Sheet(u64) }
+enum ViewId {
+    Plan(u64, u64),
+    ThreeD,
+    Elevation(usize),
+    Section(u64),
+    Schedule(Category),
+    RoomSchedule,
+    Takeoff,
+    Sheet(u64),
+}
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Wall, Door, Window, Floor, Ceiling, Roof, Component, Pad, Sculpt, Grid, Section, Column, Stair, Railing, Dimension, Room, Move, Copy, Rotate, Mirror, Array, Trim, Split, Offset, Align, Match, Paste, Text, Measure, Opening, DetailLine, RefPlane, Spot, Extend, AngleDim, RadiusDim, FilledRegion, Cloud }
+enum Tool {
+    Select,
+    Wall,
+    Door,
+    Window,
+    Floor,
+    Ceiling,
+    Roof,
+    Component,
+    Pad,
+    Sculpt,
+    Grid,
+    Section,
+    Column,
+    Stair,
+    Railing,
+    Dimension,
+    Room,
+    Move,
+    Copy,
+    Rotate,
+    Mirror,
+    Array,
+    Trim,
+    Split,
+    Offset,
+    Align,
+    Match,
+    Paste,
+    Text,
+    Measure,
+    Opening,
+    DetailLine,
+    RefPlane,
+    Spot,
+    Extend,
+    AngleDim,
+    RadiusDim,
+    FilledRegion,
+    Cloud,
+}
 
 impl Tool {
     fn label(self) -> &'static str {
         match self {
-            Self::Align => tr("Align (AL)", "정렬 (AL)"), Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
+            Self::Align => tr("Align (AL)", "정렬 (AL)"),
+            Self::Match => tr("Match Type (MA)", "유형 일치 (MA)"),
             Self::Paste => tr("Paste", "붙여넣기"),
             Self::Opening => tr("Floor Opening (SO)", "바닥 개구부 (SO)"),
-            Self::AngleDim => tr("Angular Dimension", "각도 치수"), Self::RadiusDim => tr("Radial Dimension", "반지름 치수"),
-            Self::FilledRegion => tr("Filled Region", "채워진 영역"), Self::Cloud => tr("Revision Cloud", "구름형 수정기호"),
+            Self::AngleDim => tr("Angular Dimension", "각도 치수"),
+            Self::RadiusDim => tr("Radial Dimension", "반지름 치수"),
+            Self::FilledRegion => tr("Filled Region", "채워진 영역"),
+            Self::Cloud => tr("Revision Cloud", "구름형 수정기호"),
             Self::Extend => tr("Trim/Extend Single (ET)", "단일 연장/자르기 (ET)"),
-            Self::DetailLine => tr("Detail Line (DL)", "상세선 (DL)"), Self::RefPlane => tr("Reference Plane (RP)", "참조 평면 (RP)"), Self::Spot => tr("Spot Elevation (EL)", "지정점 표고 (EL)"),
-            Self::Text => tr("Text (TX)", "문자 (TX)"), Self::Measure => tr("Measure (ME)", "측정 (ME)"),
-            Self::Select => tr("Select (MD)", "선택 (MD)"), Self::Wall => tr("Wall (WA)", "벽 (WA)"), Self::Door => tr("Door (DR)", "문 (DR)"), Self::Window => tr("Window (WN)", "창 (WN)"),
-            Self::Floor => tr("Floor (SB)", "바닥 (SB)"), Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"), Self::Roof => tr("Roof (RF)", "지붕 (RF)"), Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"), Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
-            Self::Component => tr("Component (CM)", "구성요소 (CM)"), Self::Column => tr("Column (CL)", "기둥 (CL)"), Self::Stair => tr("Stair (ST)", "계단 (ST)"), Self::Railing => tr("Railing (RL)", "난간 (RL)"), Self::Grid => tr("Grid (GR)", "그리드 (GR)"), Self::Section => tr("Section", "단면"), Self::Dimension => tr("Dimension (DI)", "치수 (DI)"), Self::Room => tr("Room (RM)", "룸 (RM)"),
-            Self::Move => tr("Move (MV)", "이동 (MV)"), Self::Copy => tr("Copy (CO)", "복사 (CO)"), Self::Rotate => tr("Rotate (RO)", "회전 (RO)"), Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"), Self::Array => tr("Array (AR)", "배열 (AR)"),
-            Self::Trim => tr("Trim to Corner (TR)", "모서리 정리 (TR)"), Self::Split => tr("Split (SL)", "분할 (SL)"), Self::Offset => tr("Offset (OF)", "간격띄우기 (OF)"),
+            Self::DetailLine => tr("Detail Line (DL)", "상세선 (DL)"),
+            Self::RefPlane => tr("Reference Plane (RP)", "참조 평면 (RP)"),
+            Self::Spot => tr("Spot Elevation (EL)", "지정점 표고 (EL)"),
+            Self::Text => tr("Text (TX)", "문자 (TX)"),
+            Self::Measure => tr("Measure (ME)", "측정 (ME)"),
+            Self::Select => tr("Select (MD)", "선택 (MD)"),
+            Self::Wall => tr("Wall (WA)", "벽 (WA)"),
+            Self::Door => tr("Door (DR)", "문 (DR)"),
+            Self::Window => tr("Window (WN)", "창 (WN)"),
+            Self::Floor => tr("Floor (SB)", "바닥 (SB)"),
+            Self::Ceiling => tr("Ceiling (CG)", "천장 (CG)"),
+            Self::Roof => tr("Roof (RF)", "지붕 (RF)"),
+            Self::Pad => tr("Building Pad (BP)", "건물 패드 (BP)"),
+            Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
+            Self::Component => tr("Component (CM)", "구성요소 (CM)"),
+            Self::Column => tr("Column (CL)", "기둥 (CL)"),
+            Self::Stair => tr("Stair (ST)", "계단 (ST)"),
+            Self::Railing => tr("Railing (RL)", "난간 (RL)"),
+            Self::Grid => tr("Grid (GR)", "그리드 (GR)"),
+            Self::Section => tr("Section", "단면"),
+            Self::Dimension => tr("Dimension (DI)", "치수 (DI)"),
+            Self::Room => tr("Room (RM)", "룸 (RM)"),
+            Self::Move => tr("Move (MV)", "이동 (MV)"),
+            Self::Copy => tr("Copy (CO)", "복사 (CO)"),
+            Self::Rotate => tr("Rotate (RO)", "회전 (RO)"),
+            Self::Mirror => tr("Mirror (MM)", "대칭 (MM)"),
+            Self::Array => tr("Array (AR)", "배열 (AR)"),
+            Self::Trim => tr("Trim to Corner (TR)", "모서리 정리 (TR)"),
+            Self::Split => tr("Split (SL)", "분할 (SL)"),
+            Self::Offset => tr("Offset (OF)", "간격띄우기 (OF)"),
         }
     }
     fn category(self) -> Option<Category> {
         match self {
-            Self::Wall => Some(Category::Wall), Self::Door => Some(Category::Door), Self::Window => Some(Category::Window),
-            Self::Floor => Some(Category::Floor), Self::Ceiling => Some(Category::Ceiling), Self::Roof => Some(Category::Roof), Self::Component => Some(Category::Component), Self::Pad => Some(Category::Pad), Self::Column => Some(Category::Column), Self::Stair => Some(Category::Stair), Self::Railing => Some(Category::Railing), _ => None,
+            Self::Wall => Some(Category::Wall),
+            Self::Door => Some(Category::Door),
+            Self::Window => Some(Category::Window),
+            Self::Floor => Some(Category::Floor),
+            Self::Ceiling => Some(Category::Ceiling),
+            Self::Roof => Some(Category::Roof),
+            Self::Component => Some(Category::Component),
+            Self::Pad => Some(Category::Pad),
+            Self::Column => Some(Category::Column),
+            Self::Stair => Some(Category::Stair),
+            Self::Railing => Some(Category::Railing),
+            _ => None,
         }
     }
 }
 
 /// 리본 탭
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Architecture, Site, View, Family, Modify }
+enum Tab {
+    Architecture,
+    Site,
+    View,
+    Family,
+    Modify,
+}
 
 /// 벽·바닥·지붕을 그리는 방법
 #[derive(Clone, Copy, PartialEq)]
-enum DrawMode { Line, Arc, Circle }
+enum DrawMode {
+    Line,
+    Arc,
+    Circle,
+}
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style), SelectPrevious, HideCategory, IsolateCategory, HideCategoryInView, ZoomOut, ZoomPrevious, RevealHidden, UnhideElement }
+enum Action {
+    New,
+    ImportDxf,
+    NewSheet,
+    Sample,
+    ExportDxf,
+    ExportObj,
+    ExportIfc,
+    ImportIfc,
+    Render,
+    Options,
+    Recover,
+    Open,
+    Save,
+    SaveAs,
+    Undo,
+    Redo,
+    Delete,
+    SetTool(Tool),
+    AddLevel,
+    Fit,
+    OpenView(ViewId),
+    Finish,
+    Cancel,
+    EditFamily,
+    LoadFamily,
+    MakeTerrain,
+    Hide,
+    Isolate,
+    Unhide,
+    Pin,
+    Unpin,
+    Copy,
+    PasteStart,
+    PasteLevel(u64),
+    ToggleTags,
+    Group,
+    Ungroup,
+    SelectAll,
+    CreateSimilar,
+    Visibility,
+    Purge,
+    EditInstanceFamily,
+    Nudge(i8, i8, bool),
+    ZoomRegion,
+    SelectionBox,
+    ViewStyle(Style),
+    SelectPrevious,
+    HideCategory,
+    IsolateCategory,
+    HideCategoryInView,
+    ZoomOut,
+    ZoomPrevious,
+    RevealHidden,
+    UnhideElement,
+}
 
-struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
+struct Measure {
+    started: Instant,
+    from: Option<Instant>,
+    frames: u32,
+    done: bool,
+}
 
 struct App {
     chain: Option<DVec2>,
@@ -425,16 +603,25 @@ impl App {
         }
         if tool == Tool::Component {
             if self.project.types_of(Category::Component).next().is_none() {
-                self.message = tr("Use 'Load Family' or 'Load into Project' first", "먼저 '패밀리 로드' 또는 패밀리 편집기의 '프로젝트에 로드'를 사용하십시오").into();
+                self.message = tr(
+                    "Use 'Load Family' or 'Load into Project' first",
+                    "먼저 '패밀리 로드' 또는 패밀리 편집기의 '프로젝트에 로드'를 사용하십시오",
+                )
+                .into();
                 return;
             }
             if self.project.ty(self.chosen[Category::Component as usize]).is_none() {
                 self.reset_types();
             }
         }
-        if let Some(c) = tool.category().filter(|c| matches!(c, Category::Wall | Category::Pad | Category::Column | Category::Stair | Category::Railing | Category::Ceiling)) {
+        if let Some(c) = tool.category().filter(|c| {
+            matches!(c, Category::Wall | Category::Pad | Category::Column | Category::Stair | Category::Railing | Category::Ceiling)
+        }) {
             // 이전 버전에서 저장한 프로젝트에는 없는 유형이 있다.
-            if self.project.types_of(c).next().is_none() || (c == Category::Wall && !self.project.types_of(c).any(|t| t.family == CURTAIN)) || (c == Category::Stair && !self.project.types_of(c).any(|t| t.family == RAMP)) {
+            if self.project.types_of(c).next().is_none()
+                || (c == Category::Wall && !self.project.types_of(c).any(|t| t.family == CURTAIN))
+                || (c == Category::Stair && !self.project.types_of(c).any(|t| t.family == RAMP))
+            {
                 self.edit(Project::ensure_types);
                 self.reset_types();
             }
@@ -457,7 +644,24 @@ impl App {
             let level = self.project.levels[0].id;
             self.open_view(ViewId::Plan(level, 0));
         }
-        if tool.category().is_some() || matches!(tool, Tool::Grid | Tool::Section | Tool::Dimension | Tool::AngleDim | Tool::RadiusDim | Tool::Room | Tool::Text | Tool::Measure | Tool::DetailLine | Tool::RefPlane | Tool::Spot | Tool::FilledRegion | Tool::Cloud) {
+        if tool.category().is_some()
+            || matches!(
+                tool,
+                Tool::Grid
+                    | Tool::Section
+                    | Tool::Dimension
+                    | Tool::AngleDim
+                    | Tool::RadiusDim
+                    | Tool::Room
+                    | Tool::Text
+                    | Tool::Measure
+                    | Tool::DetailLine
+                    | Tool::RefPlane
+                    | Tool::Spot
+                    | Tool::FilledRegion
+                    | Tool::Cloud
+            )
+        {
             self.selection.clear();
         }
         self.tool = tool;
@@ -503,7 +707,10 @@ impl App {
     fn save(&mut self, choose: bool) -> bool {
         let path = match (&self.path, choose) {
             (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new().add_filter(tr("Giteul Project", "기틀 프로젝트"), &["gtl"]).set_file_name("New Project.gtl").save_file(),
+            _ => rfd::FileDialog::new()
+                .add_filter(tr("Giteul Project", "기틀 프로젝트"), &["gtl"])
+                .set_file_name("New Project.gtl")
+                .save_file(),
         };
         let Some(path) = path else { return false };
         let path = path.with_extension("gtl");
@@ -552,13 +759,19 @@ impl App {
                 }
             }
             Action::ImportDxf => {
-                let level = match self.view { ViewId::Plan(l, _) => l, _ => self.project.levels[0].id };
+                let level = match self.view {
+                    ViewId::Plan(l, _) => l,
+                    _ => self.project.levels[0].id,
+                };
                 if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf", "DXF"]).pick_file() {
                     self.import_dxf(level, &path);
                 }
             }
             Action::ExportDxf => {
-                let level = match self.view { ViewId::Plan(l, _) => l, _ => self.project.levels[0].id };
+                let level = match self.view {
+                    ViewId::Plan(l, _) => l,
+                    _ => self.project.levels[0].id,
+                };
                 if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).set_file_name("plan.dxf").save_file() {
                     self.message = match std::fs::write(&path, annotate::plan_dxf(&self.project, level)) {
                         Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
@@ -597,7 +810,8 @@ impl App {
             }
             Action::Open => {
                 if self.confirm_discard() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter(tr("Giteul Project", "기틀 프로젝트"), &["gtl"]).pick_file() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter(tr("Giteul Project", "기틀 프로젝트"), &["gtl"]).pick_file()
+                    {
                         self.open_path(path);
                     }
                 }
@@ -618,7 +832,7 @@ impl App {
                 self.selection.retain(|id| project.has(*id));
                 self.drop_missing_views();
                 self.points.clear();
-        self.arc_end = None;
+                self.arc_end = None;
             }
             Action::Hide => {
                 self.hidden.extend(std::mem::take(&mut self.selection));
@@ -626,13 +840,28 @@ impl App {
             Action::Isolate => {
                 if !self.selection.is_empty() {
                     let p = &self.project;
-                    let all = p.elements.iter().map(|e| e.id).chain(p.grids.iter().map(|g| g.id)).chain(p.sections.iter().map(|x| x.id))
-                        .chain(p.dimensions.iter().map(|d| d.id)).chain(p.rooms.iter().map(|r| r.id)).chain(p.notes.iter().map(|n| n.id)).chain(p.lines.iter().map(|l| l.id)).chain(p.spots.iter().map(|s| s.id)).chain(p.regions.iter().map(|r| r.id));
+                    let all = p
+                        .elements
+                        .iter()
+                        .map(|e| e.id)
+                        .chain(p.grids.iter().map(|g| g.id))
+                        .chain(p.sections.iter().map(|x| x.id))
+                        .chain(p.dimensions.iter().map(|d| d.id))
+                        .chain(p.rooms.iter().map(|r| r.id))
+                        .chain(p.notes.iter().map(|n| n.id))
+                        .chain(p.lines.iter().map(|l| l.id))
+                        .chain(p.spots.iter().map(|s| s.id))
+                        .chain(p.regions.iter().map(|r| r.id));
                     // 고른 문·창의 벽과 고른 벽의 문·창도 함께 남긴다.
-                    let keep = |id: u64| self.selection.contains(&id) || p.elements.iter().any(|e| match e.kind {
-                        Kind::Opening { host, .. } => (e.id == id && self.selection.contains(&host)) || (host == id && self.selection.contains(&e.id)),
-                        _ => false,
-                    });
+                    let keep = |id: u64| {
+                        self.selection.contains(&id)
+                            || p.elements.iter().any(|e| match e.kind {
+                                Kind::Opening { host, .. } => {
+                                    (e.id == id && self.selection.contains(&host)) || (host == id && self.selection.contains(&e.id))
+                                }
+                                _ => false,
+                            })
+                    };
                     self.hidden = all.filter(|id| !keep(*id)).collect();
                 }
             }
@@ -657,17 +886,24 @@ impl App {
                 }
             }
             Action::ImportIfc => {
-                let level = match self.view { ViewId::Plan(l, _) => l, _ => self.project.levels[0].id };
+                let level = match self.view {
+                    ViewId::Plan(l, _) => l,
+                    _ => self.project.levels[0].id,
+                };
                 if let Some(path) = rfd::FileDialog::new().add_filter("IFC", &["ifc", "IFC"]).pick_file() {
                     let name = path.file_name().map_or_else(|| "IFC".into(), |n| n.to_string_lossy().into_owned());
-                    let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| ifc_import::parse(&String::from_utf8_lossy(&bytes)));
+                    let read = std::fs::read(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| ifc_import::parse(&String::from_utf8_lossy(&bytes)));
                     match read {
                         Ok(mesh) => {
                             let count = mesh.len();
                             let lines = ifc_import::plan_lines(&mesh);
                             self.edit(|p| {
                                 p.add_underlay(level, name, lines, vec![]);
-                                if let Some(u) = p.underlays.last_mut() { u.mesh = mesh; }
+                                if let Some(u) = p.underlays.last_mut() {
+                                    u.mesh = mesh;
+                                }
                             });
                             self.message = trf!("Linked IFC: {count} triangles", "IFC 링크: 삼각형 {count}개");
                         }
@@ -697,7 +933,11 @@ impl App {
                 let (ids, pin) = (self.selection.clone(), matches!(action, Action::Pin));
                 self.edit(|p| {
                     for id in ids {
-                        if pin { p.pinned.insert(id); } else { p.pinned.remove(&id); }
+                        if pin {
+                            p.pinned.insert(id);
+                        } else {
+                            p.pinned.remove(&id);
+                        }
                     }
                 });
             }
@@ -817,7 +1057,7 @@ impl App {
                     self.selection.clear();
                 } else {
                     self.points.clear();
-        self.arc_end = None;
+                    self.arc_end = None;
                 }
                 self.typed.clear();
                 self.dim_edit = None;
@@ -920,7 +1160,9 @@ impl App {
             (h, _) => WallTop::Unconnected(h.unwrap_or(3000.0)),
         };
         let location = self.location;
-        self.edit(|pr| pr.add(type_id, Kind::Wall { a: curve.a, b: curve.b, location, base: level, base_offset: 0.0, top, bulge: curve.bulge }));
+        self.edit(|pr| {
+            pr.add(type_id, Kind::Wall { a: curve.a, b: curve.b, location, base: level, base_offset: 0.0, top, bulge: curve.bulge })
+        });
     }
 
     /// 평면에서 점 하나를 확정했을 때
@@ -1051,7 +1293,7 @@ impl App {
                     if a.distance(p) >= 10.0 {
                         self.edit(|pr| pr.add_grid(a, p));
                         self.points.clear();
-        self.arc_end = None;
+                        self.arc_end = None;
                     }
                 } else {
                     self.points.push(p);
@@ -1072,7 +1314,15 @@ impl App {
                 // 치수선을 놓은 뒤에는 다음 점을 클릭할 때마다 같은 줄에 치수를 잇는다.
                 1 if self.chain.is_some() => {
                     let (a, place) = (self.points[0], self.chain.unwrap_or(p));
-                    let axis = self.project.dimensions.last().map_or(p - a, |d| { let (x, y) = d.line(); y - x }).normalize_or(DVec2::X);
+                    let axis = self
+                        .project
+                        .dimensions
+                        .last()
+                        .map_or(p - a, |d| {
+                            let (x, y) = d.line();
+                            y - x
+                        })
+                        .normalize_or(DVec2::X);
                     // 앞 치수와 같은 방향의 길이를 잰다.
                     let b = a + axis * (p - a).dot(axis);
                     if a.distance(b) >= 1.0 {
@@ -1148,7 +1398,16 @@ impl App {
                         let (center, on) = (c.center(), c.point(c.project(p).0));
                         self.edit(|pr| {
                             let id = pr.take_id();
-                            pr.dimensions.push(Dimension { id, level, a: center, b: on, place: on, anchors: [None; 2], kind: 1, vertex: DVec2::ZERO });
+                            pr.dimensions.push(Dimension {
+                                id,
+                                level,
+                                a: center,
+                                b: on,
+                                place: on,
+                                anchors: [None; 2],
+                                kind: 1,
+                                vertex: DVec2::ZERO,
+                            });
                         });
                     }
                     None => self.message = tr("Click a curved wall", "곡선 벽을 클릭하십시오").into(),
@@ -1358,7 +1617,11 @@ impl App {
                     ends.extend([*a, *b]);
                     mids.push(c.point(c.length() / 2.0));
                 }
-                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
+                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. }
+                    if *l == level =>
+                {
+                    ends.extend(points.iter().copied())
+                }
                 Kind::Component { level: l, position, .. } | Kind::Column { level: l, position, .. } if *l == level => ends.push(*position),
                 Kind::Stair { level: l, start, .. } if *l == level => ends.push(*start),
                 Kind::Railing { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
@@ -1382,14 +1645,26 @@ impl App {
         }
         ends.extend(self.project.underlays.iter().filter(|u| u.level == level).flat_map(|u| u.lines.iter().flatten().copied()));
         ends.extend(self.points.iter().copied());
-        if !self.settings.snap_end { ends.clear(); }
-        if !self.settings.snap_mid { mids.clear(); }
+        if !self.settings.snap_end {
+            ends.clear();
+        }
+        if !self.settings.snap_mid {
+            mids.clear();
+        }
         for (list, name) in [(ends, tr("Endpoint", "끝점")), (mids, tr("Midpoint", "중간점"))] {
             if let Some(p) = list.into_iter().filter(|p| p.distance(raw) < tol).min_by(|a, b| a.distance(raw).total_cmp(&b.distance(raw))) {
                 return (p, name);
             }
         }
-        let step = if !self.settings.snap_grid { 1.0 } else if scale > 0.5 { 10.0 } else if scale > 0.03 { 100.0 } else { 500.0 };
+        let step = if !self.settings.snap_grid {
+            1.0
+        } else if scale > 0.5 {
+            10.0
+        } else if scale > 0.03 {
+            100.0
+        } else {
+            500.0
+        };
         if let Some(&from) = self.points.last().filter(|_| self.settings.snap_ortho || shift) {
             let d = raw - from;
             let quarter = std::f64::consts::FRAC_PI_4;
@@ -1409,14 +1684,19 @@ impl App {
     /// p 가까이에 있는 벽의 중심선
     fn centerline_at(&self, level: u64, p: DVec2, tol: f64) -> Option<curve::Curve> {
         let elevation = self.project.level(level)?.elevation;
-        self.project.elements.iter().filter_map(|e| match e.kind {
-            Kind::Wall { a, b, bulge, .. } if !self.hidden.contains(&e.id) && self.visible_wall(e.id, elevation) => {
-                let c = curve::Curve { a, b, bulge };
-                let distance = c.project(p).1;
-                (distance <= self.project.wall_shape(e.id)?.half + tol).then_some((c, distance))
-            }
-            _ => None,
-        }).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0)
+        self.project
+            .elements
+            .iter()
+            .filter_map(|e| match e.kind {
+                Kind::Wall { a, b, bulge, .. } if !self.hidden.contains(&e.id) && self.visible_wall(e.id, elevation) => {
+                    let c = curve::Curve { a, b, bulge };
+                    let distance = c.project(p).1;
+                    (distance <= self.project.wall_shape(e.id)?.half + tol).then_some((c, distance))
+                }
+                _ => None,
+            })
+            .min_by(|x, y| x.1.total_cmp(&y.1))
+            .map(|x| x.0)
     }
 
     fn hit(&self, level: u64, p: DVec2, tol: f64) -> Option<u64> {
@@ -1436,7 +1716,9 @@ impl App {
         let mut prisms = self.project.prisms();
         prisms.retain(|s| !self.hidden.contains(&s.owner));
         for e in &self.project.elements {
-            if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level) && prisms.iter().any(|s| s.owner == e.id && point_in_polygon(p, &s.poly)) {
+            if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level)
+                && prisms.iter().any(|s| s.owner == e.id && point_in_polygon(p, &s.poly))
+            {
                 return Some(e.id);
             }
         }
@@ -1452,22 +1734,39 @@ impl App {
         if let Some(g) = self.project.grids.iter().find(|g| !self.hidden.contains(&g.id) && segment_distance(p, g.a, g.b) < tol) {
             return Some(g.id);
         }
-        if let Some(d) = self.project.dimensions.iter().find(|d| !self.hidden.contains(&d.id) && d.level == level && d.segments().iter().any(|[a, b]| segment_distance(p, *a, *b) < tol)) {
+        if let Some(d) = self.project.dimensions.iter().find(|d| {
+            !self.hidden.contains(&d.id) && d.level == level && d.segments().iter().any(|[a, b]| segment_distance(p, *a, *b) < tol)
+        }) {
             return Some(d.id);
         }
-        if let Some(s) = self.project.spots.iter().find(|s| !self.hidden.contains(&s.id) && s.level == level && s.position.distance(p) < tol * 3.0) {
+        if let Some(s) =
+            self.project.spots.iter().find(|s| !self.hidden.contains(&s.id) && s.level == level && s.position.distance(p) < tol * 3.0)
+        {
             return Some(s.id);
         }
-        if let Some(l) = self.project.lines.iter().find(|l| !self.hidden.contains(&l.id) && l.visible_on(level) && segment_distance(p, l.a, l.b) < tol) {
+        if let Some(l) =
+            self.project.lines.iter().find(|l| !self.hidden.contains(&l.id) && l.visible_on(level) && segment_distance(p, l.a, l.b) < tol)
+        {
             return Some(l.id);
         }
-        if let Some(r) = self.project.regions.iter().find(|r| !self.hidden.contains(&r.id) && r.level == level && r.points.iter().enumerate().any(|(i, a)| segment_distance(p, *a, r.points[(i + 1) % r.points.len()]) < tol * 2.0)) {
+        if let Some(r) = self.project.regions.iter().find(|r| {
+            !self.hidden.contains(&r.id)
+                && r.level == level
+                && r.points.iter().enumerate().any(|(i, a)| segment_distance(p, *a, r.points[(i + 1) % r.points.len()]) < tol * 2.0)
+        }) {
             return Some(r.id);
         }
-        if let Some(n) = self.project.notes.iter().find(|n| !self.hidden.contains(&n.id) && n.level == level && (p.x - n.position.x).abs() <= n.height * n.text.chars().count() as f64 * 0.35 + tol && (p.y - n.position.y).abs() <= n.height * 0.7 + tol) {
+        if let Some(n) = self.project.notes.iter().find(|n| {
+            !self.hidden.contains(&n.id)
+                && n.level == level
+                && (p.x - n.position.x).abs() <= n.height * n.text.chars().count() as f64 * 0.35 + tol
+                && (p.y - n.position.y).abs() <= n.height * 0.7 + tol
+        }) {
             return Some(n.id);
         }
-        if let Some(r) = self.project.rooms.iter().find(|r| !self.hidden.contains(&r.id) && r.level == level && r.position.distance(p) < tol * 5.0) {
+        if let Some(r) =
+            self.project.rooms.iter().find(|r| !self.hidden.contains(&r.id) && r.level == level && r.position.distance(p) < tol * 5.0)
+        {
             return Some(r.id);
         }
         if let Some(x) = self.project.sections.iter().find(|x| !self.hidden.contains(&x.id) && segment_distance(p, x.a, x.b) < tol) {
@@ -1475,14 +1774,25 @@ impl App {
         }
         if let Some(h) = self.project.holes.iter().find(|h| {
             let c = [h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)];
-            self.project.element(h.floor).is_some_and(|e| matches!(e.kind, Kind::Floor { level: l, .. } if l == level)) && (0..4).any(|i| segment_distance(p, c[i], c[(i + 1) % 4]) < tol)
+            self.project.element(h.floor).is_some_and(|e| matches!(e.kind, Kind::Floor { level: l, .. } if l == level))
+                && (0..4).any(|i| segment_distance(p, c[i], c[(i + 1) % 4]) < tol)
         }) {
             return Some(h.id);
         }
         for e in self.project.elements.iter().rev().filter(|e| !self.hidden.contains(&e.id)) {
             match &e.kind {
-                Kind::Floor { level: l, points, .. } | Kind::Pad { level: l, points, .. } if *l == level && self.project.category_of(e) != Category::Ceiling && point_in_polygon(p, points) => return Some(e.id),
-                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } if *l == level && self.project.category_of(e) == Category::Ceiling && (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) => return Some(e.id),
+                Kind::Floor { level: l, points, .. } | Kind::Pad { level: l, points, .. }
+                    if *l == level && self.project.category_of(e) != Category::Ceiling && point_in_polygon(p, points) =>
+                {
+                    return Some(e.id);
+                }
+                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. }
+                    if *l == level
+                        && self.project.category_of(e) == Category::Ceiling
+                        && (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) =>
+                {
+                    return Some(e.id);
+                }
                 Kind::Roof { level: l, points, .. } if *l == level => {
                     if (0..points.len()).any(|i| segment_distance(p, points[i], points[(i + 1) % points.len()]) < tol) {
                         return Some(e.id);
@@ -1497,9 +1807,14 @@ impl App {
     /// 점에서 가장 가까운 벽
     fn wall_at(&self, level: u64, p: DVec2) -> Option<u64> {
         let elevation = self.project.level(level)?.elevation;
-        self.project.elements.iter().filter(|e| matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation))
+        self.project
+            .elements
+            .iter()
+            .filter(|e| matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation))
             .filter_map(|e| self.project.wall_shape(e.id).map(|w| (e.id, w.curve.project(p).1 - w.half)))
-            .filter(|x| x.1 < 250.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+            .filter(|x| x.1 < 250.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|x| x.0)
     }
 
     fn visible_wall(&self, id: u64, elevation: f64) -> bool {
@@ -1511,7 +1826,10 @@ impl App {
         let elevation = self.project.level(level)?.elevation;
         let type_id = self.chosen[self.tool.category()? as usize];
         let width = self.project.ty(type_id)?.width;
-        let (id, s) = self.project.elements.iter()
+        let (id, s) = self
+            .project
+            .elements
+            .iter()
             .filter(|e| matches!(e.kind, Kind::Wall { .. }) && self.visible_wall(e.id, elevation))
             .filter_map(|e| Some((e.id, self.project.wall_shape(e.id)?)))
             .filter(|(_, s)| s.curve.project(p).1 <= s.half + tol)
@@ -1586,7 +1904,9 @@ impl App {
                             for id in ids {
                                 match p.element_mut(id).map(|e| &mut e.kind) {
                                     Some(Kind::Opening { flip, .. }) => *flip = !*flip,
-                                    Some(Kind::Component { angle, .. } | Kind::Column { angle, .. }) => *angle = (*angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU,
+                                    Some(Kind::Component { angle, .. } | Kind::Column { angle, .. }) => {
+                                        *angle = (*angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU
+                                    }
                                     Some(Kind::Wall { .. }) => p.flip_wall(id),
                                     _ => {}
                                 }
@@ -1803,7 +2123,9 @@ impl App {
         }
 
         for h in &self.project.holes {
-            if !self.project.element(h.floor).is_some_and(|e| matches!(e.kind, Kind::Floor { level: l, .. } if l == level)) || self.hidden.contains(&h.floor) {
+            if !self.project.element(h.floor).is_some_and(|e| matches!(e.kind, Kind::Floor { level: l, .. } if l == level))
+                || self.hidden.contains(&h.floor)
+            {
                 continue;
             }
             let c = [h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)].map(at);
@@ -1847,33 +2169,34 @@ impl App {
         }
 
         // 문과 창
-        let draw_opening = |painter: &egui::Painter, s: &WallShape, along: f64, width: f64, door: bool, flip: bool, hand: bool, c: Color32| {
-            let normal = s.normal(along);
-            let n = normal * s.half;
-            let l = s.point(along) - s.tangent(along) * (width / 2.0);
-            let r = s.point(along) + s.tangent(along) * (width / 2.0);
-            painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], crate::theme::canvas(), Stroke::NONE));
-            let thin = Stroke::new(1.2, c);
-            painter.line_segment([at(l - n), at(l + n)], thin);
-            painter.line_segment([at(r - n), at(r + n)], thin);
-            if door {
-                let side = if flip { -1.0 } else { 1.0 };
-                let (hinge, other) = if hand { (r, l) } else { (l, r) };
-                let h = hinge + n * side;
-                let closed = other + n * side - h;
-                let open = normal * side * width;
-                painter.line_segment([at(h), at(h + open)], Stroke::new(2.0, c));
-                let turn = closed.angle_to(open);
-                let arc: Vec<Pos2> = (0..=16).map(|i| at(h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed))).collect();
-                painter.add(Shape::line(arc, thin));
-            } else {
-                for k in [-0.2, 0.2] {
-                    painter.line_segment([at(l + n * k), at(r + n * k)], thin);
+        let draw_opening =
+            |painter: &egui::Painter, s: &WallShape, along: f64, width: f64, door: bool, flip: bool, hand: bool, c: Color32| {
+                let normal = s.normal(along);
+                let n = normal * s.half;
+                let l = s.point(along) - s.tangent(along) * (width / 2.0);
+                let r = s.point(along) + s.tangent(along) * (width / 2.0);
+                painter.add(Shape::convex_polygon(vec![at(l - n), at(r - n), at(r + n), at(l + n)], crate::theme::canvas(), Stroke::NONE));
+                let thin = Stroke::new(1.2, c);
+                painter.line_segment([at(l - n), at(l + n)], thin);
+                painter.line_segment([at(r - n), at(r + n)], thin);
+                if door {
+                    let side = if flip { -1.0 } else { 1.0 };
+                    let (hinge, other) = if hand { (r, l) } else { (l, r) };
+                    let h = hinge + n * side;
+                    let closed = other + n * side - h;
+                    let open = normal * side * width;
+                    painter.line_segment([at(h), at(h + open)], Stroke::new(2.0, c));
+                    let turn = closed.angle_to(open);
+                    let arc: Vec<Pos2> = (0..=16).map(|i| at(h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed))).collect();
+                    painter.add(Shape::line(arc, thin));
+                } else {
+                    for k in [-0.2, 0.2] {
+                        painter.line_segment([at(l + n * k), at(r + n * k)], thin);
+                    }
+                    painter.line_segment([at(l - n), at(r - n)], thin);
+                    painter.line_segment([at(l + n), at(r + n)], thin);
                 }
-                painter.line_segment([at(l - n), at(r - n)], thin);
-                painter.line_segment([at(l + n), at(r + n)], thin);
-            }
-        };
+            };
         for e in &self.project.elements {
             let Kind::Opening { host, along, flip, hand, .. } = e.kind else { continue };
             if !self.visible_wall(host, elevation) || self.hidden.contains(&e.id) {
@@ -1887,7 +2210,9 @@ impl App {
         // 가구 등 구성요소
         let prisms = self.project.prisms();
         for e in &self.project.elements {
-            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level) || self.hidden.contains(&e.id) {
+            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level)
+                || self.hidden.contains(&e.id)
+            {
                 continue;
             }
             for s in prisms.iter().filter(|s| s.owner == e.id) {
@@ -1920,7 +2245,13 @@ impl App {
                 for side in [dir.perp(), -dir.perp()] {
                     painter.line_segment([at(tip), at(tip - dir * 250.0 + side * 120.0)], stroke);
                 }
-                painter.text(at(start - (end - start).normalize_or(DVec2::X) * 300.0), Align2::CENTER_CENTER, "UP", FontId::proportional(12.0), color(e.id));
+                painter.text(
+                    at(start - (end - start).normalize_or(DVec2::X) * 300.0),
+                    Align2::CENTER_CENTER,
+                    "UP",
+                    FontId::proportional(12.0),
+                    color(e.id),
+                );
             }
         }
 
@@ -1975,7 +2306,8 @@ impl App {
                     }
                 }
                 response.context_menu(|ui| self.context_actions(ui));
-                let flipped = self.flip_handle(ui, &painter, rect, &cam, &response) || self.opening_handles(ui, &painter, rect, &cam, &response);
+                let flipped =
+                    self.flip_handle(ui, &painter, rect, &cam, &response) || self.opening_handles(ui, &painter, rect, &cam, &response);
                 let holding = self.end_handles(ui, &painter, rect, &cam, &response);
                 self.draw_revealed(&painter, rect, &cam);
                 let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
@@ -1998,19 +2330,35 @@ impl App {
                             let mut hits = pts.iter().map(|p| area.contains(at(*p)));
                             if window { hits.all(|b| b) } else { hits.any(|b| b) }
                         };
-                        let mut found: Vec<u64> = self.project.elements.iter().filter(|e| match &e.kind {
-                            Kind::Wall { a, b, bulge, .. } => self.visible_wall(e.id, elevation) && inside(&Curve { a: *a, b: *b, bulge: *bulge }.points()),
-                            Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } => *l == level && inside(points),
-                            Kind::Component { level: l, position, .. } | Kind::Column { level: l, position, .. } => *l == level && inside(&[*position]),
-                            Kind::Stair { level: l, start, end, .. } => *l == level && inside(&[*start, *end]),
-                            Kind::Railing { level: l, points, .. } => *l == level && inside(points),
-                            Kind::Opening { host, along, .. } => self.visible_wall(*host, elevation)
-                                && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.point(*along)])),
-                        }).map(|e| e.id).collect();
+                        let mut found: Vec<u64> = self
+                            .project
+                            .elements
+                            .iter()
+                            .filter(|e| match &e.kind {
+                                Kind::Wall { a, b, bulge, .. } => {
+                                    self.visible_wall(e.id, elevation) && inside(&Curve { a: *a, b: *b, bulge: *bulge }.points())
+                                }
+                                Kind::Floor { level: l, points, .. }
+                                | Kind::Roof { level: l, points, .. }
+                                | Kind::Pad { level: l, points, .. } => *l == level && inside(points),
+                                Kind::Component { level: l, position, .. } | Kind::Column { level: l, position, .. } => {
+                                    *l == level && inside(&[*position])
+                                }
+                                Kind::Stair { level: l, start, end, .. } => *l == level && inside(&[*start, *end]),
+                                Kind::Railing { level: l, points, .. } => *l == level && inside(points),
+                                Kind::Opening { host, along, .. } => {
+                                    self.visible_wall(*host, elevation)
+                                        && self.project.wall_shape(*host).is_some_and(|s| inside(&[s.point(*along)]))
+                                }
+                            })
+                            .map(|e| e.id)
+                            .collect();
                         found.retain(|id| !self.hidden.contains(id));
                         found.extend(self.project.grids.iter().filter(|g| inside(&[g.a, g.b])).map(|g| g.id));
                         found.extend(self.project.sections.iter().filter(|x| inside(&[x.a, x.b])).map(|x| x.id));
-                        found.extend(self.project.dimensions.iter().filter(|d| d.level == level && inside(&d.segments().concat())).map(|d| d.id));
+                        found.extend(
+                            self.project.dimensions.iter().filter(|d| d.level == level && inside(&d.segments().concat())).map(|d| d.id),
+                        );
                         found.extend(self.project.notes.iter().filter(|n| n.level == level && inside(&[n.position])).map(|n| n.id));
                         found.extend(self.project.rooms.iter().filter(|r| r.level == level && inside(&[r.position])).map(|r| r.id));
                         found.extend(self.project.lines.iter().filter(|l| l.visible_on(level) && inside(&[l.a, l.b])).map(|l| l.id));
@@ -2065,10 +2413,17 @@ impl App {
                 if let Some(p) = raw {
                     if let Some((host, along, flip)) = self.opening_at(level, p, tol) {
                         let type_id = self.chosen[self.tool.category().unwrap() as usize];
-                        let (width, sill, door) = self.project.ty(type_id).map_or((900.0, 0.0, true), |t| (t.width, t.sill, t.category == Category::Door));
+                        let (width, sill, door) =
+                            self.project.ty(type_id).map_or((900.0, 0.0, true), |t| (t.width, t.sill, t.category == Category::Door));
                         if let Some(s) = self.project.wall_shape(host) {
                             draw_opening(&painter, &s, along, width, door, flip, self.hand, BLUE);
-                            painter.text(at(s.point(along)) - Vec2::new(0.0, 16.0), Align2::CENTER_BOTTOM, format!("{along:.0}"), FontId::proportional(13.0), BLUE);
+                            painter.text(
+                                at(s.point(along)) - Vec2::new(0.0, 16.0),
+                                Align2::CENTER_BOTTOM,
+                                format!("{along:.0}"),
+                                FontId::proportional(13.0),
+                                BLUE,
+                            );
                         }
                         if response.clicked() {
                             let hand = self.hand;
@@ -2083,7 +2438,11 @@ impl App {
             _ => {
                 if let Some(p) = raw {
                     // 객체를 고르는 도구는 격자에 맞추지 않은 위치를 쓴다.
-                    let (mut point, label) = if matches!(self.tool, Tool::Align | Tool::Match | Tool::Trim | Tool::Extend) { (p, "") } else { self.snap(level, p, cam.scale, shift) };
+                    let (mut point, label) = if matches!(self.tool, Tool::Align | Tool::Match | Tool::Trim | Tool::Extend) {
+                        (p, "")
+                    } else {
+                        self.snap(level, p, cam.scale, shift)
+                    };
                     // 입력한 길이가 있으면 마우스 방향으로 그 길이만큼
                     if self.typed_rotation(ui.input(|i| i.key_pressed(Key::Enter))) {
                         // 입력값은 길이가 아니라 각도
@@ -2103,9 +2462,15 @@ impl App {
                     if matches!(self.tool, Tool::Component | Tool::Column) {
                         let mut ghost = self.project.clone();
                         let id = if self.tool == Tool::Column {
-                            ghost.add(self.chosen[Category::Column as usize], Kind::Column { level, offset: 0.0, position: point, angle: self.angle })
+                            ghost.add(
+                                self.chosen[Category::Column as usize],
+                                Kind::Column { level, offset: 0.0, position: point, angle: self.angle },
+                            )
                         } else {
-                            ghost.add(self.chosen[Category::Component as usize], Kind::Component { level, offset: 0.0, position: point, angle: self.angle })
+                            ghost.add(
+                                self.chosen[Category::Component as usize],
+                                Kind::Component { level, offset: 0.0, position: point, angle: self.angle },
+                            )
                         };
                         for s in ghost.prisms().iter().filter(|s| s.owner == id) {
                             let mut outline: Vec<Pos2> = s.poly.iter().map(|p| at(*p)).collect();
@@ -2117,7 +2482,22 @@ impl App {
                         self.click_point(level, point);
                     }
                     if self.tool == Tool::Dimension && self.points.len() == 2 {
-                        self.draw_dimension(&painter, rect, &cam, &Dimension { id: 0, level, a: self.points[0], b: self.points[1], place: point, anchors: [None; 2], kind: 0, vertex: DVec2::ZERO }, BLUE);
+                        self.draw_dimension(
+                            &painter,
+                            rect,
+                            &cam,
+                            &Dimension {
+                                id: 0,
+                                level,
+                                a: self.points[0],
+                                b: self.points[1],
+                                place: point,
+                                anchors: [None; 2],
+                                kind: 0,
+                                vertex: DVec2::ZERO,
+                            },
+                            BLUE,
+                        );
                     }
                     let c = at(point);
                     painter.circle_stroke(c, 5.0, Stroke::new(1.5, BLUE));
@@ -2152,7 +2532,9 @@ impl App {
         }
 
         // 그리는 중인 선과 길이
-        if !self.points.is_empty() && (self.draw == DrawMode::Line || !matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad)) {
+        if !self.points.is_empty()
+            && (self.draw == DrawMode::Line || !matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad))
+        {
             let mut pts: Vec<Pos2> = self.points.iter().map(|p| at(*p)).collect();
             if matches!(self.tool, Tool::Wall) {
                 pts = vec![*pts.last().unwrap()];
@@ -2184,13 +2566,19 @@ impl App {
         }
         let id = self.selection[0];
         self.neighbor_dimensions(ui, painter, rect, cam, id);
-        if self.project.pinned.contains(&id) { return; }
+        if self.project.pinned.contains(&id) {
+            return;
+        }
         let Some(e) = self.project.element(id) else { return };
         let (from, to, value, offset) = match e.kind {
-            Kind::Wall { a, b, bulge, .. } if bulge == 0.0 => (a, b, a.distance(b), self.project.ty(e.type_id).map_or(100.0, |t| t.thickness)),
+            Kind::Wall { a, b, bulge, .. } if bulge == 0.0 => {
+                (a, b, a.distance(b), self.project.ty(e.type_id).map_or(100.0, |t| t.thickness))
+            }
             Kind::Opening { host, along, .. } => {
                 let Some(s) = self.project.wall_shape(host) else { return };
-                if s.curve.is_arc() { return }
+                if s.curve.is_arc() {
+                    return;
+                }
                 (s.curve.a, s.point(along), along, s.half)
             }
             _ => return,
@@ -2295,10 +2683,20 @@ impl App {
     // ------------------------------------------------------------ 3D·입면 뷰
 
     fn model_view(&mut self, ui: &mut egui::Ui, view: ViewId) {
-        let elevation_view = match view { ViewId::Elevation(i) => Some(i), _ => None };
-        let section_view = match view { ViewId::Section(id) => Some(id), _ => None };
+        let elevation_view = match view {
+            ViewId::Elevation(i) => Some(i),
+            _ => None,
+        };
+        let section_view = match view {
+            ViewId::Section(id) => Some(id),
+            _ => None,
+        };
         let flat = elevation_view.is_some() || section_view.is_some();
-        let key = match view { ViewId::Elevation(i) => format!("elev{i}"), ViewId::Section(id) => format!("sec{id}"), _ => "3d".to_string() };
+        let key = match view {
+            ViewId::Elevation(i) => format!("elev{i}"),
+            ViewId::Section(id) => format!("sec{id}"),
+            _ => "3d".to_string(),
+        };
         let settings = self.view_bar(ui, &key, flat);
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if rect.width() < 2.0 || rect.height() < 2.0 {
@@ -2314,7 +2712,10 @@ impl App {
         }
         let mut cam = match (elevation_view, section_view) {
             (Some(i), _) => self.elev[i],
-            (_, Some(id)) => match self.section_camera(id, rect) { Some(c) => c, None => return },
+            (_, Some(id)) => match self.section_camera(id, rect) {
+                Some(c) => c,
+                None => return,
+            },
             _ => self.cam3,
         };
         if self.need_fit && section_view.is_none() {
@@ -2327,9 +2728,8 @@ impl App {
             cam.fit(&all);
         }
         self.need_fit = false;
-        let (pointer, scroll, pinch, shift, delta) = ui.input(|i| {
-            (i.pointer.hover_pos(), i.smooth_scroll_delta.y, i.zoom_delta(), i.modifiers.shift, i.pointer.delta())
-        });
+        let (pointer, scroll, pinch, shift, delta) =
+            ui.input(|i| (i.pointer.hover_pos(), i.smooth_scroll_delta.y, i.zoom_delta(), i.modifiers.shift, i.pointer.delta()));
         if response.contains_pointer() {
             let factor = pinch as f64 * (scroll as f64 * 0.003).exp();
             match pointer {
@@ -2387,7 +2787,11 @@ impl App {
         }
         if response.clicked() && !sculpting && !dragging {
             // 단면 상자 밖의 객체는 고르지 않는다.
-            let inside = |s: &Prism| settings.section_box.is_none_or(|[lo, hi]| s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
+            let inside = |s: &Prism| {
+                settings.section_box.is_none_or(|[lo, hi]| {
+                    s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)
+                })
+            };
             let shown: Vec<Prism> = prisms.iter().filter(|s| inside(s)).cloned().collect();
             let found = pointer.and_then(|p| cam.pick(rect, p, &shown));
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
@@ -2400,11 +2804,20 @@ impl App {
             }
         }
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
-        ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(rect, view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden)));
+        ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden),
+        ));
         match settings.section_box {
             Some([lo, hi]) => {
                 // 잘려서 보이지 않는 객체는 강조하지 않는다.
-                let shown: Vec<Prism> = prisms.iter().filter(|s| s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)).cloned().collect();
+                let shown: Vec<Prism> = prisms
+                    .iter()
+                    .filter(|s| {
+                        s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)
+                    })
+                    .cloned()
+                    .collect();
                 self.hover_3d(ui, crop, &cam, &shown, &response);
             }
             None => self.hover_3d(ui, crop, &cam, &prisms, &response),
@@ -2412,10 +2825,14 @@ impl App {
         // 브러시 범위
         if let (Some(center), Some(ground)) = (ring, self.project.ground()) {
             let painter = ui.painter_at(rect);
-            let points: Vec<Pos2> = curve::circle(center, self.brush_radius).into_iter().chain([center + DVec2::new(self.brush_radius, 0.0)]).filter_map(|q| {
-                let z = Terrain::height_at(&ground, q).unwrap_or(0.0);
-                cam.project(rect, q.extend(z + 100.0))
-            }).collect();
+            let points: Vec<Pos2> = curve::circle(center, self.brush_radius)
+                .into_iter()
+                .chain([center + DVec2::new(self.brush_radius, 0.0)])
+                .filter_map(|q| {
+                    let z = Terrain::height_at(&ground, q).unwrap_or(0.0);
+                    cam.project(rect, q.extend(z + 100.0))
+                })
+                .collect();
             painter.add(Shape::line(points, Stroke::new(2.0, BLUE)));
         }
         if flat {
@@ -2424,7 +2841,9 @@ impl App {
         }
         match (elevation_view, section_view) {
             (Some(i), _) => self.elev[i] = cam,
-            (_, Some(id)) => { self.cam_section.insert(id, cam); }
+            (_, Some(id)) => {
+                self.cam_section.insert(id, cam);
+            }
             _ => self.cam3 = cam,
         }
     }
@@ -2466,7 +2885,11 @@ impl App {
                         let prisms = self.project.prisms();
                         let points = prisms.iter().flat_map(|p| p.poly.iter().flat_map(move |q| [q.extend(p.z0), q.extend(p.z1)]));
                         let (lo, hi) = points.fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
-                        if lo.x > hi.x { [DVec3::splat(-5000.0), DVec3::splat(5000.0)] } else { [lo - DVec3::splat(500.0), hi + DVec3::splat(500.0)] }
+                        if lo.x > hi.x {
+                            [DVec3::splat(-5000.0), DVec3::splat(5000.0)]
+                        } else {
+                            [lo - DVec3::splat(500.0), hi + DVec3::splat(500.0)]
+                        }
                     });
                 }
             }
@@ -2493,7 +2916,20 @@ impl App {
         let tool = self.tool;
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
-                for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc), (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover), (tr("Purge Unused", "사용하지 않는 항목 제거"), Action::Purge)] {
+                for (label, a) in [
+                    (tr("New", "새로"), Action::New),
+                    (tr("Open…", "열기…"), Action::Open),
+                    (tr("Save", "저장"), Action::Save),
+                    (tr("Save As…", "다른 이름으로…"), Action::SaveAs),
+                    (tr("Open Sample", "예제 열기"), Action::Sample),
+                    (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf),
+                    (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf),
+                    (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj),
+                    (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc),
+                    (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc),
+                    (tr("Recover Autosave", "자동 저장 복구"), Action::Recover),
+                    (tr("Purge Unused", "사용하지 않는 항목 제거"), Action::Purge),
+                ] {
                     let open = matches!(a, Action::Open);
                     if ui.button(label).clicked() {
                         actions.push(a);
@@ -2510,13 +2946,24 @@ impl App {
                 }
             });
             ui.add_space(16.0);
-            for (tab, label) in [(Tab::Architecture, tr("Architecture", "건축")), (Tab::Site, tr("Site", "대지")), (Tab::View, tr("View", "뷰")), (Tab::Family, tr("Family", "패밀리")), (Tab::Modify, tr("Modify", "수정"))] {
+            for (tab, label) in [
+                (Tab::Architecture, tr("Architecture", "건축")),
+                (Tab::Site, tr("Site", "대지")),
+                (Tab::View, tr("View", "뷰")),
+                (Tab::Family, tr("Family", "패밀리")),
+                (Tab::Modify, tr("Modify", "수정")),
+            ] {
                 if theme::tool(ui, self.tab == tab, label).clicked() {
                     self.tab = tab;
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (label, a) in [("3D", Action::OpenView(ViewId::ThreeD)), (tr("Zoom Fit (ZF)", "전체 보기 (ZF)"), Action::Fit), (tr("Redo", "다시 실행"), Action::Redo), (tr("Undo", "되돌리기"), Action::Undo)] {
+                for (label, a) in [
+                    ("3D", Action::OpenView(ViewId::ThreeD)),
+                    (tr("Zoom Fit (ZF)", "전체 보기 (ZF)"), Action::Fit),
+                    (tr("Redo", "다시 실행"), Action::Redo),
+                    (tr("Undo", "되돌리기"), Action::Undo),
+                ] {
                     let enabled = match a {
                         Action::Undo => self.history.can_undo(),
                         Action::Redo => self.history.can_redo(),
@@ -2537,7 +2984,20 @@ impl App {
             };
             match self.tab {
                 Tab::Architecture => {
-                    for t in [Tool::Wall, Tool::Door, Tool::Window, Tool::Floor, Tool::Opening, Tool::Ceiling, Tool::Roof, Tool::Column, Tool::Stair, Tool::Railing, Tool::Component, Tool::Grid] {
+                    for t in [
+                        Tool::Wall,
+                        Tool::Door,
+                        Tool::Window,
+                        Tool::Floor,
+                        Tool::Opening,
+                        Tool::Ceiling,
+                        Tool::Roof,
+                        Tool::Column,
+                        Tool::Stair,
+                        Tool::Railing,
+                        Tool::Component,
+                        Tool::Grid,
+                    ] {
                         tool_button(ui, t, actions);
                     }
                     if theme::tool(ui, false, tr("Level (LL)", "레벨 (LL)")).clicked() {
@@ -2600,11 +3060,35 @@ impl App {
                     }
                 }
                 Tab::Modify => {
-                    for t in [Tool::Select, Tool::Move, Tool::Copy, Tool::Rotate, Tool::Mirror, Tool::Array, Tool::Align, Tool::Trim, Tool::Extend, Tool::Split, Tool::Offset, Tool::Match] {
+                    for t in [
+                        Tool::Select,
+                        Tool::Move,
+                        Tool::Copy,
+                        Tool::Rotate,
+                        Tool::Mirror,
+                        Tool::Array,
+                        Tool::Align,
+                        Tool::Trim,
+                        Tool::Extend,
+                        Tool::Split,
+                        Tool::Offset,
+                        Tool::Match,
+                    ] {
                         tool_button(ui, t, actions);
                     }
-                    for (label, a) in [(tr("Delete (DE)", "삭제 (DE)"), Action::Delete), (tr("Copy to Clipboard (Ctrl+C)", "클립보드에 복사 (Ctrl+C)"), Action::Copy), (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
-                        (tr("Pin (PN)", "고정 (PN)"), Action::Pin), (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin), (tr("Group (GP)", "그룹 (GP)"), Action::Group), (tr("Ungroup (UG)", "그룹 해제 (UG)"), Action::Ungroup), (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide), (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate), (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide), (tr("Reveal Hidden (RH)", "숨긴 요소 보기 (RH)"), Action::RevealHidden)] {
+                    for (label, a) in [
+                        (tr("Delete (DE)", "삭제 (DE)"), Action::Delete),
+                        (tr("Copy to Clipboard (Ctrl+C)", "클립보드에 복사 (Ctrl+C)"), Action::Copy),
+                        (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
+                        (tr("Pin (PN)", "고정 (PN)"), Action::Pin),
+                        (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin),
+                        (tr("Group (GP)", "그룹 (GP)"), Action::Group),
+                        (tr("Ungroup (UG)", "그룹 해제 (UG)"), Action::Ungroup),
+                        (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide),
+                        (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate),
+                        (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide),
+                        (tr("Reveal Hidden (RH)", "숨긴 요소 보기 (RH)"), Action::RevealHidden),
+                    ] {
                         if theme::tool(ui, false, label).clicked() {
                             actions.push(a);
                         }
@@ -2621,7 +3105,9 @@ impl App {
                     }
                 }
             }
-            if matches!(tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::Railing | Tool::FilledRegion | Tool::Cloud) || (tool == Tool::Stair && self.turned_stair) {
+            if matches!(tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::Railing | Tool::FilledRegion | Tool::Cloud)
+                || (tool == Tool::Stair && self.turned_stair)
+            {
                 ui.add_space(24.0);
                 if ui.add(egui::Button::new(egui::RichText::new(tr("Finish", "완료")).color(Color32::WHITE)).fill(BLUE)).clicked() {
                     actions.push(Action::Finish);
@@ -2637,14 +3123,14 @@ impl App {
     fn type_properties(&mut self, ui: &mut egui::Ui, category: Category, current: u64) -> u64 {
         let mut chosen = current;
         let label = |t: &FamilyType| format!("{} : {}", t.family, t.name);
-        egui::ComboBox::from_id_salt("type")
-            .width(200.0)
-            .selected_text(self.project.ty(current).map(label).unwrap_or_default())
-            .show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("type").width(200.0).selected_text(self.project.ty(current).map(label).unwrap_or_default()).show_ui(
+            ui,
+            |ui| {
                 for t in self.project.types_of(category) {
                     ui.selectable_value(&mut chosen, t.id, label(t));
                 }
-            });
+            },
+        );
         let Some(mut t) = self.project.ty(chosen).cloned() else { return chosen };
         ui.collapsing(tr("Edit Type", "유형 편집"), |ui| {
             ui.horizontal(|ui| {
@@ -2696,11 +3182,14 @@ impl App {
                 }
             });
             let names = [tr("None", "없음"), tr("Brick", "벽돌"), tr("Tile", "타일"), tr("Wood", "나무"), tr("Concrete", "콘크리트")];
-            egui::ComboBox::from_label(tr("Surface pattern", "표면 무늬")).selected_text(names[(t.pattern as usize).min(4)]).show_ui(ui, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    ui.selectable_value(&mut t.pattern, i as u8, *name);
-                }
-            });
+            egui::ComboBox::from_label(tr("Surface pattern", "표면 무늬")).selected_text(names[(t.pattern as usize).min(4)]).show_ui(
+                ui,
+                |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        ui.selectable_value(&mut t.pattern, i as u8, *name);
+                    }
+                },
+            );
             if ui.button(tr("Duplicate Type", "유형 복제")).clicked() {
                 let mut copy = t.clone();
                 chosen = self.edit(|p| {
@@ -2727,7 +3216,12 @@ impl App {
         if self.tool == Tool::Sculpt {
             ui.label(tr("Terrain brush", "지형 브러시"));
             ui.horizontal_wrapped(|ui| {
-                for (mode, label) in [(Brush::Raise, tr("Raise", "올리기")), (Brush::Lower, tr("Lower", "내리기")), (Brush::Flatten, tr("Flatten", "평탄화")), (Brush::Smooth, tr("Smooth", "부드럽게"))] {
+                for (mode, label) in [
+                    (Brush::Raise, tr("Raise", "올리기")),
+                    (Brush::Lower, tr("Lower", "내리기")),
+                    (Brush::Flatten, tr("Flatten", "평탄화")),
+                    (Brush::Smooth, tr("Smooth", "부드럽게")),
+                ] {
                     ui.selectable_value(&mut self.brush, mode, label);
                 }
             });
@@ -2781,7 +3275,9 @@ impl App {
                 let before = self.draw;
                 ui.horizontal(|ui| {
                     ui.label(tr("Draw", "그리기"));
-                    for (mode, label) in [(DrawMode::Line, tr("Line", "직선")), (DrawMode::Arc, tr("Arc", "호")), (DrawMode::Circle, tr("Circle", "원"))] {
+                    for (mode, label) in
+                        [(DrawMode::Line, tr("Line", "직선")), (DrawMode::Arc, tr("Arc", "호")), (DrawMode::Circle, tr("Circle", "원"))]
+                    {
                         ui.selectable_value(&mut self.draw, mode, label);
                     }
                 });
@@ -2807,7 +3303,8 @@ impl App {
                     }
                 });
                 let mut fixed = self.wall_height.is_some();
-                if ui.checkbox(&mut fixed, tr("Set height (off: up to next level)", "높이 직접 지정 (해제: 위 레벨까지)")).changed() {
+                if ui.checkbox(&mut fixed, tr("Set height (off: up to next level)", "높이 직접 지정 (해제: 위 레벨까지)")).changed()
+                {
                     self.wall_height = fixed.then_some(3000.0);
                 }
                 if let Some(h) = &mut self.wall_height {
@@ -2956,7 +3453,12 @@ impl App {
                 Kind::Railing { level, offset, points } => {
                     level_combo(ui, tr("Level", "레벨"), level);
                     number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
-                    ui.label(trf!("Length: {} {}", "길이: {} {}", model::format_length(points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()), model::unit().1));
+                    ui.label(trf!(
+                        "Length: {} {}",
+                        "길이: {} {}",
+                        model::format_length(points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()),
+                        model::unit().1
+                    ));
                 }
                 Kind::Stair { level, offset, .. } => {
                     level_combo(ui, tr("Base Level", "베이스 레벨"), level);
@@ -2973,12 +3475,21 @@ impl App {
                     });
                     if *slope > 0.0 {
                         if roof::build(points, *slope, gables).is_none() {
-                            ui.label(tr("A sloped roof needs a convex or right-angled boundary with sloped edges on opposite sides.", "경사 지붕은 볼록하거나 직각으로 꺾인 경계와, 마주 보는 쪽의 경사 변이 필요합니다."));
+                            ui.label(tr(
+                                "A sloped roof needs a convex or right-angled boundary with sloped edges on opposite sides.",
+                                "경사 지붕은 볼록하거나 직각으로 꺾인 경계와, 마주 보는 쪽의 경사 변이 필요합니다.",
+                            ));
                         }
                         ui.label(tr("Edges that define slope", "경사를 만드는 변"));
                         for i in 0..points.len() {
                             let d = points[(i + 1) % points.len()] - points[i];
-                            let side = if d.x.abs() >= d.y.abs() { if d.x > 0.0 { tr("East-going", "동쪽 방향") } else { tr("West-going", "서쪽 방향") } } else if d.y > 0.0 { tr("North-going", "북쪽 방향") } else { tr("South-going", "남쪽 방향") };
+                            let side = if d.x.abs() >= d.y.abs() {
+                                if d.x > 0.0 { tr("East-going", "동쪽 방향") } else { tr("West-going", "서쪽 방향") }
+                            } else if d.y > 0.0 {
+                                tr("North-going", "북쪽 방향")
+                            } else {
+                                tr("South-going", "남쪽 방향")
+                            };
                             let mut on = !gables.contains(&i);
                             if ui.checkbox(&mut on, format!("{}: {side} {:.0} mm", i + 1, d.length())).changed() {
                                 gables.retain(|g| *g != i);
@@ -3007,7 +3518,8 @@ impl App {
                     if ui.button(tr("Detach Top", "상단 분리")).clicked() {
                         self.edit(|p| p.attached.remove(&id));
                     }
-                } else if ui.button(tr("Attach Top to Roof", "상단을 지붕에 부착")).clicked() && !self.edit(|p| p.attach_to_roof(id)) {
+                } else if ui.button(tr("Attach Top to Roof", "상단을 지붕에 부착")).clicked() && !self.edit(|p| p.attach_to_roof(id))
+                {
                     self.message = tr("No roof covers this wall", "이 벽을 덮는 지붕이 없습니다").into();
                 }
             }
@@ -3137,7 +3649,11 @@ impl App {
                 let points = self.project.prisms();
                 let points = points.iter().flat_map(|s| s.poly.iter().copied());
                 let (lo, hi) = points.fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
-                if lo.x > hi.x { [DVec2::splat(-10000.0), DVec2::splat(10000.0)] } else { [lo - DVec2::splat(1000.0), hi + DVec2::splat(1000.0)] }
+                if lo.x > hi.x {
+                    [DVec2::splat(-10000.0), DVec2::splat(10000.0)]
+                } else {
+                    [lo - DVec2::splat(1000.0), hi + DVec2::splat(1000.0)]
+                }
             });
         }
         if let Some([lo, hi]) = &mut view.crop {
@@ -3176,7 +3692,9 @@ impl App {
             ViewId::Schedule(c) => trf!("Schedule: {}", "일람표: {}", c.label()),
             ViewId::RoomSchedule => tr("Schedule: Rooms", "일람표: 룸").into(),
             ViewId::Takeoff => tr("Material Takeoff", "재료 물량").into(),
-            ViewId::Sheet(id) => self.project.sheets.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| format!("{} {}", s.number, s.name)),
+            ViewId::Sheet(id) => {
+                self.project.sheets.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| format!("{} {}", s.number, s.name))
+            }
         }
     }
 
@@ -3294,35 +3812,65 @@ impl App {
                 (DrawMode::Arc, _, None) => return tr("Click the arc end point", "호의 끝점을 클릭하십시오"),
                 (DrawMode::Arc, _, Some(_)) => return tr("Click a point on the arc", "호가 지나는 점을 클릭하십시오"),
                 (DrawMode::Circle, 0, _) => return tr("Click the circle center", "원의 중심을 클릭하십시오"),
-                (DrawMode::Circle, _, _) => return tr("Click the radius, or type it and press Enter", "반지름 위치를 클릭하거나 반지름 입력 후 Enter"),
+                (DrawMode::Circle, _, _) => {
+                    return tr("Click the radius, or type it and press Enter", "반지름 위치를 클릭하거나 반지름 입력 후 Enter");
+                }
                 _ => {}
             }
         }
         match (self.tool, self.points.len()) {
-            (Tool::Select, _) => tr("Click: select / Drag: box select / Wheel: zoom / Right drag: pan", "클릭: 선택 / 드래그: 영역 선택 / 휠: 확대·축소 / 오른쪽 드래그: 이동"),
+            (Tool::Select, _) => tr(
+                "Click: select / Drag: box select / Wheel: zoom / Right drag: pan",
+                "클릭: 선택 / 드래그: 영역 선택 / 휠: 확대·축소 / 오른쪽 드래그: 이동",
+            ),
             (Tool::Wall, 0) => tr("Click the wall start point", "벽 시작점을 클릭하십시오"),
-            (Tool::Wall, _) => tr("Click next point, or type a length and press Enter / Esc: end", "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기"),
-            (Tool::Door | Tool::Window, _) => tr("Click on a wall / Space: flip hand / Esc: end", "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기"),
-            (Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::FilledRegion | Tool::Cloud, _) => tr("Click boundary points; click the first point or press Enter to finish", "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료"),
-            (Tool::Sculpt, _) => tr("Drag: sculpt / Right drag: orbit / Wheel: zoom / Esc: end", "드래그: 지형 편집 / 오른쪽 드래그: 회전 / 휠: 확대 / Esc: 끝내기"),
+            (Tool::Wall, _) => {
+                tr("Click next point, or type a length and press Enter / Esc: end", "다음 점 클릭 또는 길이 입력 후 Enter / Esc: 끝내기")
+            }
+            (Tool::Door | Tool::Window, _) => {
+                tr("Click on a wall / Space: flip hand / Esc: end", "벽 위를 클릭하십시오 / Space: 좌우 반전 / Esc: 끝내기")
+            }
+            (Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::FilledRegion | Tool::Cloud, _) => tr(
+                "Click boundary points; click the first point or press Enter to finish",
+                "경계점을 차례로 클릭하고 첫 점 클릭 또는 Enter로 완료",
+            ),
+            (Tool::Sculpt, _) => tr(
+                "Drag: sculpt / Right drag: orbit / Wheel: zoom / Esc: end",
+                "드래그: 지형 편집 / 오른쪽 드래그: 회전 / 휠: 확대 / Esc: 끝내기",
+            ),
             (Tool::Grid, _) => tr("Click two points for the grid line", "그리드의 두 점을 클릭하십시오"),
-            (Tool::Section, 0) => tr("Click the section start point (view looks to the left of the line)", "단면 시작점을 클릭하십시오 (선의 왼쪽을 바라봅니다)"),
+            (Tool::Section, 0) => tr(
+                "Click the section start point (view looks to the left of the line)",
+                "단면 시작점을 클릭하십시오 (선의 왼쪽을 바라봅니다)",
+            ),
             (Tool::Section, _) => tr("Click the section end point", "단면 끝점을 클릭하십시오"),
-            (Tool::Dimension, 1) if self.chain.is_some() => tr("Click more points to continue / Esc: finish", "점을 더 클릭하면 이어집니다 / Esc: 끝내기"),
+            (Tool::Dimension, 1) if self.chain.is_some() => {
+                tr("Click more points to continue / Esc: finish", "점을 더 클릭하면 이어집니다 / Esc: 끝내기")
+            }
             (Tool::Dimension, 0) => tr("Click the first point to measure", "첫 번째 측정점을 클릭하십시오"),
             (Tool::Dimension, 1) => tr("Click the second point", "두 번째 측정점을 클릭하십시오"),
             (Tool::Dimension, _) => tr("Click where to place the dimension line", "치수선 위치를 클릭하십시오"),
             (Tool::Room, _) => tr("Click inside walls to place a room / Esc: end", "벽 안쪽을 클릭해 룸을 배치하십시오 / Esc: 끝내기"),
-            (Tool::Column, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
+            (Tool::Column, _) => {
+                tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기")
+            }
             (Tool::Railing, _) => tr("Click path points, press Enter to finish", "경로 점을 클릭하고 Enter로 완료"),
-            (Tool::Stair, _) if self.turned_stair => tr("Click the bottom, then each corner and the top; press Enter", "시작점, 꺾이는 점, 끝점을 클릭하고 Enter"),
+            (Tool::Stair, _) if self.turned_stair => {
+                tr("Click the bottom, then each corner and the top; press Enter", "시작점, 꺾이는 점, 끝점을 클릭하고 Enter")
+            }
             (Tool::Stair, 0) => tr("Click the bottom of the stair", "계단 시작점(아래)을 클릭하십시오"),
             (Tool::Stair, _) => tr("Click the direction going up", "올라가는 방향을 클릭하십시오"),
-            (Tool::Component, _) => tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기"),
+            (Tool::Component, _) => {
+                tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기")
+            }
             (Tool::Move | Tool::Copy, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
-            (Tool::Move | Tool::Copy, _) => tr("Click the target, or type a distance and press Enter", "목적점 클릭 또는 거리 입력 후 Enter"),
+            (Tool::Move | Tool::Copy, _) => {
+                tr("Click the target, or type a distance and press Enter", "목적점 클릭 또는 거리 입력 후 Enter")
+            }
             (Tool::Rotate, 0) => tr("Click the rotation center", "회전 중심을 클릭하십시오"),
-            (Tool::Rotate, 1) => tr("Click the reference direction, or type an angle and press Enter", "기준 방향 클릭 또는 각도 입력 후 Enter"),
+            (Tool::Rotate, 1) => {
+                tr("Click the reference direction, or type an angle and press Enter", "기준 방향 클릭 또는 각도 입력 후 Enter")
+            }
             (Tool::Rotate, _) => tr("Click the target direction", "목표 방향을 클릭하십시오"),
             (Tool::Array, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
             (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),
@@ -3393,14 +3941,20 @@ impl App {
             Check { name: "GPU", result: gpu },
             Check {
                 name: tr("Frame rate", "화면 속도"),
-                result: if fps >= 20.0 { Ok(format!("{fps:.0} FPS")) } else { Err(trf!("{fps:.0} FPS (minimum 20)", "{fps:.0} FPS (기준 20)")) },
+                result: if fps >= 20.0 {
+                    Ok(format!("{fps:.0} FPS"))
+                } else {
+                    Err(trf!("{fps:.0} FPS (minimum 20)", "{fps:.0} FPS (기준 20)"))
+                },
             },
         ];
         checks.extend(model_checks());
         let text = build_report(&info, &checks);
         let passed = checks.iter().filter(|c| c.result.is_ok()).count();
         self.message = match write_report(&output_dir(), &text) {
-            Ok(path) => trf!("Self-check passed {} / failed {} - {}", "점검 통과 {} / 실패 {} - {}", passed, checks.len() - passed, path.display()),
+            Ok(path) => {
+                trf!("Self-check passed {} / failed {} - {}", "점검 통과 {} / 실패 {} - {}", passed, checks.len() - passed, path.display())
+            }
             Err(e) => trf!("Could not write report.txt: {e}", "report.txt 저장 실패: {e}"),
         };
     }
@@ -3456,7 +4010,9 @@ impl eframe::App for App {
         if every > 0 {
             ctx.request_repaint_after(std::time::Duration::from_secs(every));
         }
-        let title = trf!("Giteul {VERSION} - {}{}", "기틀 {VERSION} - {}{}",
+        let title = trf!(
+            "Giteul {VERSION} - {}{}",
+            "기틀 {VERSION} - {}{}",
             self.path.as_ref().and_then(|p| p.file_name()).map_or(self.project.name.clone(), |n| n.to_string_lossy().into_owned()),
             if self.dirty() { " *" } else { "" }
         );
@@ -3480,20 +4036,25 @@ impl eframe::App for App {
         }
         let before = self.selection.clone();
         let mut actions = self.keyboard(&ctx);
-        egui::Panel::top("ribbon").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| self.ribbon(ui, &mut actions));
-        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 4))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(self.prompt());
-                if !self.message.is_empty() {
-                    ui.separator();
-                    ui.colored_label(BLUE, &self.message);
-                }
-                if !self.selection.is_empty() {
-                    ui.separator();
-                    ui.label(trf!("{} selected", "{}개 선택", self.selection.len()));
-                }
-            });
-        });
+        egui::Panel::top("ribbon")
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 8)))
+            .show(ui, |ui| self.ribbon(ui, &mut actions));
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 4))).show(
+            ui,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(self.prompt());
+                    if !self.message.is_empty() {
+                        ui.separator();
+                        ui.colored_label(BLUE, &self.message);
+                    }
+                    if !self.selection.is_empty() {
+                        ui.separator();
+                        ui.label(trf!("{} selected", "{}개 선택", self.selection.len()));
+                    }
+                });
+            },
+        );
         egui::Panel::left("side").default_size(272.0).frame(egui::Frame::new().fill(theme::PANEL).inner_margin(12)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 theme::card(ui, |ui| self.properties(ui));
@@ -3541,7 +4102,10 @@ impl eframe::App for App {
                 }
             });
             if self.view_key().is_some() {
-                egui::Panel::bottom("view_control").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 2))).show_separator_line(false).show(ui, |ui| self.view_control(ui, &mut actions));
+                egui::Panel::bottom("view_control")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 2)))
+                    .show_separator_line(false)
+                    .show(ui, |ui| self.view_control(ui, &mut actions));
             }
             let area = ui.available_rect_before_wrap();
             match self.view {
@@ -3582,11 +4146,14 @@ fn layer_editor(ui: &mut egui::Ui, t: &mut model::FamilyType) {
     let mut remove = None;
     for (i, layer) in t.layers.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt(("layer", i)).width(100.0).selected_text(names[(layer.function as usize).min(3)]).show_ui(ui, |ui| {
-                for (f, name) in names.iter().enumerate() {
-                    ui.selectable_value(&mut layer.function, f as u8, *name);
-                }
-            });
+            egui::ComboBox::from_id_salt(("layer", i)).width(100.0).selected_text(names[(layer.function as usize).min(3)]).show_ui(
+                ui,
+                |ui| {
+                    for (f, name) in names.iter().enumerate() {
+                        ui.selectable_value(&mut layer.function, f as u8, *name);
+                    }
+                },
+            );
             ui.add(crate::theme::length(&mut layer.thickness).range(1.0..=2000.0));
             if ui.button("×").clicked() {
                 remove = Some(i);
@@ -3617,13 +4184,19 @@ fn main() {
         multisampling: 0,
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("Giteul", options, Box::new(move |cc| {
-        let mut app = App::new(cc, auto_exit);
-        if let Some(path) = std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gtl"))) {
-            app.open_path(path);
-        }
-        Ok(Box::new(app))
-    })) {
+    if let Err(e) = eframe::run_native(
+        "Giteul",
+        options,
+        Box::new(move |cc| {
+            let mut app = App::new(cc, auto_exit);
+            if let Some(path) =
+                std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gtl")))
+            {
+                app.open_path(path);
+            }
+            Ok(Box::new(app))
+        }),
+    ) {
         write_failure(trf!("Could not open the window: {e}", "창을 열지 못함: {e}"));
         std::process::exit(1);
     }

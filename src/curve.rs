@@ -6,27 +6,41 @@ const STEP: f64 = 5.0 * std::f64::consts::PI / 180.0;
 const MAX_BULGE: f64 = 20.0;
 
 #[derive(Debug, Clone, Copy)]
-pub struct Curve { pub a: DVec2, pub b: DVec2, pub bulge: f64 }
+pub struct Curve {
+    pub a: DVec2,
+    pub b: DVec2,
+    pub bulge: f64,
+}
 
 impl Curve {
-    pub fn is_arc(&self) -> bool { self.bulge.abs() > 1e-6 && self.a.distance(self.b) > 1e-6 }
-    fn sweep(&self) -> f64 { 4.0 * self.bulge.atan() }
+    pub fn is_arc(&self) -> bool {
+        self.bulge.abs() > 1e-6 && self.a.distance(self.b) > 1e-6
+    }
+    fn sweep(&self) -> f64 {
+        4.0 * self.bulge.atan()
+    }
     pub fn center(&self) -> DVec2 {
         let c = self.b - self.a;
         (self.a + self.b) / 2.0 + c.perp() * ((1.0 - self.bulge * self.bulge) / (4.0 * self.bulge))
     }
-    pub fn radius(&self) -> f64 { self.a.distance(self.b) * (1.0 + self.bulge * self.bulge) / (4.0 * self.bulge.abs()) }
+    pub fn radius(&self) -> f64 {
+        self.a.distance(self.b) * (1.0 + self.bulge * self.bulge) / (4.0 * self.bulge.abs())
+    }
     pub fn length(&self) -> f64 {
         if self.is_arc() { self.radius() * self.sweep().abs() } else { self.a.distance(self.b) }
     }
     /// 시작점에서 곡선을 따라 s만큼 간 위치
     pub fn point(&self, s: f64) -> DVec2 {
-        if !self.is_arc() { return self.a + self.tangent(0.0) * s; }
+        if !self.is_arc() {
+            return self.a + self.tangent(0.0) * s;
+        }
         let c = self.center();
         c + DVec2::from_angle(self.sweep() * s / self.length()).rotate(self.a - c)
     }
     pub fn tangent(&self, s: f64) -> DVec2 {
-        if !self.is_arc() { return (self.b - self.a).normalize_or_zero(); }
+        if !self.is_arc() {
+            return (self.b - self.a).normalize_or_zero();
+        }
         let radial = (self.point(s) - self.center()).normalize_or_zero();
         radial.perp() * self.bulge.signum()
     }
@@ -54,11 +68,15 @@ impl Curve {
         let n = if self.is_arc() { (self.sweep().abs() / STEP).ceil().max(2.0) as usize } else { 1 };
         (0..=n).map(|i| self.length() * i as f64 / n as f64).collect()
     }
-    pub fn points(&self) -> Vec<DVec2> { self.stations().into_iter().map(|s| self.point(s)).collect() }
+    pub fn points(&self) -> Vec<DVec2> {
+        self.stations().into_iter().map(|s| self.point(s)).collect()
+    }
     /// 시작점, 끝점, 호 위의 한 점으로 만든다. 세 점이 일직선이면 직선.
     pub fn through(a: DVec2, b: DVec2, on: DVec2) -> Self {
         let side = (b - a).perp_dot(on - a);
-        if side.abs() < 1e-6 * a.distance(b).max(1.0) { return Curve { a, b, bulge: 0.0 }; }
+        if side.abs() < 1e-6 * a.distance(b).max(1.0) {
+            return Curve { a, b, bulge: 0.0 };
+        }
         let angle = (a - on).angle_to(b - on).abs();
         let bulge = (1.0 / (angle / 2.0).tan()).min(MAX_BULGE);
         Curve { a, b, bulge: if side < 0.0 { bulge } else { -bulge } }

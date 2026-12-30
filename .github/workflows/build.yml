@@ -22,6 +22,7 @@ jobs:
         run: |
           big=$(git ls-files -z | xargs -0 -I{} find "{}" -size +50M)
           if [ -n "$big" ]; then echo "50MB 초과: $big"; exit 1; fi
+      - run: cargo fmt --all -- --check
       - run: cargo test --locked
 
   windows:

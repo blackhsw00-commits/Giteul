@@ -20,7 +20,12 @@ pub struct Terrain {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Brush { Raise, Lower, Flatten, Smooth }
+pub enum Brush {
+    Raise,
+    Lower,
+    Flatten,
+    Smooth,
+}
 
 /// 격자점의 평면 좌표
 pub fn position(i: usize, j: usize) -> DVec2 {
@@ -62,12 +67,16 @@ impl Terrain {
         Terrain { seed, amplitude, heights }
     }
 
-    pub fn valid(&self) -> bool { self.heights.len() == SIDE * SIDE }
+    pub fn valid(&self) -> bool {
+        self.heights.len() == SIDE * SIDE
+    }
 
     /// 임의 위치의 높이. 범위 밖이면 None.
     pub fn height_at(heights: &[f32], p: DVec2) -> Option<f64> {
         let q = (p - position(0, 0)) / SPACING;
-        if q.x < 0.0 || q.y < 0.0 || q.x > CELLS as f64 || q.y > CELLS as f64 { return None; }
+        if q.x < 0.0 || q.y < 0.0 || q.x > CELLS as f64 || q.y > CELLS as f64 {
+            return None;
+        }
         let (i, j) = ((q.x as usize).min(CELLS - 1), (q.y as usize).min(CELLS - 1));
         let (u, v) = (q.x - i as f64, q.y - j as f64);
         let h = |a: usize, b: usize| heights[b * SIDE + a] as f64;
@@ -88,7 +97,9 @@ impl Terrain {
         for j in range(q.y) {
             for i in range(q.x) {
                 let d = position(i, j).distance(center) / radius;
-                if d >= 1.0 { continue; }
+                if d >= 1.0 {
+                    continue;
+                }
                 let fall = (1.0 - d * d).powi(2);
                 let k = j * SIDE + i;
                 let h = self.heights[k] as f64;
@@ -99,7 +110,11 @@ impl Terrain {
                     Brush::Smooth => {
                         let s = source.as_ref().unwrap();
                         let at = |a: usize, b: usize| s[b * SIDE + a] as f64;
-                        let mean = (at(i.saturating_sub(1), j) + at((i + 1).min(CELLS), j) + at(i, j.saturating_sub(1)) + at(i, (j + 1).min(CELLS))) / 4.0;
+                        let mean = (at(i.saturating_sub(1), j)
+                            + at((i + 1).min(CELLS), j)
+                            + at(i, j.saturating_sub(1))
+                            + at(i, (j + 1).min(CELLS)))
+                            / 4.0;
                         h + (mean - h) * (strength * fall).clamp(0.0, 1.0)
                     }
                 };
@@ -123,7 +138,11 @@ impl Terrain {
                     let (mut lo, mut hi) = (previous?, t);
                     for _ in 0..24 {
                         let mid = (lo + hi) / 2.0;
-                        if above(mid).is_some_and(|d| d > 0.0) { lo = mid; } else { hi = mid; }
+                        if above(mid).is_some_and(|d| d > 0.0) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
                     }
                     return Some(origin + dir * hi);
                 }
@@ -143,9 +162,23 @@ pub fn chunk_triangles(heights: &[f32], cx: usize, cy: usize, step: usize, neigh
     let vertex = |i: usize, j: usize| {
         let (li, lj) = (i - x0, j - y0);
         let mut z = h(i, j);
-        let edge = |side: usize, along: usize| (neighbors[side] > step && along % neighbors[side] != 0).then_some((neighbors[side], along % neighbors[side]));
-        let vertical = if li == 0 { edge(0, lj) } else if li == CHUNK { edge(1, lj) } else { None };
-        let horizontal = if lj == 0 { edge(2, li) } else if lj == CHUNK { edge(3, li) } else { None };
+        let edge = |side: usize, along: usize| {
+            (neighbors[side] > step && along % neighbors[side] != 0).then_some((neighbors[side], along % neighbors[side]))
+        };
+        let vertical = if li == 0 {
+            edge(0, lj)
+        } else if li == CHUNK {
+            edge(1, lj)
+        } else {
+            None
+        };
+        let horizontal = if lj == 0 {
+            edge(2, li)
+        } else if lj == CHUNK {
+            edge(3, li)
+        } else {
+            None
+        };
         if let Some((coarse, rest)) = vertical {
             let t = rest as f64 / coarse as f64;
             z = h(i, j - rest) * (1.0 - t) + h(i, j - rest + coarse) * t;
@@ -184,11 +217,15 @@ pub fn contours(heights: &[f32], interval: f64) -> Vec<[DVec2; 2]> {
                 let hi = t.iter().map(|v| v.z).fold(f64::MIN, f64::max);
                 let mut level = (lo / interval).floor() * interval + interval;
                 while level <= hi {
-                    let cut: Vec<DVec2> = (0..3).filter_map(|k| {
-                        let (p, q) = (t[k], t[(k + 1) % 3]);
-                        ((p.z < level) != (q.z < level)).then(|| (p + (q - p) * ((level - p.z) / (q.z - p.z))).truncate())
-                    }).collect();
-                    if cut.len() == 2 { out.push([cut[0], cut[1]]); }
+                    let cut: Vec<DVec2> = (0..3)
+                        .filter_map(|k| {
+                            let (p, q) = (t[k], t[(k + 1) % 3]);
+                            ((p.z < level) != (q.z < level)).then(|| (p + (q - p) * ((level - p.z) / (q.z - p.z))).truncate())
+                        })
+                        .collect();
+                    if cut.len() == 2 {
+                        out.push([cut[0], cut[1]]);
+                    }
                     level += interval;
                 }
             }
@@ -216,12 +253,20 @@ mod tests {
         let border = position(CHUNK, 0).x;
         // 두 청크의 경계를 이루는 선분에서 임의의 y의 높이
         let edge_height = |triangles: &[[DVec3; 3]], y: f64| {
-            triangles.iter().flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
+            triangles
+                .iter()
+                .flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
                 .filter(|(p, q)| (p.x - border).abs() < 1.0 && (q.x - border).abs() < 1.0 && p.y <= y && q.y >= y && q.y > p.y)
-                .map(|(p, q)| p.z + (q.z - p.z) * (y - p.y) / (q.y - p.y)).next()
-                .or_else(|| triangles.iter().flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
-                    .filter(|(p, q)| (p.x - border).abs() < 1.0 && (q.x - border).abs() < 1.0 && q.y <= y && p.y >= y && p.y > q.y)
-                    .map(|(p, q)| q.z + (p.z - q.z) * (y - q.y) / (p.y - q.y)).next())
+                .map(|(p, q)| p.z + (q.z - p.z) * (y - p.y) / (q.y - p.y))
+                .next()
+                .or_else(|| {
+                    triangles
+                        .iter()
+                        .flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3])))
+                        .filter(|(p, q)| (p.x - border).abs() < 1.0 && (q.x - border).abs() < 1.0 && q.y <= y && p.y >= y && p.y > q.y)
+                        .map(|(p, q)| q.z + (p.z - q.z) * (y - q.y) / (p.y - q.y))
+                        .next()
+                })
         };
         for left in [1, 2, 4] {
             for right in [1, 2, 4] {

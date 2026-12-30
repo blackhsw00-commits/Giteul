@@ -8,8 +8,17 @@ use eframe::egui;
 use std::collections::HashSet;
 
 pub const CATEGORIES: [Category; 11] = [
-    Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Ceiling, Category::Roof,
-    Category::Column, Category::Stair, Category::Railing, Category::Component, Category::Pad,
+    Category::Wall,
+    Category::Door,
+    Category::Window,
+    Category::Floor,
+    Category::Ceiling,
+    Category::Roof,
+    Category::Column,
+    Category::Stair,
+    Category::Railing,
+    Category::Component,
+    Category::Pad,
 ];
 
 impl Project {
@@ -101,8 +110,12 @@ impl App {
     pub(crate) fn view_directions(&mut self, ui: &mut egui::Ui) {
         use std::f64::consts::FRAC_PI_2;
         let views = [
-            (tr("Top", "위"), -FRAC_PI_2, 1.5), (tr("Front", "앞"), -FRAC_PI_2, 0.0), (tr("Right", "오른쪽"), 0.0, 0.0),
-            (tr("Back", "뒤"), FRAC_PI_2, 0.0), (tr("Left", "왼쪽"), 2.0 * FRAC_PI_2, 0.0), (tr("Iso", "등각"), -2.2, 0.55),
+            (tr("Top", "위"), -FRAC_PI_2, 1.5),
+            (tr("Front", "앞"), -FRAC_PI_2, 0.0),
+            (tr("Right", "오른쪽"), 0.0, 0.0),
+            (tr("Back", "뒤"), FRAC_PI_2, 0.0),
+            (tr("Left", "왼쪽"), 2.0 * FRAC_PI_2, 0.0),
+            (tr("Iso", "등각"), -2.2, 0.55),
         ];
         ui.menu_button(tr("Orient", "방향"), |ui| {
             for (name, yaw, pitch) in views {
@@ -133,9 +146,17 @@ impl App {
         };
         let (category, type_id) = (self.project.category_of(e), e.type_id);
         let tool = match category {
-            Category::Wall => Tool::Wall, Category::Door => Tool::Door, Category::Window => Tool::Window, Category::Floor => Tool::Floor,
-            Category::Ceiling => Tool::Ceiling, Category::Roof => Tool::Roof, Category::Column => Tool::Column, Category::Stair => Tool::Stair,
-            Category::Railing => Tool::Railing, Category::Component => Tool::Component, Category::Pad => Tool::Pad,
+            Category::Wall => Tool::Wall,
+            Category::Door => Tool::Door,
+            Category::Window => Tool::Window,
+            Category::Floor => Tool::Floor,
+            Category::Ceiling => Tool::Ceiling,
+            Category::Roof => Tool::Roof,
+            Category::Column => Tool::Column,
+            Category::Stair => Tool::Stair,
+            Category::Railing => Tool::Railing,
+            Category::Component => Tool::Component,
+            Category::Pad => Tool::Pad,
         };
         if !matches!(self.view, ViewId::Plan(..)) {
             let level = self.project.levels[0].id;
@@ -177,7 +198,11 @@ impl App {
             if item(ui, tr("Select All Instances", "모든 인스턴스 선택"), &shortcut_label("SA")) {
                 chosen = Some(Action::SelectAll);
             }
-            let wall = self.selection.first().filter(|id| self.project.element(**id).is_some_and(|e| matches!(e.kind, Kind::Wall { .. }))).copied();
+            let wall = self
+                .selection
+                .first()
+                .filter(|id| self.project.element(**id).is_some_and(|e| matches!(e.kind, Kind::Wall { .. })))
+                .copied();
             if let Some(id) = wall {
                 if item(ui, tr("Select Wall Chain", "연결된 벽 선택"), "") {
                     self.selection = self.project.wall_chain(id);
@@ -210,7 +235,9 @@ impl App {
                     chosen = Some(Action::HideCategoryInView);
                 }
             }
-            if self.selection.iter().any(|id| self.revealed.contains(id)) && item(ui, tr("Unhide Element", "선택 숨김 해제"), &shortcut_label("EU")) {
+            if self.selection.iter().any(|id| self.revealed.contains(id))
+                && item(ui, tr("Unhide Element", "선택 숨김 해제"), &shortcut_label("EU"))
+            {
                 chosen = Some(Action::UnhideElement);
             }
             if item(ui, tr("Delete", "삭제"), "Del") {
@@ -238,26 +265,35 @@ impl App {
         let key = self.view_key();
         let old = key.as_ref().and_then(|k| self.project.view_settings.get(k)).copied().unwrap_or_default();
         let mut view = old;
-        egui::Window::new(tr("Visibility/Graphics", "가시성/그래픽")).open(&mut open).collapsible(false).resizable(false).default_pos([360.0, 120.0]).show(ctx, |ui| {
-            egui::Grid::new("visibility").num_columns(3).show(ui, |ui| {
-                ui.label(tr("Category", "분류"));
-                ui.label(tr("All views", "모든 뷰"));
-                ui.label(tr("This view", "이 뷰"));
-                ui.end_row();
-                for (i, category) in CATEGORIES.into_iter().enumerate() {
-                    ui.label(category.label());
-                    let mut on = !off.contains(&category);
-                    if ui.checkbox(&mut on, "").changed() {
-                        if on { off.retain(|c| *c != category); } else { off.push(category); }
-                    }
-                    let mut here = view.hidden & (1 << i) == 0;
-                    if ui.add_enabled(key.is_some(), egui::Checkbox::new(&mut here, "")).changed() {
-                        view.hidden ^= 1 << i;
-                    }
+        egui::Window::new(tr("Visibility/Graphics", "가시성/그래픽"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos([360.0, 120.0])
+            .show(ctx, |ui| {
+                egui::Grid::new("visibility").num_columns(3).show(ui, |ui| {
+                    ui.label(tr("Category", "분류"));
+                    ui.label(tr("All views", "모든 뷰"));
+                    ui.label(tr("This view", "이 뷰"));
                     ui.end_row();
-                }
+                    for (i, category) in CATEGORIES.into_iter().enumerate() {
+                        ui.label(category.label());
+                        let mut on = !off.contains(&category);
+                        if ui.checkbox(&mut on, "").changed() {
+                            if on {
+                                off.retain(|c| *c != category);
+                            } else {
+                                off.push(category);
+                            }
+                        }
+                        let mut here = view.hidden & (1 << i) == 0;
+                        if ui.add_enabled(key.is_some(), egui::Checkbox::new(&mut here, "")).changed() {
+                            view.hidden ^= 1 << i;
+                        }
+                        ui.end_row();
+                    }
+                });
             });
-        });
         if off != self.project.hidden_categories {
             self.edit(|p| p.hidden_categories = off);
         }
@@ -336,7 +372,11 @@ impl App {
         }
         if remark != before {
             self.edit(|p| {
-                if remark == Default::default() { p.remarks.remove(&id); } else { p.remarks.insert(id, remark); }
+                if remark == Default::default() {
+                    p.remarks.remove(&id);
+                } else {
+                    p.remarks.insert(id, remark);
+                }
             });
         }
     }
@@ -352,7 +392,20 @@ mod tests {
     fn instances_chain_and_category_visibility() {
         let mut p = Project::new();
         let (type_id, level) = (p.types[0].id, p.levels[0].id);
-        let mut wall = |a: (f64, f64), b: (f64, f64)| p.add(type_id, Kind::Wall { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1), location: LocationLine::Center, base: level, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 0.0 });
+        let mut wall = |a: (f64, f64), b: (f64, f64)| {
+            p.add(
+                type_id,
+                Kind::Wall {
+                    a: DVec2::new(a.0, a.1),
+                    b: DVec2::new(b.0, b.1),
+                    location: LocationLine::Center,
+                    base: level,
+                    base_offset: 0.0,
+                    top: WallTop::Unconnected(3000.0),
+                    bulge: 0.0,
+                },
+            )
+        };
         let first = wall((0.0, 0.0), (3000.0, 0.0));
         let second = wall((3000.0, 0.0), (3000.0, 2000.0));
         let apart = wall((9000.0, 0.0), (9000.0, 2000.0));

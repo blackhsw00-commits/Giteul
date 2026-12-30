@@ -1,9 +1,9 @@
 //! 데이터 구조와 형상 계산. 화면과 분리되어 있어 GitHub에서 자동 테스트한다.
 //! 길이 단위는 mm, 높이 축은 Z.
 
-use crate::i18n::{tr};
 use crate::curve::Curve;
 use crate::family::{Family, FamilyCategory, Material};
+use crate::i18n::tr;
 use crate::terrain::{self, Terrain};
 use glam::{DVec2, DVec3};
 pub const CURTAIN: &str = "Curtain Wall";
@@ -20,16 +20,64 @@ const JOIN_TOL: f64 = 1.0;
 const UNDO_LIMIT: usize = 200;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category { Wall, Door, Window, Floor, Roof, Component, Pad, Column, Stair, Railing, Ceiling }
+pub enum Category {
+    Wall,
+    Door,
+    Window,
+    Floor,
+    Roof,
+    Component,
+    Pad,
+    Column,
+    Stair,
+    Railing,
+    Ceiling,
+}
 
 impl Category {
-    pub const ALL: [Category; 11] = [Category::Wall, Category::Door, Category::Window, Category::Floor, Category::Roof, Category::Component, Category::Pad, Category::Column, Category::Stair, Category::Railing, Category::Ceiling];
+    pub const ALL: [Category; 11] = [
+        Category::Wall,
+        Category::Door,
+        Category::Window,
+        Category::Floor,
+        Category::Roof,
+        Category::Component,
+        Category::Pad,
+        Category::Column,
+        Category::Stair,
+        Category::Railing,
+        Category::Ceiling,
+    ];
     /// 파일 내보내기에 쓰는 이름
     pub fn english(self) -> &'static str {
-        match self { Self::Wall => "Wall", Self::Door => "Door", Self::Window => "Window", Self::Floor => "Floor", Self::Roof => "Roof", Self::Pad => "Pad", Self::Component => "Component", Self::Column => "Column", Self::Stair => "Stair", Self::Railing => "Railing", Self::Ceiling => "Ceiling" }
+        match self {
+            Self::Wall => "Wall",
+            Self::Door => "Door",
+            Self::Window => "Window",
+            Self::Floor => "Floor",
+            Self::Roof => "Roof",
+            Self::Pad => "Pad",
+            Self::Component => "Component",
+            Self::Column => "Column",
+            Self::Stair => "Stair",
+            Self::Railing => "Railing",
+            Self::Ceiling => "Ceiling",
+        }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Wall => tr("Wall", "벽"), Self::Door => tr("Door", "문"), Self::Window => tr("Window", "창"), Self::Floor => tr("Floor", "바닥"), Self::Roof => tr("Roof", "지붕"), Self::Pad => tr("Building Pad", "건물 패드"), Self::Column => tr("Column", "기둥"), Self::Stair => tr("Stair", "계단"), Self::Railing => tr("Railing", "난간"), Self::Ceiling => tr("Ceiling", "천장"), Self::Component => tr("Furniture/Generic", "가구·일반") }
+        match self {
+            Self::Wall => tr("Wall", "벽"),
+            Self::Door => tr("Door", "문"),
+            Self::Window => tr("Window", "창"),
+            Self::Floor => tr("Floor", "바닥"),
+            Self::Roof => tr("Roof", "지붕"),
+            Self::Pad => tr("Building Pad", "건물 패드"),
+            Self::Column => tr("Column", "기둥"),
+            Self::Stair => tr("Stair", "계단"),
+            Self::Railing => tr("Railing", "난간"),
+            Self::Ceiling => tr("Ceiling", "천장"),
+            Self::Component => tr("Furniture/Generic", "가구·일반"),
+        }
     }
 }
 
@@ -60,61 +108,120 @@ pub struct FamilyType {
 
 /// 복합 구조의 한 층. function: 0 구조, 1 바탕, 2 단열, 3 마감
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-pub struct Layer { pub function: u8, pub thickness: f64 }
+pub struct Layer {
+    pub function: u8,
+    pub thickness: f64,
+}
 
 impl FamilyType {
     /// 층 경계의 위치 (두께에 대한 비율, 0과 1 제외)
     pub fn layer_lines(&self) -> Vec<f64> {
         let total: f64 = self.layers.iter().map(|l| l.thickness).sum();
         let mut at = 0.0;
-        self.layers.iter().take(self.layers.len().saturating_sub(1)).map(|l| { at += l.thickness; at / total }).collect()
+        self.layers
+            .iter()
+            .take(self.layers.len().saturating_sub(1))
+            .map(|l| {
+                at += l.thickness;
+                at / total
+            })
+            .collect()
     }
 }
 
 /// 프로젝트 안에 저장되는 로드한 패밀리의 사본
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct LoadedFamily { pub id: u64, pub family: Family }
+pub struct LoadedFamily {
+    pub id: u64,
+    pub family: Family,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Level { pub id: u64, pub name: String, pub elevation: f64 }
+pub struct Level {
+    pub id: u64,
+    pub name: String,
+    pub elevation: f64,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Grid { pub id: u64, pub name: String, pub a: DVec2, pub b: DVec2 }
+pub struct Grid {
+    pub id: u64,
+    pub name: String,
+    pub a: DVec2,
+    pub b: DVec2,
+}
 
 /// 단면선. a에서 b를 보고 왼쪽을 바라본다.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Section { pub id: u64, pub name: String, pub a: DVec2, pub b: DVec2 }
+pub struct Section {
+    pub id: u64,
+    pub name: String,
+    pub a: DVec2,
+    pub b: DVec2,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocationLine { Center, Exterior, Interior }
+pub enum LocationLine {
+    Center,
+    Exterior,
+    Interior,
+}
 
 impl LocationLine {
     pub const ALL: [LocationLine; 3] = [LocationLine::Center, LocationLine::Exterior, LocationLine::Interior];
     pub fn label(self) -> &'static str {
-        match self { Self::Center => tr("Wall Centerline", "벽 중심선"), Self::Exterior => tr("Finish Face: Exterior", "마감면: 외부"), Self::Interior => tr("Finish Face: Interior", "마감면: 내부") }
+        match self {
+            Self::Center => tr("Wall Centerline", "벽 중심선"),
+            Self::Exterior => tr("Finish Face: Exterior", "마감면: 외부"),
+            Self::Interior => tr("Finish Face: Interior", "마감면: 내부"),
+        }
     }
     /// 위치선에서 벽 중심선까지의 거리 (그리는 방향의 왼쪽이 +, 왼쪽이 외부).
     fn center_shift(self, thickness: f64) -> f64 {
-        match self { Self::Center => 0.0, Self::Exterior => -thickness / 2.0, Self::Interior => thickness / 2.0 }
+        match self {
+            Self::Center => 0.0,
+            Self::Exterior => -thickness / 2.0,
+            Self::Interior => thickness / 2.0,
+        }
     }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-pub enum WallTop { Unconnected(f64), Level { level: u64, offset: f64 } }
+pub enum WallTop {
+    Unconnected(f64),
+    Level { level: u64, offset: f64 },
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum Kind {
     Wall {
-        a: DVec2, b: DVec2, location: LocationLine, base: u64, base_offset: f64, top: WallTop,
+        a: DVec2,
+        b: DVec2,
+        location: LocationLine,
+        base: u64,
+        base_offset: f64,
+        top: WallTop,
         /// 0이면 직선 벽. 원호는 tan(중심각/4).
         #[serde(default)]
         bulge: f64,
     },
     /// 문·창. along은 호스트 벽 시작점에서 개구부 중심까지의 거리.
-    Opening { host: u64, along: f64, sill: f64, flip: bool, hand: bool },
-    Floor { level: u64, offset: f64, points: Vec<DVec2> },
+    Opening {
+        host: u64,
+        along: f64,
+        sill: f64,
+        flip: bool,
+        hand: bool,
+    },
+    Floor {
+        level: u64,
+        offset: f64,
+        points: Vec<DVec2>,
+    },
     Roof {
-        level: u64, offset: f64, points: Vec<DVec2>,
+        level: u64,
+        offset: f64,
+        points: Vec<DVec2>,
         /// 경사(도). 0이면 평지붕.
         #[serde(default)]
         slope: f64,
@@ -123,24 +230,49 @@ pub enum Kind {
         gables: Vec<usize>,
     },
     /// 건물 패드: 경계 안의 지형을 패드 아랫면 높이로 만든다.
-    Pad { level: u64, offset: f64, points: Vec<DVec2> },
+    Pad {
+        level: u64,
+        offset: f64,
+        points: Vec<DVec2>,
+    },
     /// 가구 등 배치 구성요소. angle은 라디안.
-    Component { level: u64, offset: f64, position: DVec2, angle: f64 },
+    Component {
+        level: u64,
+        offset: f64,
+        position: DVec2,
+        angle: f64,
+    },
     /// 기둥: 레벨에서 바로 위 레벨까지
-    Column { level: u64, offset: f64, position: DVec2, angle: f64 },
+    Column {
+        level: u64,
+        offset: f64,
+        position: DVec2,
+        angle: f64,
+    },
     /// 직선 계단: start에서 end 방향으로 바로 위 레벨까지 오른다.
     Stair {
-        level: u64, offset: f64, start: DVec2, end: DVec2,
+        level: u64,
+        offset: f64,
+        start: DVec2,
+        end: DVec2,
         /// end 다음에 이어지는 꺾임 점. 꺾이는 곳에는 참이 생긴다.
         #[serde(default)]
         turns: Vec<DVec2>,
     },
     /// 열린 경로를 따라가는 난간
-    Railing { level: u64, offset: f64, points: Vec<DVec2> },
+    Railing {
+        level: u64,
+        offset: f64,
+        points: Vec<DVec2>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Element { pub id: u64, pub type_id: u64, pub kind: Kind }
+pub struct Element {
+    pub id: u64,
+    pub type_id: u64,
+    pub kind: Kind,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Project {
@@ -212,11 +344,17 @@ pub struct DetailLine {
 }
 
 impl DetailLine {
-    pub fn visible_on(&self, level: u64) -> bool { self.reference || self.level == level }
+    pub fn visible_on(&self, level: u64) -> bool {
+        self.reference || self.level == level
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Spot { pub id: u64, pub level: u64, pub position: DVec2 }
+pub struct Spot {
+    pub id: u64,
+    pub level: u64,
+    pub position: DVec2,
+}
 
 /// 평면 뷰의 설정. id 0은 레벨의 원래 뷰, 나머지는 복제한 뷰.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -235,7 +373,13 @@ pub struct PlanView {
 
 /// 채워진 영역(해치) 또는 구름형 수정기호
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Region { pub id: u64, pub level: u64, pub points: Vec<DVec2>, #[serde(default)] pub cloud: bool }
+pub struct Region {
+    pub id: u64,
+    pub level: u64,
+    pub points: Vec<DVec2>,
+    #[serde(default)]
+    pub cloud: bool,
+}
 
 impl Region {
     /// 닫힌 외곽선. 수정기호는 변마다 반원을 잇는다.
@@ -272,10 +416,12 @@ impl Region {
         let mut out = Vec::new();
         let mut y = low + spacing / 2.0;
         while y < high {
-            let mut xs: Vec<f64> = (0..local.len()).filter_map(|i| {
-                let (p, q) = (local[i], local[(i + 1) % local.len()]);
-                ((p.y > y) != (q.y > y)).then(|| p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y))
-            }).collect();
+            let mut xs: Vec<f64> = (0..local.len())
+                .filter_map(|i| {
+                    let (p, q) = (local[i], local[(i + 1) % local.len()]);
+                    ((p.y > y) != (q.y > y)).then(|| p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y))
+                })
+                .collect();
             xs.sort_by(f64::total_cmp);
             out.extend(xs.chunks_exact(2).map(|x| [turn.rotate(DVec2::new(x[0], y)), turn.rotate(DVec2::new(x[1], y))]));
             y += spacing;
@@ -285,12 +431,19 @@ impl Region {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-pub struct Remark { pub mark: String, pub comments: String }
+pub struct Remark {
+    pub mark: String,
+    pub comments: String,
+}
 
 /// 정렬 치수. a, b는 잰 점이고 place는 치수선이 지나는 점.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Dimension {
-    pub id: u64, pub level: u64, pub a: DVec2, pub b: DVec2, pub place: DVec2,
+    pub id: u64,
+    pub level: u64,
+    pub a: DVec2,
+    pub b: DVec2,
+    pub place: DVec2,
     /// 잰 점이 붙은 객체와 점 번호. 객체가 움직이면 치수도 따라간다.
     #[serde(default)]
     pub anchors: [Option<(u64, u8)>; 2],
@@ -316,7 +469,8 @@ pub fn unit() -> (f64, &'static str) {
 /// 입력한 길이를 mm로. 단위를 붙이면 그 단위, 없으면 표시 단위로 읽는다.
 pub fn parse_length(text: &str) -> Option<f64> {
     let text = text.trim().to_lowercase();
-    let (number, factor) = [("mm", 1.0), ("cm", 10.0), ("m", 1000.0)].iter()
+    let (number, factor) = [("mm", 1.0), ("cm", 10.0), ("m", 1000.0)]
+        .iter()
         .find_map(|(name, f)| text.strip_suffix(name).map(|n| (n.trim(), *f)))
         .unwrap_or((text.as_str(), unit().0));
     number.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v * factor)
@@ -339,7 +493,8 @@ impl Dimension {
                 let radius = self.vertex.distance(self.place);
                 let (u, v) = ((self.a - self.vertex).normalize_or_zero(), (self.b - self.vertex).normalize_or_zero());
                 let sweep = u.angle_to(v);
-                let arc: Vec<DVec2> = (0..=24).map(|i| self.vertex + DVec2::from_angle(sweep * i as f64 / 24.0).rotate(u) * radius).collect();
+                let arc: Vec<DVec2> =
+                    (0..=24).map(|i| self.vertex + DVec2::from_angle(sweep * i as f64 / 24.0).rotate(u) * radius).collect();
                 let mut out: Vec<[DVec2; 2]> = arc.windows(2).map(|w| [w[0], w[1]]).collect();
                 out.extend([[self.vertex, self.vertex + u * radius], [self.vertex, self.vertex + v * radius]]);
                 out
@@ -358,7 +513,10 @@ impl Dimension {
             2 => {
                 let (u, v) = ((self.a - self.vertex).normalize_or_zero(), (self.b - self.vertex).normalize_or_zero());
                 let sweep = u.angle_to(v);
-                (self.vertex + DVec2::from_angle(sweep / 2.0).rotate(u) * self.vertex.distance(self.place), format!("{:.1}°", sweep.abs().to_degrees()))
+                (
+                    self.vertex + DVec2::from_angle(sweep / 2.0).rotate(u) * self.vertex.distance(self.place),
+                    format!("{:.1}°", sweep.abs().to_degrees()),
+                )
             }
             _ => {
                 let (a, b) = self.line();
@@ -388,31 +546,52 @@ impl Dimension {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Room { pub id: u64, pub level: u64, pub name: String, pub position: DVec2 }
+pub struct Room {
+    pub id: u64,
+    pub level: u64,
+    pub name: String,
+    pub position: DVec2,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-pub enum SheetView { Plan(u64), Elevation(usize), Section(u64), PlanCopy(u64, u64) }
+pub enum SheetView {
+    Plan(u64),
+    Elevation(usize),
+    Section(u64),
+    PlanCopy(u64, u64),
+}
 
 /// 시트에 배치한 뷰. position은 뷰 중심의 종이 위 좌표(mm), scale은 축척의 분모.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Viewport { pub view: SheetView, pub position: DVec2, pub scale: f64 }
+pub struct Viewport {
+    pub view: SheetView,
+    pub position: DVec2,
+    pub scale: f64,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Sheet {
-    pub id: u64, pub number: String, pub name: String,
+    pub id: u64,
+    pub number: String,
+    pub name: String,
     /// A1이면 true, 아니면 A3
     pub large: bool,
     pub viewports: Vec<Viewport>,
 }
 
 impl Sheet {
-    pub fn size(&self) -> DVec2 { if self.large { DVec2::new(841.0, 594.0) } else { DVec2::new(420.0, 297.0) } }
+    pub fn size(&self) -> DVec2 {
+        if self.large { DVec2::new(841.0, 594.0) } else { DVec2::new(420.0, 297.0) }
+    }
 }
 
 /// 가져온 DXF 밑그림. 평면에 흐리게 그리고 끝점에 스냅한다.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Underlay {
-    pub id: u64, pub level: u64, pub name: String, pub lines: Vec<[DVec2; 2]>,
+    pub id: u64,
+    pub level: u64,
+    pub name: String,
+    pub lines: Vec<[DVec2; 2]>,
     #[serde(default)]
     pub texts: Vec<(DVec2, f64, String)>,
     /// 가져온 뒤 돌린 각도(도)
@@ -428,7 +607,8 @@ pub struct Underlay {
 
 impl Underlay {
     pub fn center(&self) -> DVec2 {
-        let (lo, hi) = self.lines.iter().flatten().fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let (lo, hi) =
+            self.lines.iter().flatten().fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         if lo.x > hi.x { DVec2::ZERO } else { (lo + hi) / 2.0 }
     }
 
@@ -447,7 +627,13 @@ impl Underlay {
 
 /// 화면 스타일
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
-pub enum Style { Wireframe, HiddenLine, #[default] Shaded, Consistent }
+pub enum Style {
+    Wireframe,
+    HiddenLine,
+    #[default]
+    Shaded,
+    Consistent,
+}
 
 /// 3D·입면·단면 뷰마다의 표시 설정
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -465,16 +651,29 @@ pub struct ViewSettings {
 }
 
 impl Default for ViewSettings {
-    fn default() -> Self { Self { style: Style::Shaded, shadows: false, azimuth: 150.0, altitude: 40.0, section_box: None, hidden: 0 } }
+    fn default() -> Self {
+        Self { style: Style::Shaded, shadows: false, azimuth: 150.0, altitude: 40.0, section_box: None, hidden: 0 }
+    }
 }
 
 /// 평면의 문자 주석. height는 모델 좌표의 글자 높이.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Note { pub id: u64, pub level: u64, pub position: DVec2, pub text: String, pub height: f64 }
+pub struct Note {
+    pub id: u64,
+    pub level: u64,
+    pub position: DVec2,
+    pub text: String,
+    pub height: f64,
+}
 
 /// 바닥의 직사각형 개구부
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct Hole { pub id: u64, pub floor: u64, pub min: DVec2, pub max: DVec2 }
+pub struct Hole {
+    pub id: u64,
+    pub floor: u64,
+    pub min: DVec2,
+    pub max: DVec2,
+}
 
 /// 계단 분류에 속하는 경사로 패밀리
 pub const RAMP: &str = "Ramp";
@@ -505,7 +704,9 @@ impl Prism {
     pub fn new(owner: u64, category: Category, poly: Vec<DVec2>, z0: f64, z1: f64) -> Self {
         Prism { owner, category, poly, z0, z1, material: None, top: None, normals: None, rings: [true, true], hidden: vec![] }
     }
-    pub fn top_poly(&self) -> &[DVec2] { self.top.as_deref().unwrap_or(&self.poly) }
+    pub fn top_poly(&self) -> &[DVec2] {
+        self.top.as_deref().unwrap_or(&self.poly)
+    }
     pub fn volume(&self) -> f64 {
         let mid: Vec<DVec2> = self.poly.iter().zip(self.top_poly()).map(|(a, b)| (*a + *b) / 2.0).collect();
         (polygon_area(&self.poly).abs() + 4.0 * polygon_area(&mid).abs() + polygon_area(self.top_poly()).abs()) / 6.0 * (self.z1 - self.z0)
@@ -541,13 +742,17 @@ impl Prism {
         let top = self.top_poly();
         let faces: Vec<DVec3> = (0..n).map(|i| self.face_normal(i)).collect();
         for i in 0..n {
-            if self.hidden.contains(&i) { continue; }
+            if self.hidden.contains(&i) {
+                continue;
+            }
             let j = (i + 1) % n;
             let corners = [at(self.poly[i], self.z0), at(self.poly[j], self.z0), at(top[j], self.z1), at(top[i], self.z1)];
             let normals = match self.normals.as_ref().and_then(|l| l[i]) {
                 Some(v) => v,
                 None => {
-                    let blend = |other: DVec3| if self.normals.is_none() && other.dot(faces[i]) > SMOOTH_COS { (other + faces[i]).normalize() } else { faces[i] };
+                    let blend = |other: DVec3| {
+                        if self.normals.is_none() && other.dot(faces[i]) > SMOOTH_COS { (other + faces[i]).normalize() } else { faces[i] }
+                    };
                     let (start, end) = (blend(faces[(i + n - 1) % n]), blend(faces[j]));
                     [start, end, end, start]
                 }
@@ -604,12 +809,18 @@ fn segments_cross(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
 
 /// 스케치 경계선이 바닥·지붕을 만들 수 있는 모양인지 확인한다.
 pub fn validate_boundary(p: &[DVec2]) -> Result<(), String> {
-    if p.len() < 3 { return Err(tr("A boundary needs at least 3 points", "경계선은 점이 3개 이상이어야 합니다").into()); }
-    if polygon_area(p).abs() < 10_000.0 { return Err(tr("Area is too small", "면적이 너무 작습니다").into()); }
+    if p.len() < 3 {
+        return Err(tr("A boundary needs at least 3 points", "경계선은 점이 3개 이상이어야 합니다").into());
+    }
+    if polygon_area(p).abs() < 10_000.0 {
+        return Err(tr("Area is too small", "면적이 너무 작습니다").into());
+    }
     let n = p.len();
     for i in 0..n {
         for j in i + 1..n {
-            if segments_cross(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]) { return Err(tr("Boundary lines intersect", "경계선이 서로 교차합니다").into()); }
+            if segments_cross(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]) {
+                return Err(tr("Boundary lines intersect", "경계선이 서로 교차합니다").into());
+            }
         }
     }
     Ok(())
@@ -618,15 +829,23 @@ pub fn validate_boundary(p: &[DVec2]) -> Result<(), String> {
 /// 귀 자르기 방식의 삼각 분할 (단순 다각형).
 pub fn triangulate(poly: &[DVec2]) -> Vec<[DVec2; 3]> {
     let mut v = poly.to_vec();
-    if polygon_area(&v) < 0.0 { v.reverse(); }
+    if polygon_area(&v) < 0.0 {
+        v.reverse();
+    }
     let mut out = Vec::new();
     while v.len() > 3 {
         let n = v.len();
         let ear = (0..n).find(|&i| {
             let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
             (b - a).perp_dot(c - b) > 0.0
-                && !v.iter().any(|&p| p != a && p != b && p != c
-                    && (b - a).perp_dot(p - a) >= 0.0 && (c - b).perp_dot(p - b) >= 0.0 && (a - c).perp_dot(p - c) >= 0.0)
+                && !v.iter().any(|&p| {
+                    p != a
+                        && p != b
+                        && p != c
+                        && (b - a).perp_dot(p - a) >= 0.0
+                        && (c - b).perp_dot(p - b) >= 0.0
+                        && (a - c).perp_dot(p - c) >= 0.0
+                })
         });
         let Some(i) = ear else {
             // 일직선 점이 남은 경우 하나를 제거하고 계속한다.
@@ -636,13 +855,17 @@ pub fn triangulate(poly: &[DVec2]) -> Vec<[DVec2; 3]> {
         out.push([v[(i + n - 1) % n], v[i], v[(i + 1) % n]]);
         v.remove(i);
     }
-    if v.len() == 3 { out.push([v[0], v[1], v[2]]); }
+    if v.len() == 3 {
+        out.push([v[0], v[1], v[2]]);
+    }
     out
 }
 
 fn line_intersection(p: DVec2, r: DVec2, q: DVec2, s: DVec2) -> Option<DVec2> {
     let den = r.perp_dot(s);
-    if den.abs() < 1e-6 * r.length() * s.length() { return None; }
+    if den.abs() < 1e-6 * r.length() * s.length() {
+        return None;
+    }
     Some(p + r * ((q - p).perp_dot(s) / den))
 }
 
@@ -658,13 +881,23 @@ pub struct WallShape {
 }
 
 impl WallShape {
-    pub fn point(&self, s: f64) -> DVec2 { self.curve.point(s) }
-    pub fn tangent(&self, s: f64) -> DVec2 { self.curve.tangent(s) }
-    pub fn normal(&self, s: f64) -> DVec2 { self.tangent(s).perp() }
+    pub fn point(&self, s: f64) -> DVec2 {
+        self.curve.point(s)
+    }
+    pub fn tangent(&self, s: f64) -> DVec2 {
+        self.curve.tangent(s)
+    }
+    pub fn normal(&self, s: f64) -> DVec2 {
+        self.tangent(s).perp()
+    }
     /// 시작점에서 s만큼 떨어진 위치의 [왼쪽, 오른쪽]. 양 끝은 결합을 반영한다.
     pub fn cross_section(&self, s: f64) -> [DVec2; 2] {
-        if s <= 0.5 { return self.start; }
-        if s >= self.length - 0.5 { return self.end; }
+        if s <= 0.5 {
+            return self.start;
+        }
+        if s >= self.length - 0.5 {
+            return self.end;
+        }
         let (c, n) = (self.point(s), self.normal(s) * self.half);
         [c + n, c - n]
     }
@@ -678,8 +911,34 @@ impl WallShape {
 impl Project {
     pub fn new() -> Self {
         let mut p = Project {
-            format: "giteul-project".into(), format_version: FORMAT_VERSION, name: "New Project".into(),
-            next_id: 1, levels: vec![], types: vec![], grids: vec![], elements: vec![], families: vec![], terrain: None, sections: vec![], dimensions: vec![], rooms: vec![], sheets: vec![], underlays: vec![], view_settings: Default::default(), pinned: Default::default(), notes: vec![], tags: false, holes: vec![], groups: vec![], lines: vec![], spots: vec![], attached: Default::default(), plan_views: vec![], regions: vec![], remarks: Default::default(), hidden_categories: vec![],
+            format: "giteul-project".into(),
+            format_version: FORMAT_VERSION,
+            name: "New Project".into(),
+            next_id: 1,
+            levels: vec![],
+            types: vec![],
+            grids: vec![],
+            elements: vec![],
+            families: vec![],
+            terrain: None,
+            sections: vec![],
+            dimensions: vec![],
+            rooms: vec![],
+            sheets: vec![],
+            underlays: vec![],
+            view_settings: Default::default(),
+            pinned: Default::default(),
+            notes: vec![],
+            tags: false,
+            holes: vec![],
+            groups: vec![],
+            lines: vec![],
+            spots: vec![],
+            attached: Default::default(),
+            plan_views: vec![],
+            regions: vec![],
+            remarks: Default::default(),
+            hidden_categories: vec![],
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);
@@ -696,7 +955,20 @@ impl Project {
             (Roof, "Basic Roof", "Flat 250mm", 250.0, 0.0, 0.0, 0.0),
         ] {
             let id = p.take_id();
-            p.types.push(FamilyType { id, category: cat, family: family.into(), name: name.into(), thickness: t, width: w, height: h, sill: s, source: 0, color: None, pattern: 0, layers: vec![] });
+            p.types.push(FamilyType {
+                id,
+                category: cat,
+                family: family.into(),
+                name: name.into(),
+                thickness: t,
+                width: w,
+                height: h,
+                sill: s,
+                source: 0,
+                color: None,
+                pattern: 0,
+                layers: vec![],
+            });
         }
         p.ensure_types();
         p
@@ -718,7 +990,9 @@ impl Project {
     pub fn add_grid(&mut self, a: DVec2, b: DVec2) -> u64 {
         let id = self.take_id();
         let mut n = self.grids.len() + 1;
-        while self.grids.iter().any(|g| g.name == n.to_string()) { n += 1; }
+        while self.grids.iter().any(|g| g.name == n.to_string()) {
+            n += 1;
+        }
         self.grids.push(Grid { id, name: n.to_string(), a, b });
         id
     }
@@ -809,8 +1083,14 @@ impl Project {
     }
 
     pub fn plan_settings(&self, level: u64, id: u64) -> PlanView {
-        self.plan_views.iter().find(|v| v.level == level && v.id == id).cloned()
-            .unwrap_or(PlanView { id, level, name: String::new(), scale: 100.0, cut: 1200.0, crop: None })
+        self.plan_views.iter().find(|v| v.level == level && v.id == id).cloned().unwrap_or(PlanView {
+            id,
+            level,
+            name: String::new(),
+            scale: 100.0,
+            cut: 1200.0,
+            crop: None,
+        })
     }
 
     pub fn set_plan_settings(&mut self, view: PlanView) {
@@ -875,10 +1155,13 @@ impl Project {
         // 경사 변까지의 거리 중 가장 가까운 것
         let height = |p: DVec2| {
             let n = points.len();
-            let near = (0..n).filter(|i| !gables.contains(i)).map(|i| {
-                let (a, b) = (points[i], points[(i + 1) % n]);
-                (b - a).normalize_or_zero().perp_dot(p - a).abs()
-            }).fold(f64::MAX, f64::min);
+            let near = (0..n)
+                .filter(|i| !gables.contains(i))
+                .map(|i| {
+                    let (a, b) = (points[i], points[(i + 1) % n]);
+                    (b - a).normalize_or_zero().perp_dot(p - a).abs()
+                })
+                .fold(f64::MAX, f64::min);
             if near < f64::MAX && covers(points, p) { near * rise } else { 0.0 }
         };
         let at: Vec<f64> = (0..=Self::GABLE_STEPS).map(|i| shape.length * i as f64 / Self::GABLE_STEPS as f64).collect();
@@ -948,9 +1231,12 @@ impl Project {
     pub fn purge_unused(&mut self) -> usize {
         let used: std::collections::HashSet<u64> = self.elements.iter().map(|e| e.type_id).collect();
         let before = self.types.len();
-        let mut kept: Vec<(Category, String)> = self.types.iter().filter(|t| used.contains(&t.id)).map(|t| (t.category, t.family.clone())).collect();
+        let mut kept: Vec<(Category, String)> =
+            self.types.iter().filter(|t| used.contains(&t.id)).map(|t| (t.category, t.family.clone())).collect();
         self.types.retain(|t| {
-            if used.contains(&t.id) { return true; }
+            if used.contains(&t.id) {
+                return true;
+            }
             // 내장 패밀리는 그리기에 필요하므로 유형 하나를 남긴다.
             let key = (t.category, t.family.clone());
             if t.source == 0 && !kept.contains(&key) {
@@ -977,7 +1263,9 @@ impl Project {
     /// 그 위치에서 가장 높은 윗면의 높이. 객체가 없으면 지형, 그것도 없으면 레벨 높이.
     pub fn spot_height(&self, level: u64, at: DVec2) -> f64 {
         let top = self.prisms().iter().filter(|p| point_in_polygon(at, &p.poly)).map(|p| p.z1).fold(f64::MIN, f64::max);
-        if top > f64::MIN { return top; }
+        if top > f64::MIN {
+            return top;
+        }
         self.ground().and_then(|h| crate::terrain::Terrain::height_at(&h, at)).unwrap_or_else(|| self.elevation(level))
     }
 
@@ -990,18 +1278,21 @@ impl Project {
     /// 문·창 태그의 글자와 위치. 번호는 분류 안에서 유형의 순서다.
     pub fn opening_tags(&self, level: u64) -> Vec<(u64, DVec2, String)> {
         let z = self.elevation(level) + 1200.0;
-        self.elements.iter().filter_map(|e| {
-            let Kind::Opening { host, along, flip, .. } = e.kind else { return None };
-            let (w, (z0, z1), t) = (self.wall_shape(host)?, self.wall_z(host)?, self.ty(e.type_id)?);
-            if z0 > z || z1 <= self.elevation(level) + 1.0 {
-                return None;
-            }
-            let n = self.types_of(t.category).position(|x| x.id == t.id)? + 1;
-            let mark = if t.category == Category::Door { "D" } else { "W" };
-            // 문이 열리는 반대쪽에 단다.
-            let side = if flip { 1.0 } else { -1.0 };
-            Some((e.id, w.point(along) + w.normal(along) * side * (w.half + 350.0), format!("{mark}{n}")))
-        }).collect()
+        self.elements
+            .iter()
+            .filter_map(|e| {
+                let Kind::Opening { host, along, flip, .. } = e.kind else { return None };
+                let (w, (z0, z1), t) = (self.wall_shape(host)?, self.wall_z(host)?, self.ty(e.type_id)?);
+                if z0 > z || z1 <= self.elevation(level) + 1.0 {
+                    return None;
+                }
+                let n = self.types_of(t.category).position(|x| x.id == t.id)? + 1;
+                let mark = if t.category == Category::Door { "D" } else { "W" };
+                // 문이 열리는 반대쪽에 단다.
+                let side = if flip { 1.0 } else { -1.0 };
+                Some((e.id, w.point(along) + w.normal(along) * side * (w.half + 350.0), format!("{mark}{n}")))
+            })
+            .collect()
     }
 
     pub fn add_room(&mut self, level: u64, position: DVec2) -> u64 {
@@ -1013,8 +1304,11 @@ impl Project {
 
     /// 객체 외에 선택할 수 있는 것(그리드·단면·치수·룸)인지
     pub fn has(&self, id: u64) -> bool {
-        self.element(id).is_some() || self.grids.iter().any(|x| x.id == id) || self.sections.iter().any(|x| x.id == id)
-            || self.dimensions.iter().any(|x| x.id == id) || self.rooms.iter().any(|x| x.id == id)
+        self.element(id).is_some()
+            || self.grids.iter().any(|x| x.id == id)
+            || self.sections.iter().any(|x| x.id == id)
+            || self.dimensions.iter().any(|x| x.id == id)
+            || self.rooms.iter().any(|x| x.id == id)
     }
 
     pub fn add(&mut self, type_id: u64, kind: Kind) -> u64 {
@@ -1023,14 +1317,28 @@ impl Project {
         id
     }
 
-    pub fn level(&self, id: u64) -> Option<&Level> { self.levels.iter().find(|l| l.id == id) }
-    pub fn ty(&self, id: u64) -> Option<&FamilyType> { self.types.iter().find(|t| t.id == id) }
-    pub fn element(&self, id: u64) -> Option<&Element> { self.elements.iter().find(|e| e.id == id) }
-    pub fn element_mut(&mut self, id: u64) -> Option<&mut Element> { self.elements.iter_mut().find(|e| e.id == id) }
-    pub fn types_of(&self, c: Category) -> impl Iterator<Item = &FamilyType> { self.types.iter().filter(move |t| t.category == c) }
-    pub fn category_of(&self, e: &Element) -> Category { self.ty(e.type_id).map_or(Category::Wall, |t| t.category) }
+    pub fn level(&self, id: u64) -> Option<&Level> {
+        self.levels.iter().find(|l| l.id == id)
+    }
+    pub fn ty(&self, id: u64) -> Option<&FamilyType> {
+        self.types.iter().find(|t| t.id == id)
+    }
+    pub fn element(&self, id: u64) -> Option<&Element> {
+        self.elements.iter().find(|e| e.id == id)
+    }
+    pub fn element_mut(&mut self, id: u64) -> Option<&mut Element> {
+        self.elements.iter_mut().find(|e| e.id == id)
+    }
+    pub fn types_of(&self, c: Category) -> impl Iterator<Item = &FamilyType> {
+        self.types.iter().filter(move |t| t.category == c)
+    }
+    pub fn category_of(&self, e: &Element) -> Category {
+        self.ty(e.type_id).map_or(Category::Wall, |t| t.category)
+    }
 
-    pub fn elevation(&self, level: u64) -> f64 { self.level(level).map_or(0.0, |l| l.elevation) }
+    pub fn elevation(&self, level: u64) -> f64 {
+        self.level(level).map_or(0.0, |l| l.elevation)
+    }
 
     pub fn wall_z(&self, id: u64) -> Option<(f64, f64)> {
         let Kind::Wall { base, base_offset, top, .. } = self.element(id)?.kind else { return None };
@@ -1061,7 +1369,9 @@ impl Project {
         let (curve, half) = self.centerline(e)?;
         let (a, b) = (curve.a, curve.b);
         let length = curve.length();
-        if a.distance(b) < 1.0 { return None; }
+        if a.distance(b) < 1.0 {
+            return None;
+        }
         let (n0, n1) = (curve.tangent(0.0).perp() * half, curve.tangent(length).perp() * half);
         let mut shape = WallShape { curve, length, half, start: [a + n0, a - n0], end: [b + n1, b - n1] };
         // 원호 벽은 끝점의 접선 방향으로 결합한다.
@@ -1076,10 +1386,16 @@ impl Project {
             let mut tee = None;
             for o in &self.elements {
                 let Kind::Wall { a: oa, b: ob, base: obase, bulge: obulge, .. } = o.kind else { continue };
-                if o.id == id || obase != base { continue; }
-                if oa.distance(joint) < JOIN_TOL { meets.push((o, true)); }
-                else if ob.distance(joint) < JOIN_TOL { meets.push((o, false)); }
-                else if (Curve { a: oa, b: ob, bulge: obulge }).project(joint).1 < JOIN_TOL { tee = Some(o); }
+                if o.id == id || obase != base {
+                    continue;
+                }
+                if oa.distance(joint) < JOIN_TOL {
+                    meets.push((o, true));
+                } else if ob.distance(joint) < JOIN_TOL {
+                    meets.push((o, false));
+                } else if (Curve { a: oa, b: ob, bulge: obulge }).project(joint).1 < JOIN_TOL {
+                    tee = Some(o);
+                }
             }
             // result[0] = out 기준 왼쪽, result[1] = 오른쪽
             let mut result = None;
@@ -1094,7 +1410,9 @@ impl Project {
                     let r = line_intersection(corner(-1.0), out, ocorner(1.0), odir);
                     if let (Some(l), Some(r)) = (l, r) {
                         let limit = 6.0 * half.max(ohalf);
-                        if l.distance(endpoint) < limit && r.distance(endpoint) < limit { result = Some([l, r]); }
+                        if l.distance(endpoint) < limit && r.distance(endpoint) < limit {
+                            result = Some([l, r]);
+                        }
                     }
                 }
             } else if meets.is_empty() {
@@ -1103,16 +1421,24 @@ impl Project {
                         let at = other.project(endpoint).0.clamp(0.0, other.length());
                         let odir = other.tangent(at);
                         let mut on = odir.perp();
-                        if on.dot(out) < 0.0 { on = -on; }
+                        if on.dot(out) < 0.0 {
+                            on = -on;
+                        }
                         let face = other.point(at) + on * ohalf;
                         let l = line_intersection(corner(1.0), out, face, odir);
                         let r = line_intersection(corner(-1.0), out, face, odir);
-                        if let (Some(l), Some(r)) = (l, r) { result = Some([l, r]); }
+                        if let (Some(l), Some(r)) = (l, r) {
+                            result = Some([l, r]);
+                        }
                     }
                 }
             }
             if let Some([l, r]) = result {
-                if is_end { shape.end = [r, l]; } else { shape.start = [l, r]; }
+                if is_end {
+                    shape.end = [r, l];
+                } else {
+                    shape.start = [l, r];
+                }
             }
         }
         Some(shape)
@@ -1121,14 +1447,20 @@ impl Project {
     /// 벽에 있는 개구부 (시작, 끝, 아래 높이, 위 높이, 객체 id). 거리는 벽 시작점 기준, 높이는 절대값.
     pub fn openings(&self, wall: u64) -> Vec<(f64, f64, f64, f64, u64)> {
         let Some((z0, z1)) = self.wall_z(wall) else { return vec![] };
-        let mut list: Vec<_> = self.elements.iter().filter_map(|e| {
-            let Kind::Opening { host, along, sill, .. } = e.kind else { return None };
-            if host != wall { return None; }
-            let t = self.ty(e.type_id)?;
-            let low = (z0 + sill).clamp(z0, z1);
-            let high = (z0 + sill + t.height).clamp(z0, z1);
-            Some((along - t.width / 2.0, along + t.width / 2.0, low, high, e.id))
-        }).collect();
+        let mut list: Vec<_> = self
+            .elements
+            .iter()
+            .filter_map(|e| {
+                let Kind::Opening { host, along, sill, .. } = e.kind else { return None };
+                if host != wall {
+                    return None;
+                }
+                let t = self.ty(e.type_id)?;
+                let low = (z0 + sill).clamp(z0, z1);
+                let high = (z0 + sill + t.height).clamp(z0, z1);
+                Some((along - t.width / 2.0, along + t.width / 2.0, low, high, e.id))
+            })
+            .collect();
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
         list
     }
@@ -1136,9 +1468,12 @@ impl Project {
     /// 벽에 폭 width의 개구부를 넣을 수 있는 위치로 보정한다. 자리가 없으면 None.
     pub fn fit_opening(&self, wall: u64, along: f64, width: f64, ignore: u64) -> Option<f64> {
         let s = self.wall_shape(wall)?;
-        if s.length < width { return None; }
+        if s.length < width {
+            return None;
+        }
         let along = along.clamp(width / 2.0, s.length - width / 2.0);
-        let overlaps = self.openings(wall).iter().any(|o| o.4 != ignore && along - width / 2.0 < o.1 - 0.5 && along + width / 2.0 > o.0 + 0.5);
+        let overlaps =
+            self.openings(wall).iter().any(|o| o.4 != ignore && along - width / 2.0 < o.1 - 0.5 && along + width / 2.0 > o.0 + 0.5);
         (!overlaps).then_some(along)
     }
 
@@ -1160,7 +1495,10 @@ impl Project {
                     for w in cuts.windows(2) {
                         let (from, to) = (s.cross_section(w[0]), s.cross_section(w[1]));
                         let normals = s.curve.is_arc().then(|| {
-                            let n = |at: f64| { let n = s.normal(at); DVec3::new(n.x, n.y, 0.0) };
+                            let n = |at: f64| {
+                                let n = s.normal(at);
+                                DVec3::new(n.x, n.y, 0.0)
+                            };
                             let (a, b) = (n(w[0]), n(w[1]));
                             vec![Some([-a, -b, -b, -a]), None, Some([b, a, a, b]), None]
                         });
@@ -1168,10 +1506,22 @@ impl Project {
                             if hi - lo > 0.5 {
                                 // 곡선 벽 내부의 이음면은 그리지 않는다.
                                 let mut hidden = Vec::new();
-                                let inner = |d: f64| d > 0.5 && d < s.length - 0.5 && !openings.iter().any(|o| (o.0 - d).abs() <= 0.5 || (o.1 - d).abs() <= 0.5);
-                                if normals.is_some() && inner(w[1]) { hidden.push(1); }
-                                if normals.is_some() && inner(w[0]) { hidden.push(3); }
-                                out.push(Prism { normals: normals.clone(), hidden, ..Prism::new(e.id, category, vec![from[1], to[1], to[0], from[0]], lo, hi) });
+                                let inner = |d: f64| {
+                                    d > 0.5
+                                        && d < s.length - 0.5
+                                        && !openings.iter().any(|o| (o.0 - d).abs() <= 0.5 || (o.1 - d).abs() <= 0.5)
+                                };
+                                if normals.is_some() && inner(w[1]) {
+                                    hidden.push(1);
+                                }
+                                if normals.is_some() && inner(w[0]) {
+                                    hidden.push(3);
+                                }
+                                out.push(Prism {
+                                    normals: normals.clone(),
+                                    hidden,
+                                    ..Prism::new(e.id, category, vec![from[1], to[1], to[0], from[0]], lo, hi)
+                                });
                             }
                         };
                         let middle = (w[0] + w[1]) / 2.0;
@@ -1197,7 +1547,13 @@ impl Project {
                     let (depth, offset) = if category == Category::Door { (40.0, (s.half - 20.0) * side) } else { (24.0, 0.0) };
                     let c = s.point(*along) + s.normal(*along) * offset;
                     let (h, d) = (s.tangent(*along) * (t.width / 2.0 - 1.0), s.normal(*along) * (depth / 2.0));
-                    out.push(Prism::new(e.id, category, vec![c - h - d, c + h - d, c + h + d, c - h + d], z0 + sill, z0 + sill + t.height - 1.0));
+                    out.push(Prism::new(
+                        e.id,
+                        category,
+                        vec![c - h - d, c + h - d, c + h + d, c - h + d],
+                        z0 + sill,
+                        z0 + sill + t.height - 1.0,
+                    ));
                 }
                 Kind::Floor { level, offset, points } => {
                     let top = self.elevation(*level) + offset;
@@ -1219,13 +1575,24 @@ impl Project {
                     let z1 = z0 + self.rise(*level);
                     let (x, y) = (DVec2::from_angle(*angle), DVec2::from_angle(*angle).perp());
                     if t.family == ROUND_COLUMN {
-                        let poly: Vec<DVec2> = (0..32).map(|i| *position + DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0) * (t.width / 2.0)).collect();
-                        let normal = |i: usize| { let n = DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0); DVec3::new(n.x, n.y, 0.0) };
+                        let poly: Vec<DVec2> = (0..32)
+                            .map(|i| *position + DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0) * (t.width / 2.0))
+                            .collect();
+                        let normal = |i: usize| {
+                            let n = DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0);
+                            DVec3::new(n.x, n.y, 0.0)
+                        };
                         let normals = (0..32).map(|i| Some([normal(i), normal(i + 1), normal(i + 1), normal(i)])).collect();
                         out.push(Prism { normals: Some(normals), ..Prism::new(e.id, category, poly, z0, z1) });
                     } else {
                         let (w, d) = (x * (t.width / 2.0), y * (t.thickness / 2.0));
-                        out.push(Prism::new(e.id, category, vec![*position - w - d, *position + w - d, *position + w + d, *position - w + d], z0, z1));
+                        out.push(Prism::new(
+                            e.id,
+                            category,
+                            vec![*position - w - d, *position + w - d, *position + w + d, *position - w + d],
+                            z0,
+                            z1,
+                        ));
                     }
                 }
                 Kind::Stair { level, offset, start, end, turns } => {
@@ -1256,7 +1623,13 @@ impl Project {
                         // 1m를 넘지 않는 간격의 기둥
                         let n = (length / 1000.0).ceil().max(1.0) as usize;
                         for i in 0..=n {
-                            out.push(Prism::new(e.id, category, square(w[0] + dir * (length * i as f64 / n as f64), dir, 25.0), z, z + 1050.0));
+                            out.push(Prism::new(
+                                e.id,
+                                category,
+                                square(w[0] + dir * (length * i as f64 / n as f64), dir, 25.0),
+                                z,
+                                z + 1050.0,
+                            ));
                         }
                     }
                 }
@@ -1276,7 +1649,12 @@ impl Project {
     /// 바로 위 레벨까지의 높이. 없으면 3000.
     pub fn rise(&self, level: u64) -> f64 {
         let z = self.elevation(level);
-        self.levels.iter().map(|l| l.elevation - z).filter(|d| *d > 1.0).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d)))).unwrap_or(3000.0)
+        self.levels
+            .iter()
+            .map(|l| l.elevation - z)
+            .filter(|d| *d > 1.0)
+            .fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))))
+            .unwrap_or(3000.0)
     }
 
     /// 챌판 수와 챌판 높이 (최대 180mm)
@@ -1332,7 +1710,20 @@ impl Project {
         ] {
             if !self.types.iter().any(|x| x.category == category && x.family == family) {
                 let id = self.take_id();
-                self.types.push(FamilyType { id, category, family: family.into(), name: name.into(), thickness: t, width, height: 0.0, sill: 0.0, source: 0, color: None, pattern: 0, layers: vec![] });
+                self.types.push(FamilyType {
+                    id,
+                    category,
+                    family: family.into(),
+                    name: name.into(),
+                    thickness: t,
+                    width,
+                    height: 0.0,
+                    sill: 0.0,
+                    source: 0,
+                    color: None,
+                    pattern: 0,
+                    layers: vec![],
+                });
             }
         }
     }
@@ -1394,35 +1785,56 @@ impl Project {
             let chamfer = b.chamfer.min(size[0].min(size[1]).min(size[2]) / 2.0 - 0.5).max(0.0);
             let segments = b.segments.clamp(1, 12) as usize;
             // 아래 모서리의 (안쪽으로 들어간 거리, 바닥에서의 높이, 연직 각도)
-            let bevel: Vec<(f64, f64, f64)> = (0..=segments).map(|k| {
-                let a = std::f64::consts::FRAC_PI_2 * k as f64 / segments as f64;
-                (chamfer * (1.0 - a.sin()), chamfer * (1.0 - a.cos()), a)
-            }).collect();
+            let bevel: Vec<(f64, f64, f64)> = (0..=segments)
+                .map(|k| {
+                    let a = std::f64::consts::FRAC_PI_2 * k as f64 / segments as f64;
+                    (chamfer * (1.0 - a.sin()), chamfer * (1.0 - a.cos()), a)
+                })
+                .collect();
             match loaded.family.solids.get(b.solid).filter(|s| !s.profile.is_empty()) {
-                None if chamfer < 0.5 => out.push(base(vec![at(b.min[0], b.min[1]), at(b.max[0], b.min[1]), at(b.max[0], b.max[1]), at(b.min[0], b.max[1])])),
+                None if chamfer < 0.5 => {
+                    out.push(base(vec![at(b.min[0], b.min[1]), at(b.max[0], b.min[1]), at(b.max[0], b.max[1]), at(b.min[0], b.max[1])]))
+                }
                 None => {
                     let corners = [
-                        (b.max[0] - chamfer, b.max[1] - chamfer), (b.min[0] + chamfer, b.max[1] - chamfer),
-                        (b.min[0] + chamfer, b.min[1] + chamfer), (b.max[0] - chamfer, b.min[1] + chamfer),
+                        (b.max[0] - chamfer, b.max[1] - chamfer),
+                        (b.min[0] + chamfer, b.max[1] - chamfer),
+                        (b.min[0] + chamfer, b.min[1] + chamfer),
+                        (b.max[0] - chamfer, b.min[1] + chamfer),
                     ];
                     // 평면 모서리의 각도
-                    let turns: Vec<(usize, f64)> = (0..4).flat_map(|c| (0..=segments).map(move |k| (c, std::f64::consts::FRAC_PI_2 * (c as f64 + k as f64 / segments as f64)))).collect();
-                    let ring = |inset: f64| turns.iter().map(|&(c, a)| {
-                        let r = (chamfer - inset).max(0.05);
-                        at(corners[c].0 + r * a.cos(), corners[c].1 + r * a.sin())
-                    }).collect::<Vec<_>>();
+                    let turns: Vec<(usize, f64)> = (0..4)
+                        .flat_map(|c| {
+                            (0..=segments).map(move |k| (c, std::f64::consts::FRAC_PI_2 * (c as f64 + k as f64 / segments as f64)))
+                        })
+                        .collect();
+                    let ring = |inset: f64| {
+                        turns
+                            .iter()
+                            .map(|&(c, a)| {
+                                let r = (chamfer - inset).max(0.05);
+                                at(corners[c].0 + r * a.cos(), corners[c].1 + r * a.sin())
+                            })
+                            .collect::<Vec<_>>()
+                    };
                     let mut levels: Vec<(f64, f64, f64)> = bevel.clone();
                     levels.extend(bevel.iter().rev().map(|&(d, h, a)| (d, size[2] - h, std::f64::consts::PI - a)));
                     let count = levels.len() - 1;
                     for (k, w) in levels.windows(2).enumerate() {
                         let (p, q) = (w[0], w[1]);
-                        if q.1 - p.1 < 0.05 { continue; }
+                        if q.1 - p.1 < 0.05 {
+                            continue;
+                        }
                         let normal = |i: usize, tilt: f64| {
                             let a = turns[i % turns.len()].1;
                             let v = x * a.cos() + y * a.sin();
                             DVec3::new(v.x * tilt.sin(), v.y * tilt.sin(), -tilt.cos())
                         };
-                        let normals = (segments > 1).then(|| (0..turns.len()).map(|i| Some([normal(i, p.2), normal(i + 1, p.2), normal(i + 1, q.2), normal(i, q.2)])).collect());
+                        let normals = (segments > 1).then(|| {
+                            (0..turns.len())
+                                .map(|i| Some([normal(i, p.2), normal(i + 1, p.2), normal(i + 1, q.2), normal(i, q.2)]))
+                                .collect()
+                        });
                         // 둥근 모서리는 평평한 면과 만나는 곳에만 선을 그린다.
                         let line = |level: usize| segments == 1 || level == segments || level == segments + 1;
                         out.push(Prism {
@@ -1451,15 +1863,24 @@ impl Project {
                     }
                     const AROUND: usize = 40;
                     // 프로파일 구간의 바깥 방향 (반지름, 높이)
-                    let slope = |k: usize| DVec2::new((profile[k + 1][1] - profile[k][1]) * height, -(profile[k + 1][0] - profile[k][0]) * radius.x).normalize_or_zero();
+                    let slope = |k: usize| {
+                        DVec2::new((profile[k + 1][1] - profile[k][1]) * height, -(profile[k + 1][0] - profile[k][0]) * radius.x)
+                            .normalize_or_zero()
+                    };
                     for k in 0..profile.len().saturating_sub(1) {
                         let (p, q) = (profile[k], profile[k + 1]);
-                        if (q[1] - p[1]) * height < 0.5 { continue; }
-                        let ring = |ratio: f64| (0..AROUND).map(|i| {
-                            let a = DVec2::from_angle(std::f64::consts::TAU * i as f64 / AROUND as f64);
-                            let v = center + a * radius * ratio.max(0.001);
-                            at(v.x, v.y)
-                        }).collect::<Vec<_>>();
+                        if (q[1] - p[1]) * height < 0.5 {
+                            continue;
+                        }
+                        let ring = |ratio: f64| {
+                            (0..AROUND)
+                                .map(|i| {
+                                    let a = DVec2::from_angle(std::f64::consts::TAU * i as f64 / AROUND as f64);
+                                    let v = center + a * radius * ratio.max(0.001);
+                                    at(v.x, v.y)
+                                })
+                                .collect::<Vec<_>>()
+                        };
                         let joined = |other: usize| {
                             let (a, b) = (slope(k), slope(other));
                             if a.dot(b) > SMOOTH_COS { (a + b).normalize() } else { a }
@@ -1471,7 +1892,8 @@ impl Project {
                             let v = x * a.x + y * a.y;
                             DVec3::new(v.x * n.x, v.y * n.x, n.y)
                         };
-                        let normals = (0..AROUND).map(|i| Some([normal(i, low), normal(i + 1, low), normal(i + 1, high), normal(i, high)])).collect();
+                        let normals =
+                            (0..AROUND).map(|i| Some([normal(i, low), normal(i + 1, low), normal(i + 1, high), normal(i, high)])).collect();
                         let sharp = |k: usize| k == 0 || k + 1 == profile.len() || slope(k - 1).dot(slope(k)) <= SMOOTH_COS;
                         out.push(Prism {
                             z0: z + b.min[2] + p[1] * height,
@@ -1492,12 +1914,25 @@ impl Project {
     /// 반환값은 첫 번째 유형의 id.
     pub fn load_family(&mut self, family: &Family) -> Result<u64, String> {
         family.validate()?;
-        let category = match family.category { FamilyCategory::Component => Category::Component, FamilyCategory::Door => Category::Door, FamilyCategory::Window => Category::Window };
+        let category = match family.category {
+            FamilyCategory::Component => Category::Component,
+            FamilyCategory::Door => Category::Door,
+            FamilyCategory::Window => Category::Window,
+        };
         let old = self.families.iter().position(|f| f.family.name == family.name);
         if let Some(i) = old {
-            if self.families[i].family.category != family.category { return Err(tr("A family of another category has this name. Rename it", "같은 이름의 다른 분류 패밀리가 있습니다. 이름을 바꾸십시오").into()); }
+            if self.families[i].family.category != family.category {
+                return Err(tr(
+                    "A family of another category has this name. Rename it",
+                    "같은 이름의 다른 분류 패밀리가 있습니다. 이름을 바꾸십시오",
+                )
+                .into());
+            }
         }
-        let fid = match old { Some(i) => self.families[i].id, None => self.take_id() };
+        let fid = match old {
+            Some(i) => self.families[i].id,
+            None => self.take_id(),
+        };
         match old {
             Some(i) => self.families[i].family = family.clone(),
             None => self.families.push(LoadedFamily { id: fid, family: family.clone() }),
@@ -1507,16 +1942,32 @@ impl Project {
         let mut ids = Vec::new();
         for def in &family.types {
             let v = family.values(Some(def))?;
-            let id = match previous.iter().find(|t| t.name == def.name) { Some(t) => t.id, None => self.take_id() };
+            let id = match previous.iter().find(|t| t.name == def.name) {
+                Some(t) => t.id,
+                None => self.take_id(),
+            };
             let sill = previous.iter().find(|t| t.id == id).map_or(if category == Category::Window { 900.0 } else { 0.0 }, |t| t.sill);
             self.types.push(FamilyType {
-                id, category, family: family.name.clone(), name: def.name.clone(), thickness: 0.0,
-                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0), height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0), sill, source: fid, pattern: 0, layers: vec![], color: previous.iter().find(|t| t.id == id).and_then(|t| t.color) });
+                id,
+                category,
+                family: family.name.clone(),
+                name: def.name.clone(),
+                thickness: 0.0,
+                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0),
+                height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0),
+                sill,
+                source: fid,
+                pattern: 0,
+                layers: vec![],
+                color: previous.iter().find(|t| t.id == id).and_then(|t| t.color),
+            });
             ids.push(id);
         }
         // 없어진 유형을 쓰던 객체는 첫 번째 유형으로 바꾼다.
         for e in &mut self.elements {
-            if previous.iter().any(|t| t.id == e.type_id) && !ids.contains(&e.type_id) { e.type_id = ids[0]; }
+            if previous.iter().any(|t| t.id == e.type_id) && !ids.contains(&e.type_id) {
+                e.type_id = ids[0];
+            }
         }
         Ok(ids[0])
     }
@@ -1571,7 +2022,9 @@ impl Project {
                 if ids.contains(&e.id) && !ids.contains(&host) {
                     if let (Some(s), Some(t)) = (self.wall_shape(host), self.ty(e.type_id)) {
                         let moved = f(s.point(along));
-                        if let Some(n) = self.fit_opening(host, s.curve.project(moved).0, t.width, e.id) { moves.push((e.id, n)); }
+                        if let Some(n) = self.fit_opening(host, s.curve.project(moved).0, t.width, e.id) {
+                            moves.push((e.id, n));
+                        }
                     }
                 }
             }
@@ -1581,9 +2034,13 @@ impl Project {
                 Kind::Wall { a, b, bulge, .. } if ids.contains(&e.id) => {
                     *a = f(*a);
                     *b = f(*b);
-                    if mirrored { *bulge = -*bulge; }
+                    if mirrored {
+                        *bulge = -*bulge;
+                    }
                 }
-                Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
+                Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } if ids.contains(&e.id) => {
+                    points.iter_mut().for_each(|p| *p = f(*p))
+                }
                 Kind::Stair { start, end, turns, .. } if ids.contains(&e.id) => {
                     (*start, *end) = (f(*start), f(*end));
                     turns.iter_mut().for_each(|p| *p = f(*p));
@@ -1598,10 +2055,15 @@ impl Project {
                 }
                 _ => {}
             }
-            if let (Some((_, n)), Kind::Opening { along, .. }) = (moves.iter().find(|m| m.0 == e.id), &mut e.kind) { *along = *n; }
+            if let (Some((_, n)), Kind::Opening { along, .. }) = (moves.iter().find(|m| m.0 == e.id), &mut e.kind) {
+                *along = *n;
+            }
         }
         for g in &mut self.grids {
-            if ids.contains(&g.id) { g.a = f(g.a); g.b = f(g.b); }
+            if ids.contains(&g.id) {
+                g.a = f(g.a);
+                g.b = f(g.b);
+            }
         }
         for d in self.dimensions.iter_mut().filter(|d| ids.contains(&d.id)) {
             (d.a, d.b, d.place, d.vertex) = (f(d.a), f(d.b), f(d.place), f(d.vertex));
@@ -1613,30 +2075,43 @@ impl Project {
             if ids.contains(&s.id) {
                 (s.a, s.b) = (f(s.a), f(s.b));
                 // 대칭하면 보는 방향도 대칭되도록 끝점을 바꾼다.
-                if mirrored { std::mem::swap(&mut s.a, &mut s.b); }
+                if mirrored {
+                    std::mem::swap(&mut s.a, &mut s.b);
+                }
             }
         }
     }
 
     /// 복사본을 만들고 새 id 목록을 돌려준다. 벽을 복사하면 문·창도 복사한다.
     pub fn duplicate(&mut self, ids: &[u64]) -> Vec<u64> {
-        let source: Vec<Element> = self.elements.iter().filter(|e| {
-            ids.contains(&e.id) || matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host))
-        }).cloned().collect();
+        let source: Vec<Element> = self
+            .elements
+            .iter()
+            .filter(|e| ids.contains(&e.id) || matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)))
+            .cloned()
+            .collect();
         let mut map = std::collections::HashMap::new();
-        for e in &source { map.insert(e.id, self.take_id()); }
+        for e in &source {
+            map.insert(e.id, self.take_id());
+        }
         for mut e in source {
             if let Kind::Opening { host, .. } = &mut e.kind {
-                if let Some(n) = map.get(host) { *host = *n; }
+                if let Some(n) = map.get(host) {
+                    *host = *n;
+                }
             }
             e.id = map[&e.id];
             self.elements.push(e);
         }
         let grids: Vec<Grid> = self.grids.iter().filter(|g| ids.contains(&g.id)).cloned().collect();
         let mut new: Vec<u64> = map.values().copied().collect();
-        for g in grids { new.push(self.add_grid(g.a, g.b)); }
+        for g in grids {
+            new.push(self.add_grid(g.a, g.b));
+        }
         let sections: Vec<Section> = self.sections.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
-        for s in sections { new.push(self.add_section(s.a, s.b)); }
+        for s in sections {
+            new.push(self.add_section(s.a, s.b));
+        }
         new
     }
 
@@ -1645,12 +2120,18 @@ impl Project {
         let Some(e) = self.element(id) else { return };
         let Kind::Wall { a, b, bulge, .. } = e.kind else { return };
         // 원호 벽은 길이로 수정하지 않는다.
-        if length < 10.0 || bulge != 0.0 { return; }
+        if length < 10.0 || bulge != 0.0 {
+            return;
+        }
         let new_b = a + (b - a).normalize_or_zero() * length;
         for e in &mut self.elements {
             if let Kind::Wall { a, b: wb, .. } = &mut e.kind {
-                if a.distance(b) < JOIN_TOL { *a = new_b; }
-                if wb.distance(b) < JOIN_TOL { *wb = new_b; }
+                if a.distance(b) < JOIN_TOL {
+                    *a = new_b;
+                }
+                if wb.distance(b) < JOIN_TOL {
+                    *wb = new_b;
+                }
             }
         }
     }
@@ -1668,7 +2149,9 @@ impl Project {
             for j in 0..=terrain::CELLS {
                 for i in 0..=terrain::CELLS {
                     let p = terrain::position(i, j);
-                    if p.x < lo.x - reach || p.y < lo.y - reach || p.x > hi.x + reach || p.y > hi.y + reach { continue; }
+                    if p.x < lo.x - reach || p.y < lo.y - reach || p.x > hi.x + reach || p.y > hi.y + reach {
+                        continue;
+                    }
                     let n = points.len();
                     if point_in_polygon(p, points) || (0..n).any(|k| segment_distance(p, points[k], points[(k + 1) % n]) < reach) {
                         heights.to_mut()[j * (terrain::CELLS + 1) + i] = z;
@@ -1690,17 +2173,28 @@ impl Project {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        if value["format"] != "giteul-project" { return Err(tr("Not a Giteul project file", "기틀 프로젝트 파일이 아닙니다").into()); }
-        if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 { return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into()); }
+        if value["format"] != "giteul-project" {
+            return Err(tr("Not a Giteul project file", "기틀 프로젝트 파일이 아닙니다").into());
+        }
+        if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 {
+            return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into());
+        }
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 }
 
 /// 되돌리기: 명령 하나마다 직전 상태를 보관한다.
-pub struct History<T = Project> { undo: Vec<T>, redo: Vec<T>, hold: bool, open: bool }
+pub struct History<T = Project> {
+    undo: Vec<T>,
+    redo: Vec<T>,
+    hold: bool,
+    open: bool,
+}
 
 impl<T> Default for History<T> {
-    fn default() -> Self { Self { undo: Vec::new(), redo: Vec::new(), hold: false, open: false } }
+    fn default() -> Self {
+        Self { undo: Vec::new(), redo: Vec::new(), hold: false, open: false }
+    }
 }
 
 impl<T: Clone + PartialEq> History<T> {
@@ -1711,26 +2205,38 @@ impl<T: Clone + PartialEq> History<T> {
         if *project != before {
             if !self.open {
                 self.undo.push(before);
-                if self.undo.len() > UNDO_LIMIT { self.undo.remove(0); }
+                if self.undo.len() > UNDO_LIMIT {
+                    self.undo.remove(0);
+                }
                 self.redo.clear();
             }
             self.open = self.hold;
         }
         out
     }
-    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
-    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
     /// 값을 끌거나 입력하는 동안(active)의 변경은 하나의 되돌리기 단위로 묶는다.
     pub fn group(&mut self, active: bool) {
         self.hold = active;
-        if !active { self.open = false; }
+        if !active {
+            self.open = false;
+        }
     }
     pub fn undo(&mut self, p: &mut T) {
         self.open = false;
-        if let Some(prev) = self.undo.pop() { self.redo.push(std::mem::replace(p, prev)); }
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(p, prev));
+        }
     }
     pub fn redo(&mut self, p: &mut T) {
-        if let Some(next) = self.redo.pop() { self.undo.push(std::mem::replace(p, next)); }
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(p, next));
+        }
     }
 }
 
@@ -1760,21 +2266,49 @@ mod tests {
         let mut p = super::Project::new();
         let t = p.types.iter().find(|t| t.family == super::CURTAIN).unwrap().id;
         let base = p.levels[0].id;
-        p.add(t, super::Kind::Wall { a: glam::DVec2::ZERO, b: glam::DVec2::new(6000.0, 0.0), location: super::LocationLine::Center, base, base_offset: 0.0, top: super::WallTop::Unconnected(3000.0), bulge: 0.0 });
+        p.add(
+            t,
+            super::Kind::Wall {
+                a: glam::DVec2::ZERO,
+                b: glam::DVec2::new(6000.0, 0.0),
+                location: super::LocationLine::Center,
+                base,
+                base_offset: 0.0,
+                top: super::WallTop::Unconnected(3000.0),
+                bulge: 0.0,
+            },
+        );
         let panels = p.prisms().iter().filter(|s| s.category == super::Category::Window).count();
         assert_eq!(panels, 8);
     }
 
     use super::*;
 
-    fn v(x: f64, y: f64) -> DVec2 { DVec2::new(x, y) }
-    fn type_id(p: &Project, c: Category) -> u64 { p.types_of(c).next().unwrap().id }
+    fn v(x: f64, y: f64) -> DVec2 {
+        DVec2::new(x, y)
+    }
+    fn type_id(p: &Project, c: Category) -> u64 {
+        p.types_of(c).next().unwrap().id
+    }
     fn wall(p: &mut Project, a: DVec2, b: DVec2) -> u64 {
         let t = type_id(p, Category::Wall);
         let (base, top) = (p.levels[0].id, p.levels[1].id);
-        p.add(t, Kind::Wall { a, b, location: LocationLine::Center, base, base_offset: 0.0, top: WallTop::Level { level: top, offset: 0.0 }, bulge: 0.0 })
+        p.add(
+            t,
+            Kind::Wall {
+                a,
+                b,
+                location: LocationLine::Center,
+                base,
+                base_offset: 0.0,
+                top: WallTop::Level { level: top, offset: 0.0 },
+                bulge: 0.0,
+            },
+        )
     }
-    fn volume(p: &Project, owner: u64) -> f64 { p.prisms().iter().filter(|s| s.owner == owner).map(Prism::volume).sum() }
+    fn volume(p: &Project, owner: u64) -> f64 {
+        p.prisms().iter().filter(|s| s.owner == owner).map(Prism::volume).sum()
+    }
 
     #[test]
     fn single_wall_volume() {
@@ -1861,7 +2395,9 @@ mod tests {
         let empty = p.clone();
         let mut h = History::default();
         h.group(true);
-        for i in 1..5 { h.run(&mut p, |p| p.levels[1].elevation = 3000.0 + i as f64); }
+        for i in 1..5 {
+            h.run(&mut p, |p| p.levels[1].elevation = 3000.0 + i as f64);
+        }
         h.group(false);
         h.undo(&mut p);
         assert_eq!(p, empty);
@@ -1874,7 +2410,8 @@ mod tests {
         let t = p.load_family(&f).unwrap();
         let level = p.levels[0].id;
         let id = p.add(t, Kind::Component { level, offset: 0.0, position: v(1000.0, 0.0), angle: 0.0 });
-        let right = |p: &Project| p.prisms().iter().filter(|s| s.owner == id).flat_map(|s| s.poly.clone()).map(|q| q.x).fold(f64::MIN, f64::max);
+        let right =
+            |p: &Project| p.prisms().iter().filter(|s| s.owner == id).flat_map(|s| s.poly.clone()).map(|q| q.x).fold(f64::MIN, f64::max);
         assert_eq!(right(&p), 1600.0);
         f.types[0].values[0].1 = 2000.0;
         assert_eq!(p.load_family(&f).unwrap(), t);
@@ -1915,7 +2452,18 @@ mod tests {
         let mut p = Project::new();
         let (wall, window) = (type_id(&p, Category::Wall), type_id(&p, Category::Window));
         let base = p.levels[0].id;
-        let id = p.add(wall, Kind::Wall { a: v(-3000.0, 0.0), b: v(3000.0, 0.0), location: LocationLine::Center, base, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 1.0 });
+        let id = p.add(
+            wall,
+            Kind::Wall {
+                a: v(-3000.0, 0.0),
+                b: v(3000.0, 0.0),
+                location: LocationLine::Center,
+                base,
+                base_offset: 0.0,
+                top: WallTop::Unconnected(3000.0),
+                bulge: 1.0,
+            },
+        );
         let s = p.wall_shape(id).unwrap();
         assert!((s.length - std::f64::consts::PI * 3000.0).abs() < 1.0);
         let full: f64 = p.prisms().iter().map(|x| x.volume()).sum();
@@ -1929,7 +2477,9 @@ mod tests {
         assert!((full - cut - hole).abs() < hole * 0.1, "{}", (full - cut) / hole);
 
         let mut family = Family::template(FamilyCategory::Component);
-        for solid in &mut family.solids { solid.profile = crate::family::cylinder(); }
+        for solid in &mut family.solids {
+            solid.profile = crate::family::cylinder();
+        }
         let first = p.load_family(&family).unwrap();
         let c = p.add(first, Kind::Component { level: base, offset: 0.0, position: v(0.0, 0.0), angle: 0.0 });
         let round: Vec<Prism> = p.prisms().into_iter().filter(|x| x.owner == c).collect();
@@ -1963,7 +2513,10 @@ mod tests {
         p.terrain = Some(Terrain::generate(5, 6000.0));
         let pad = type_id(&p, Category::Pad);
         let level = p.levels[0].id;
-        p.add(pad, Kind::Pad { level, offset: 0.0, points: vec![v(-5000.0, -5000.0), v(5000.0, -5000.0), v(5000.0, 5000.0), v(-5000.0, 5000.0)] });
+        p.add(
+            pad,
+            Kind::Pad { level, offset: 0.0, points: vec![v(-5000.0, -5000.0), v(5000.0, -5000.0), v(5000.0, 5000.0), v(-5000.0, 5000.0)] },
+        );
         let ground = p.ground().unwrap();
         for q in [v(0.0, 0.0), v(4999.0, 4999.0), v(-5000.0, 123.0)] {
             assert!((Terrain::height_at(&ground, q).unwrap() + 300.0).abs() < 0.5);

@@ -1,17 +1,28 @@
 //! 선택한 벽·그리드·선의 끝점을 끌어 옮기는 손잡이
 
 use crate::model::{Kind, Project};
-use crate::{view::{Camera2D, Camera3D}, App, ViewId};
+use crate::{
+    App, ViewId,
+    view::{Camera2D, Camera3D},
+};
 use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
 use glam::DVec2;
 
 impl Project {
     /// 끌 수 있는 두 끝점 (직선 벽, 그리드, 단면선, 상세선, 참조 평면)
     pub fn end_points(&self, id: u64) -> Option<[DVec2; 2]> {
-        if self.pinned.contains(&id) { return None; }
-        if let Some(g) = self.grids.iter().find(|g| g.id == id) { return Some([g.a, g.b]); }
-        if let Some(x) = self.sections.iter().find(|x| x.id == id) { return Some([x.a, x.b]); }
-        if let Some(l) = self.lines.iter().find(|l| l.id == id) { return Some([l.a, l.b]); }
+        if self.pinned.contains(&id) {
+            return None;
+        }
+        if let Some(g) = self.grids.iter().find(|g| g.id == id) {
+            return Some([g.a, g.b]);
+        }
+        if let Some(x) = self.sections.iter().find(|x| x.id == id) {
+            return Some([x.a, x.b]);
+        }
+        if let Some(l) = self.lines.iter().find(|l| l.id == id) {
+            return Some([l.a, l.b]);
+        }
         match self.element(id)?.kind {
             Kind::Wall { a, b, bulge, .. } if bulge == 0.0 => Some([a, b]),
             _ => None,
@@ -22,11 +33,18 @@ impl Project {
         let Some(mut points) = self.end_points(id) else { return };
         points[end] = to;
         let [a, b] = points;
-        if a.distance(b) < 10.0 { return; }
-        if let Some(g) = self.grids.iter_mut().find(|g| g.id == id) { (g.a, g.b) = (a, b); }
-        else if let Some(x) = self.sections.iter_mut().find(|x| x.id == id) { (x.a, x.b) = (a, b); }
-        else if let Some(l) = self.lines.iter_mut().find(|l| l.id == id) { (l.a, l.b) = (a, b); }
-        else { self.set_ends(id, a, b); }
+        if a.distance(b) < 10.0 {
+            return;
+        }
+        if let Some(g) = self.grids.iter_mut().find(|g| g.id == id) {
+            (g.a, g.b) = (a, b);
+        } else if let Some(x) = self.sections.iter_mut().find(|x| x.id == id) {
+            (x.a, x.b) = (a, b);
+        } else if let Some(l) = self.lines.iter_mut().find(|l| l.id == id) {
+            (l.a, l.b) = (a, b);
+        } else {
+            self.set_ends(id, a, b);
+        }
     }
 
     /// 벽의 안팎을 뒤집는다 (레빗의 Space). 위치선은 그대로 두고 문·창은 제자리에 남는다.
@@ -90,7 +108,12 @@ impl Project {
             let reach = self.element(id).and_then(|e| self.ty(e.type_id)).map_or(0.0, |t| t.thickness / 2.0) + 1.0;
             let Some((z0, z1)) = self.wall_z(id) else { continue };
             for e in &self.elements {
-                let (Kind::Floor { level, offset: rise, points } | Kind::Roof { level, offset: rise, points, .. } | Kind::Pad { level, offset: rise, points }) = &e.kind else { continue };
+                let (Kind::Floor { level, offset: rise, points }
+                | Kind::Roof { level, offset: rise, points, .. }
+                | Kind::Pad { level, offset: rise, points }) = &e.kind
+                else {
+                    continue;
+                };
                 let z = self.elevation(*level) + rise;
                 if moved.contains(&e.id) || self.pinned.contains(&e.id) || z < z0 - 500.0 || z > z1 + 500.0 {
                     continue;
@@ -101,17 +124,20 @@ impl Project {
                         continue;
                     }
                     // 벽 끝의 점은 모서리와 똑같이, 중간의 점은 벽에 직각으로만 옮긴다.
-                    let delta = changes.iter().filter(|c| c.0 == id).find(|c| [a, b][c.1].distance(q) <= reach).map_or_else(
-                        || if t <= reach || t >= a.distance(b) - reach { offset } else { across },
-                        |c| c.2 - [a, b][c.1],
-                    );
+                    let delta = changes
+                        .iter()
+                        .filter(|c| c.0 == id)
+                        .find(|c| [a, b][c.1].distance(q) <= reach)
+                        .map_or_else(|| if t <= reach || t >= a.distance(b) - reach { offset } else { across }, |c| c.2 - [a, b][c.1]);
                     bounds.entry((e.id, i)).or_insert(delta);
                 }
             }
         }
         self.transform(ids, |q| q + offset);
         for ((id, i), delta) in bounds {
-            if let Some(Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
+            if let Some(Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. }) =
+                self.element_mut(id).map(|e| &mut e.kind)
+            {
                 points[i] += delta;
             }
         }
@@ -123,7 +149,14 @@ impl Project {
 
 impl App {
     /// 손잡이를 그리고 끌기를 처리한다. 손잡이를 잡고 있으면 true (상자 선택을 하지 않는다).
-    pub(crate) fn end_handles(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, response: &egui::Response) -> bool {
+    pub(crate) fn end_handles(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        cam: &Camera2D,
+        response: &egui::Response,
+    ) -> bool {
         let ViewId::Plan(level, _) = self.view else { return false };
         let [id] = self.selection[..] else {
             self.drag_end = None;
@@ -141,7 +174,12 @@ impl App {
         }
         for (i, at) in screen.iter().enumerate() {
             let active = self.drag_end == Some((id, i));
-            painter.circle(*at, 5.0, if active { Color32::from_rgb(10, 132, 255) } else { Color32::TRANSPARENT }, Stroke::new(1.5, Color32::from_rgb(10, 132, 255)));
+            painter.circle(
+                *at,
+                5.0,
+                if active { Color32::from_rgb(10, 132, 255) } else { Color32::TRANSPARENT },
+                Stroke::new(1.5, Color32::from_rgb(10, 132, 255)),
+            );
         }
         let Some((held, end)) = self.drag_end.filter(|d| d.0 == id) else { return false };
         if let Some(p) = pointer {
@@ -149,8 +187,17 @@ impl App {
             let saved = std::mem::replace(&mut self.points, vec![points[1 - end]]);
             let (to, _) = self.snap(level, cam.to_world(rect, p), cam.scale, shift);
             self.points = saved;
-            painter.line_segment([cam.to_screen(rect, points[1 - end]), cam.to_screen(rect, to)], Stroke::new(1.5, Color32::from_rgb(10, 132, 255)));
-            painter.text(cam.to_screen(rect, to) + Vec2::new(10.0, -10.0), egui::Align2::LEFT_BOTTOM, format!("{:.0}", points[1 - end].distance(to)), egui::FontId::proportional(13.0), Color32::from_rgb(10, 132, 255));
+            painter.line_segment(
+                [cam.to_screen(rect, points[1 - end]), cam.to_screen(rect, to)],
+                Stroke::new(1.5, Color32::from_rgb(10, 132, 255)),
+            );
+            painter.text(
+                cam.to_screen(rect, to) + Vec2::new(10.0, -10.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{:.0}", points[1 - end].distance(to)),
+                egui::FontId::proportional(13.0),
+                Color32::from_rgb(10, 132, 255),
+            );
             if response.drag_stopped() {
                 self.edit(|pr| pr.move_end(held, end, to));
                 self.drag_end = None;
@@ -168,7 +215,9 @@ impl App {
         let (pointer, origin) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin()));
         // 레벨 표시를 두 번 클릭하면 그 레벨의 평면도를 연다.
         if response.double_clicked() {
-            let hit = response.interact_pointer_pos().and_then(|o| self.project.levels.iter().find(|l| screen_y(l.elevation).is_some_and(|y| bubble(y).distance(o) < 10.0)).map(|l| l.id));
+            let hit = response.interact_pointer_pos().and_then(|o| {
+                self.project.levels.iter().find(|l| screen_y(l.elevation).is_some_and(|y| bubble(y).distance(o) < 10.0)).map(|l| l.id)
+            });
             if let Some(id) = hit {
                 self.drag_level = None;
                 self.open_view(crate::ViewId::Plan(id, 0));
@@ -177,7 +226,8 @@ impl App {
         }
         if let Some(o) = origin {
             if self.drag_level.is_none() {
-                self.drag_level = self.project.levels.iter().find(|l| screen_y(l.elevation).is_some_and(|y| bubble(y).distance(o) < 10.0)).map(|l| l.id);
+                self.drag_level =
+                    self.project.levels.iter().find(|l| screen_y(l.elevation).is_some_and(|y| bubble(y).distance(o) < 10.0)).map(|l| l.id);
             }
         }
         let Some(id) = self.drag_level else { return false };
@@ -196,7 +246,13 @@ impl App {
             let painter = ui.painter_at(rect);
             let blue = Color32::from_rgb(10, 132, 255);
             painter.line_segment([egui::Pos2::new(rect.left() + 12.0, y), bubble(y)], Stroke::new(1.5, blue));
-            painter.text(bubble(y) + Vec2::new(-12.0, -4.0), egui::Align2::RIGHT_BOTTOM, format!("{z:.0}"), egui::FontId::proportional(13.0), blue);
+            painter.text(
+                bubble(y) + Vec2::new(-12.0, -4.0),
+                egui::Align2::RIGHT_BOTTOM,
+                format!("{z:.0}"),
+                egui::FontId::proportional(13.0),
+                blue,
+            );
         }
         if response.drag_stopped() && (z - elevation).abs() > 1.0 {
             self.edit(|p| p.set_elevation(id, z));
@@ -214,7 +270,14 @@ mod tests {
     fn flipping_a_wall_keeps_openings_in_place() {
         use super::*;
         let mut p = crate::sample_project();
-        let (opening, host, along) = p.elements.iter().find_map(|e| match e.kind { Kind::Opening { host, along, .. } => Some((e.id, host, along)), _ => None }).unwrap();
+        let (opening, host, along) = p
+            .elements
+            .iter()
+            .find_map(|e| match e.kind {
+                Kind::Opening { host, along, .. } => Some((e.id, host, along)),
+                _ => None,
+            })
+            .unwrap();
         let before = p.wall_shape(host).unwrap().point(along);
         p.flip_wall(host);
         let Some(Kind::Opening { along, .. }) = p.element(opening).map(|e| &e.kind) else { panic!() };
@@ -225,12 +288,22 @@ mod tests {
     fn floor_edges_follow_moved_walls() {
         use super::*;
         let mut p = crate::sample_project();
-        let area = |p: &crate::model::Project| p.elements.iter().find_map(|e| match &e.kind {
-            Kind::Floor { points, .. } => Some(crate::model::polygon_area(points).abs()),
-            _ => None,
-        }).unwrap();
+        let area = |p: &crate::model::Project| {
+            p.elements
+                .iter()
+                .find_map(|e| match &e.kind {
+                    Kind::Floor { points, .. } => Some(crate::model::polygon_area(points).abs()),
+                    _ => None,
+                })
+                .unwrap()
+        };
         let before = area(&p);
-        let top = p.elements.iter().map(|e| e.id).find(|w| matches!(p.element(*w).unwrap().kind, Kind::Wall { .. }) && p.end_points(*w).unwrap().iter().all(|q| q.y > 0.0)).unwrap();
+        let top = p
+            .elements
+            .iter()
+            .map(|e| e.id)
+            .find(|w| matches!(p.element(*w).unwrap().kind, Kind::Wall { .. }) && p.end_points(*w).unwrap().iter().all(|q| q.y > 0.0))
+            .unwrap();
         p.move_joined(&[top], DVec2::new(0.0, 1000.0));
         assert!(area(&p) > before + 7_000_000.0);
     }

@@ -4,11 +4,21 @@ use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Stro
 
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 평면 작도 화면을 밝은 배경으로 바꾼다.
-pub fn set_light(on: bool) { LIGHT.store(on, std::sync::atomic::Ordering::Relaxed) }
-fn light() -> bool { LIGHT.load(std::sync::atomic::Ordering::Relaxed) }
-pub fn canvas() -> Color32 { if light() { Color32::WHITE } else { Color32::from_rgb(0, 0, 0) } }
-pub fn ink() -> Color32 { if light() { Color32::from_rgb(28, 28, 30) } else { Color32::from_rgb(235, 235, 240) } }
-pub fn grid() -> Color32 { Color32::from_gray(if light() { 228 } else { 24 }) }
+pub fn set_light(on: bool) {
+    LIGHT.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+fn light() -> bool {
+    LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn canvas() -> Color32 {
+    if light() { Color32::WHITE } else { Color32::from_rgb(0, 0, 0) }
+}
+pub fn ink() -> Color32 {
+    if light() { Color32::from_rgb(28, 28, 30) } else { Color32::from_rgb(235, 235, 240) }
+}
+pub fn grid() -> Color32 {
+    Color32::from_gray(if light() { 228 } else { 24 })
+}
 pub const PANEL: Color32 = Color32::from_rgb(28, 28, 30);
 pub const CARD: Color32 = Color32::from_rgb(44, 44, 46);
 pub const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
@@ -18,7 +28,9 @@ pub const MUTED: Color32 = Color32::from_rgb(152, 152, 159);
 /// 3D·입면 배경
 pub const SKY: Color32 = Color32::from_rgb(12, 12, 14);
 
-fn hairline() -> Stroke { Stroke::new(1.0, Color32::from_white_alpha(20)) }
+fn hairline() -> Stroke {
+    Stroke::new(1.0, Color32::from_white_alpha(20))
+}
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -29,7 +41,8 @@ pub fn apply(ctx: &egui::Context) {
             (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
             (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
             (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
-        ].into();
+        ]
+        .into();
         style.spacing.item_spacing = Vec2::new(8.0, 8.0);
         style.spacing.button_padding = Vec2::new(12.0, 4.0);
         style.spacing.interact_size.y = 28.0;

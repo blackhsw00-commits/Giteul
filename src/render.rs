@@ -1,10 +1,10 @@
 //! 렌더링: 광선 추적으로 햇빛, 부드러운 그림자, 간접광, 유리 비침을 계산해 PNG로 저장한다.
 
-use crate::i18n::{tr, trf};
 use crate::family::Material;
+use crate::i18n::{tr, trf};
 use crate::model::{Category, Project, ViewSettings};
 use crate::terrain::{self, CHUNKS};
-use crate::view::{base_color, Camera3D};
+use crate::view::{Camera3D, base_color};
 use eframe::egui::{self, Rect};
 use glam::{DVec2, DVec3};
 use std::collections::{HashMap, HashSet};
@@ -59,8 +59,8 @@ fn linear(c: [f32; 3]) -> DVec3 {
 
 impl Model {
     pub fn new(project: &Project, settings: &ViewSettings, hidden: &HashSet<u64>) -> Self {
-        let types: HashMap<u64, (Option<[u8; 3]>, u8)> = project.elements.iter()
-            .filter_map(|e| project.ty(e.type_id).map(|t| (e.id, (t.color, t.pattern)))).collect();
+        let types: HashMap<u64, (Option<[u8; 3]>, u8)> =
+            project.elements.iter().filter_map(|e| project.ty(e.type_id).map(|t| (e.id, (t.color, t.pattern)))).collect();
         let prisms: Vec<_> = project.prisms().into_iter().filter(|p| !hidden.contains(&p.owner)).collect();
         let mut triangles = Vec::new();
         let mut push = |points: [DVec3; 3], normals: [DVec3; 3], surface: Surface| {
@@ -71,10 +71,7 @@ impl Model {
         };
         for p in &prisms {
             let (color, pattern) = types.get(&p.owner).copied().unwrap_or((None, 0));
-            let color = p.material.map_or_else(
-                || color.map_or(base_color(p.category), |c| c.map(|v| v as f32 / 255.0)),
-                |m| m.color(),
-            );
+            let color = p.material.map_or_else(|| color.map_or(base_color(p.category), |c| c.map(|v| v as f32 / 255.0)), |m| m.color());
             let glass = p.material == Some(Material::Glass) || (p.material.is_none() && p.category == Category::Window);
             let surface = Surface { color: linear(color), pattern: if p.material.is_none() { pattern } else { 0 }, glass };
             for (normals, points) in p.triangles() {
@@ -101,7 +98,15 @@ impl Model {
             None
         } else {
             // 가장 낮은 객체의 바로 아래에 바닥을 둔다.
-            Some(prisms.iter().map(|p| p.z0).chain(project.underlays.iter().flat_map(|u| u.mesh.iter().flatten().map(|p| p.z))).min_by(f64::total_cmp).unwrap_or(0.0) - 5.0)
+            Some(
+                prisms
+                    .iter()
+                    .map(|p| p.z0)
+                    .chain(project.underlays.iter().flat_map(|u| u.mesh.iter().flatten().map(|p| p.z)))
+                    .min_by(f64::total_cmp)
+                    .unwrap_or(0.0)
+                    - 5.0,
+            )
         };
         let (azimuth, altitude) = (settings.azimuth.to_radians(), settings.altitude.clamp(5.0, 89.0).to_radians());
         let sun = DVec3::new(azimuth.sin() * altitude.cos(), azimuth.cos() * altitude.cos(), altitude.sin());
@@ -124,7 +129,13 @@ impl Model {
         self.nodes.push(Node { lo, hi, start: start as u32, count: (end - start) as u32 });
         if end - start > 4 {
             let size = hi - lo;
-            let axis = if size.x > size.y && size.x > size.z { 0 } else if size.y > size.z { 1 } else { 2 };
+            let axis = if size.x > size.y && size.x > size.z {
+                0
+            } else if size.y > size.z {
+                1
+            } else {
+                2
+            };
             let middle = (start + end) / 2;
             self.triangles[start..end].select_nth_unstable_by(middle - start, |a, b| {
                 let center = |t: &Triangle| t.a[axis] * 3.0 + t.e1[axis] + t.e2[axis];
@@ -150,11 +161,20 @@ impl Model {
             let t = (z - origin.z) / dir.z;
             if t > 1e-3 && t.is_finite() && self.inside(origin + dir * t) {
                 limit = t;
-                best = Some(Hit { t, normal: DVec3::Z, face: DVec3::Z, surface: Surface { color: DVec3::splat(0.16), pattern: 0, glass: false } });
-                if any { return best; }
+                best = Some(Hit {
+                    t,
+                    normal: DVec3::Z,
+                    face: DVec3::Z,
+                    surface: Surface { color: DVec3::splat(0.16), pattern: 0, glass: false },
+                });
+                if any {
+                    return best;
+                }
             }
         }
-        if self.nodes.is_empty() { return best; }
+        if self.nodes.is_empty() {
+            return best;
+        }
         let inverse = dir.recip();
         let mut stack = [0usize; 64];
         let mut top = 1;
@@ -164,7 +184,9 @@ impl Model {
             let node = &self.nodes[index];
             let (a, b) = ((node.lo - origin) * inverse, (node.hi - origin) * inverse);
             let (near, far) = (a.min(b).max_element(), a.max(b).min_element());
-            if near > far || far < 0.0 || near > limit { continue; }
+            if near > far || far < 0.0 || near > limit {
+                continue;
+            }
             if node.count == 0 {
                 stack[top] = node.start as usize;
                 stack[top + 1] = index + 1;
@@ -174,22 +196,36 @@ impl Model {
             for tri in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
                 let h = dir.cross(tri.e2);
                 let det = tri.e1.dot(h);
-                if det.abs() < 1e-9 { continue; }
+                if det.abs() < 1e-9 {
+                    continue;
+                }
                 let q = origin - tri.a;
                 let u = q.dot(h) / det;
-                if !(0.0..=1.0).contains(&u) { continue; }
+                if !(0.0..=1.0).contains(&u) {
+                    continue;
+                }
                 let k = q.cross(tri.e1);
                 let v = dir.dot(k) / det;
-                if v < 0.0 || u + v > 1.0 { continue; }
+                if v < 0.0 || u + v > 1.0 {
+                    continue;
+                }
                 let t = tri.e2.dot(k) / det;
-                if t <= 1e-3 || t >= limit || (any && tri.surface.glass) || !self.inside(origin + dir * t) { continue; }
+                if t <= 1e-3 || t >= limit || (any && tri.surface.glass) || !self.inside(origin + dir * t) {
+                    continue;
+                }
                 limit = t;
                 let mut face = tri.e1.cross(tri.e2).normalize();
-                if face.dot(dir) > 0.0 { face = -face; }
+                if face.dot(dir) > 0.0 {
+                    face = -face;
+                }
                 let mut normal = (tri.normals[0] * (1.0 - u - v) + tri.normals[1] * u + tri.normals[2] * v).normalize_or(face);
-                if normal.dot(face) < 0.0 { normal = -normal; }
+                if normal.dot(face) < 0.0 {
+                    normal = -normal;
+                }
                 best = Some(Hit { t, normal, face, surface: tri.surface });
-                if any { return best; }
+                if any {
+                    return best;
+                }
             }
         }
         best
@@ -231,22 +267,23 @@ impl Model {
                 total += weight * color * DVec3::new(1.35, 1.26, 1.12) * facing;
             }
             bounces += 1;
-            if bounces > 2 { break; }
+            if bounces > 2 {
+                break;
+            }
             weight *= color;
             origin = start;
             dir = (hit.normal + random.sphere()).normalize_or(hit.normal);
-            if dir.dot(hit.face) < 0.0 { dir -= hit.face * 2.0 * dir.dot(hit.face); }
+            if dir.dot(hit.face) < 0.0 {
+                dir -= hit.face * 2.0 * dir.dot(hit.face);
+            }
         }
         total
     }
 }
 
 fn pattern(kind: u8, p: DVec3, normal: DVec3) -> f64 {
-    let uv = if normal.z.abs() < 0.7 {
-        DVec2::new(if normal.x.abs() > normal.y.abs() { p.y } else { p.x }, p.z)
-    } else {
-        DVec2::new(p.x, p.y)
-    };
+    let uv =
+        if normal.z.abs() < 0.7 { DVec2::new(if normal.x.abs() > normal.y.abs() { p.y } else { p.x }, p.z) } else { DVec2::new(p.x, p.y) };
     let hash = |x: f64, y: f64| ((x * 12.9898 + y * 78.233).sin() * 43758.5453).rem_euclid(1.0);
     let joint = |x: f64, size: f64, width: f64| x.rem_euclid(size) <= width;
     match kind {
@@ -255,7 +292,13 @@ fn pattern(kind: u8, p: DVec3, normal: DVec3) -> f64 {
             let x = uv.x + row.rem_euclid(2.0) * 105.0;
             if joint(uv.y, 75.0, 10.0) || joint(x, 210.0, 10.0) { 1.25 } else { 0.9 + 0.14 * hash((x / 210.0).floor(), row) }
         }
-        2 => if joint(uv.x, 600.0, 8.0) || joint(uv.y, 600.0, 8.0) { 0.7 } else { 0.96 + 0.08 * hash((uv.x / 600.0).floor(), (uv.y / 600.0).floor()) },
+        2 => {
+            if joint(uv.x, 600.0, 8.0) || joint(uv.y, 600.0, 8.0) {
+                0.7
+            } else {
+                0.96 + 0.08 * hash((uv.x / 600.0).floor(), (uv.y / 600.0).floor())
+            }
+        }
         3 => {
             let row = (uv.y / 150.0).floor();
             let x = uv.x + hash(row, 1.0) * 1800.0;
@@ -292,14 +335,20 @@ fn pass(model: &Model, camera: &Camera3D, width: usize, sum: &mut [DVec3], numbe
     let rows: Mutex<Vec<(usize, &mut [DVec3])>> = Mutex::new(sum.chunks_mut(width).enumerate().collect());
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| loop {
-                let Some((y, row)) = rows.lock().ok().and_then(|mut r| r.pop()) else { break };
-                if stop.load(Ordering::Relaxed) { break; }
-                let mut random = Random((y as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (number as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
-                for (x, out) in row.iter_mut().enumerate() {
-                    let at = egui::pos2(x as f32 + random.next() as f32, y as f32 + random.next() as f32);
-                    let (origin, dir) = camera.ray(rect, at);
-                    *out += model.radiance(origin, dir, &mut random);
+            scope.spawn(|| {
+                loop {
+                    let Some((y, row)) = rows.lock().ok().and_then(|mut r| r.pop()) else { break };
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let mut random = Random(
+                        (y as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (number as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03) | 1,
+                    );
+                    for (x, out) in row.iter_mut().enumerate() {
+                        let at = egui::pos2(x as f32 + random.next() as f32, y as f32 + random.next() as f32);
+                        let (origin, dir) = camera.ray(rect, at);
+                        *out += model.radiance(origin, dir, &mut random);
+                    }
                 }
             });
         }
@@ -368,7 +417,9 @@ impl Window {
             let mut sum = vec![DVec3::ZERO; width * height];
             for n in 0..target {
                 pass(&model, &camera, width, &mut sum, n, &halt);
-                if halt.load(Ordering::Relaxed) { break; }
+                if halt.load(Ordering::Relaxed) {
+                    break;
+                }
                 let rgba = to_rgba(&sum, n + 1);
                 if let Ok(mut o) = out.lock() {
                     *o = Output { rgba, samples: n + 1, changed: true };
@@ -384,62 +435,67 @@ impl Window {
     pub fn show(&mut self, ctx: &egui::Context, camera: Camera3D, model: impl FnOnce() -> Model) -> bool {
         let mut open = true;
         let mut begin = false;
-        egui::Window::new(tr("Render", "렌더링")).open(&mut open).collapsible(false).default_width(720.0).default_pos([300.0, 130.0]).show(ctx, |ui| {
-            let samples = self.job.as_ref().and_then(|j| j.output.lock().ok().map(|o| o.samples)).unwrap_or(0);
-            let running = self.job.as_ref().is_some_and(|j| samples < j.target && !j.stop.load(Ordering::Relaxed));
-            ui.horizontal(|ui| {
-                let label = |i: usize| format!("{} × {}", SIZES[i].0, SIZES[i].1);
-                egui::ComboBox::from_id_salt("render size").selected_text(label(self.size)).show_ui(ui, |ui| {
-                    for i in 0..SIZES.len() {
-                        ui.selectable_value(&mut self.size, i, label(i));
+        egui::Window::new(tr("Render", "렌더링")).open(&mut open).collapsible(false).default_width(720.0).default_pos([300.0, 130.0]).show(
+            ctx,
+            |ui| {
+                let samples = self.job.as_ref().and_then(|j| j.output.lock().ok().map(|o| o.samples)).unwrap_or(0);
+                let running = self.job.as_ref().is_some_and(|j| samples < j.target && !j.stop.load(Ordering::Relaxed));
+                ui.horizontal(|ui| {
+                    let label = |i: usize| format!("{} × {}", SIZES[i].0, SIZES[i].1);
+                    egui::ComboBox::from_id_salt("render size").selected_text(label(self.size)).show_ui(ui, |ui| {
+                        for i in 0..SIZES.len() {
+                            ui.selectable_value(&mut self.size, i, label(i));
+                        }
+                    });
+                    let names = [tr("Draft", "초안"), tr("Medium", "보통"), tr("High", "고품질")];
+                    egui::ComboBox::from_id_salt("render quality").selected_text(names[self.quality]).show_ui(ui, |ui| {
+                        for (i, name) in names.iter().enumerate() {
+                            ui.selectable_value(&mut self.quality, i, *name);
+                        }
+                    });
+                    if running {
+                        if ui.button(tr("Stop", "중지")).clicked() {
+                            if let Some(job) = &self.job {
+                                job.stop.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    } else if ui.button(tr("Render", "렌더")).clicked() {
+                        begin = true;
                     }
-                });
-                let names = [tr("Draft", "초안"), tr("Medium", "보통"), tr("High", "고품질")];
-                egui::ComboBox::from_id_salt("render quality").selected_text(names[self.quality]).show_ui(ui, |ui| {
-                    for (i, name) in names.iter().enumerate() {
-                        ui.selectable_value(&mut self.quality, i, *name);
-                    }
-                });
-                if running {
-                    if ui.button(tr("Stop", "중지")).clicked() {
-                        if let Some(job) = &self.job { job.stop.store(true, Ordering::Relaxed); }
-                    }
-                } else if ui.button(tr("Render", "렌더")).clicked() {
-                    begin = true;
-                }
-                if ui.add_enabled(samples > 0, egui::Button::new(tr("Save PNG…", "PNG 저장…"))).clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("render.png").save_file() {
-                        if let Some(job) = &self.job {
-                            let data = job.output.lock().map(|o| o.rgba.clone()).unwrap_or_default();
-                            self.message = match write_png(&path, job.width, job.height, &data) {
-                                Ok(()) => tr("Saved", "저장했습니다").into(),
-                                Err(e) => e,
-                            };
+                    if ui.add_enabled(samples > 0, egui::Button::new(tr("Save PNG…", "PNG 저장…"))).clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("render.png").save_file() {
+                            if let Some(job) = &self.job {
+                                let data = job.output.lock().map(|o| o.rgba.clone()).unwrap_or_default();
+                                self.message = match write_png(&path, job.width, job.height, &data) {
+                                    Ok(()) => tr("Saved", "저장했습니다").into(),
+                                    Err(e) => e,
+                                };
+                            }
                         }
                     }
-                }
-            });
-            if let Some(job) = &self.job {
-                if let Ok(mut o) = job.output.lock() {
-                    if o.changed {
-                        o.changed = false;
-                        let image = egui::ColorImage::from_rgba_unmultiplied([job.width, job.height], &o.rgba);
-                        self.texture = Some(ctx.load_texture("render", image, egui::TextureOptions::LINEAR));
+                });
+                if let Some(job) = &self.job {
+                    if let Ok(mut o) = job.output.lock() {
+                        if o.changed {
+                            o.changed = false;
+                            let image = egui::ColorImage::from_rgba_unmultiplied([job.width, job.height], &o.rgba);
+                            self.texture = Some(ctx.load_texture("render", image, egui::TextureOptions::LINEAR));
+                        }
                     }
+                    let target = job.target;
+                    ui.label(trf!("Samples {samples} / {target}", "표본 {samples} / {target}"));
                 }
-                let target = job.target;
-                ui.label(trf!("Samples {samples} / {target}", "표본 {samples} / {target}"));
-            }
-            if let Some(texture) = &self.texture {
-                ui.add(egui::Image::new(texture).max_width(ui.available_width()).max_height(420.0).maintain_aspect_ratio(true));
-            }
-            if !self.message.is_empty() {
-                ui.label(&self.message);
-            }
-            if running {
-                ctx.request_repaint_after(std::time::Duration::from_millis(200));
-            }
-        });
+                if let Some(texture) = &self.texture {
+                    ui.add(egui::Image::new(texture).max_width(ui.available_width()).max_height(420.0).maintain_aspect_ratio(true));
+                }
+                if !self.message.is_empty() {
+                    ui.label(&self.message);
+                }
+                if running {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                }
+            },
+        );
         if begin {
             self.start(model(), camera);
         }
@@ -456,7 +512,18 @@ mod tests {
     fn a_wall_is_hit_and_casts_a_shadow() {
         let mut p = Project::new();
         let (type_id, level) = (p.types[0].id, p.levels[0].id);
-        p.add(type_id, Kind::Wall { a: DVec2::new(-2000.0, 0.0), b: DVec2::new(2000.0, 0.0), location: LocationLine::Center, base: level, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 0.0 });
+        p.add(
+            type_id,
+            Kind::Wall {
+                a: DVec2::new(-2000.0, 0.0),
+                b: DVec2::new(2000.0, 0.0),
+                location: LocationLine::Center,
+                base: level,
+                base_offset: 0.0,
+                top: WallTop::Unconnected(3000.0),
+                bulge: 0.0,
+            },
+        );
         let settings = ViewSettings { azimuth: 0.0, altitude: 45.0, ..Default::default() };
         let model = Model::new(&p, &settings, &HashSet::new());
         assert!(model.trace(DVec3::new(0.0, -5000.0, 1500.0), DVec3::Y, false).is_some());

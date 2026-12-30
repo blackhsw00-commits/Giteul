@@ -17,43 +17,46 @@ fn cropped(prims: Vec<Prim>, crop: Option<[DVec2; 2]>) -> Vec<Prim> {
     let Some([a, b]) = crop else { return prims };
     let (lo, hi) = (a.min(b), a.max(b));
     let inside = |q: DVec2| q.cmpge(lo).all() && q.cmple(hi).all();
-    prims.into_iter().filter_map(|prim| match prim {
-        Prim::Polygon(points, fill) => {
-            let mut points = points;
-            for (axis, limit, sign) in [(0, lo.x, 1.0), (0, hi.x, -1.0), (1, lo.y, 1.0), (1, hi.y, -1.0)] {
-                let keep = |q: DVec2| (q[axis] - limit) * sign >= 0.0;
-                let mut out = Vec::new();
-                for i in 0..points.len() {
-                    let (from, to) = (points[i], points[(i + 1) % points.len()]);
-                    if keep(from) {
-                        out.push(from);
+    prims
+        .into_iter()
+        .filter_map(|prim| match prim {
+            Prim::Polygon(points, fill) => {
+                let mut points = points;
+                for (axis, limit, sign) in [(0, lo.x, 1.0), (0, hi.x, -1.0), (1, lo.y, 1.0), (1, hi.y, -1.0)] {
+                    let keep = |q: DVec2| (q[axis] - limit) * sign >= 0.0;
+                    let mut out = Vec::new();
+                    for i in 0..points.len() {
+                        let (from, to) = (points[i], points[(i + 1) % points.len()]);
+                        if keep(from) {
+                            out.push(from);
+                        }
+                        if keep(from) != keep(to) {
+                            out.push(from.lerp(to, (limit - from[axis]) / (to[axis] - from[axis])));
+                        }
                     }
-                    if keep(from) != keep(to) {
-                        out.push(from.lerp(to, (limit - from[axis]) / (to[axis] - from[axis])));
+                    points = out;
+                }
+                (points.len() >= 3).then_some(Prim::Polygon(points, fill))
+            }
+            Prim::Line(from, to, width) => {
+                let d = to - from;
+                let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+                for (p, q) in [(-d.x, from.x - lo.x), (d.x, hi.x - from.x), (-d.y, from.y - lo.y), (d.y, hi.y - from.y)] {
+                    if p == 0.0 {
+                        if q < 0.0 {
+                            return None;
+                        }
+                    } else if p < 0.0 {
+                        t0 = t0.max(q / p);
+                    } else {
+                        t1 = t1.min(q / p);
                     }
                 }
-                points = out;
+                (t0 <= t1).then(|| Prim::Line(from + d * t0, from + d * t1, width))
             }
-            (points.len() >= 3).then_some(Prim::Polygon(points, fill))
-        }
-        Prim::Line(from, to, width) => {
-            let d = to - from;
-            let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
-            for (p, q) in [(-d.x, from.x - lo.x), (d.x, hi.x - from.x), (-d.y, from.y - lo.y), (d.y, hi.y - from.y)] {
-                if p == 0.0 {
-                    if q < 0.0 {
-                        return None;
-                    }
-                } else if p < 0.0 {
-                    t0 = t0.max(q / p);
-                } else {
-                    t1 = t1.min(q / p);
-                }
-            }
-            (t0 <= t1).then(|| Prim::Line(from + d * t0, from + d * t1, width))
-        }
-        Prim::Text(at, height, text) => inside(at).then_some(Prim::Text(at, height, text)),
-    }).collect()
+            Prim::Text(at, height, text) => inside(at).then_some(Prim::Text(at, height, text)),
+        })
+        .collect()
 }
 
 /// 모델 좌표를 뷰 평면의 좌표로 바꾼 그림. 먼 것부터 그린다.
@@ -79,18 +82,25 @@ fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
 fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     let Some(z) = p.level(level).map(|l| l.elevation) else { return vec![] };
     let cut_z = z + p.plan_settings(level, variant).cut;
-    let mut prisms: Vec<Prism> = p.prisms().into_iter()
+    let mut prisms: Vec<Prism> = p
+        .prisms()
+        .into_iter()
         .filter(|s| s.z0 <= cut_z && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
         .collect();
     prisms.sort_by(|a, b| a.z1.total_cmp(&b.z1));
     let cut = |id: u64| p.holes_of(id).next().is_some();
-    let mut out: Vec<Prim> = prisms.iter().filter(|s| s.category != Category::Wall).map(|s| Prim::Polygon(s.poly.clone(), Some(if cut(s.owner) { 1.0 + 1e-9 } else { 1.0 }))).collect();
+    let mut out: Vec<Prim> = prisms
+        .iter()
+        .filter(|s| s.category != Category::Wall)
+        .map(|s| Prim::Polygon(s.poly.clone(), Some(if cut(s.owner) { 1.0 + 1e-9 } else { 1.0 })))
+        .collect();
     for e in &p.elements {
         let Kind::Floor { level: l, points, .. } = &e.kind else { continue };
         if *l != level || !cut(e.id) {
             continue;
         }
-        let rings = std::iter::once(points.clone()).chain(p.holes_of(e.id).map(|h| vec![h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)]));
+        let rings = std::iter::once(points.clone())
+            .chain(p.holes_of(e.id).map(|h| vec![h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)]));
         for ring in rings {
             out.extend((0..ring.len()).map(|i| Prim::Line(ring[i], ring[(i + 1) % ring.len()], 0.25)));
         }
@@ -101,7 +111,15 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
             if z0 <= cut_z && z1 > z + 1.0 {
                 out.push(Prim::Polygon(w.footprint(), Some(0.75)));
                 for at in p.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
-                    let line: Vec<DVec2> = w.curve.stations().into_iter().map(|d| { let [a, b] = w.cross_section(d); a.lerp(b, at) }).collect();
+                    let line: Vec<DVec2> = w
+                        .curve
+                        .stations()
+                        .into_iter()
+                        .map(|d| {
+                            let [a, b] = w.cross_section(d);
+                            a.lerp(b, at)
+                        })
+                        .collect();
                     out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
                 }
                 for (from, to, low, _, _) in p.openings(e.id) {
@@ -113,7 +131,9 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
             }
         }
     }
-    out.extend(prisms.iter().filter(|s| matches!(s.category, Category::Door | Category::Window)).map(|s| Prim::Polygon(s.poly.clone(), Some(1.0))));
+    out.extend(
+        prisms.iter().filter(|s| matches!(s.category, Category::Door | Category::Window)).map(|s| Prim::Polygon(s.poly.clone(), Some(1.0))),
+    );
     // 문 열림 표시
     for e in &p.elements {
         let Kind::Opening { host, along, flip, hand, .. } = e.kind else { continue };
@@ -182,7 +202,11 @@ fn outline(edges: &[(DVec2, DVec2)]) -> Vec<(DVec2, DVec2)> {
             d = -d;
         }
         let offset = d.perp().dot(a);
-        let line = lines.entry(((d.x * 1000.0).round() as i64, (d.y * 1000.0).round() as i64, offset.round() as i64)).or_insert((d, d.perp() * offset, vec![]));
+        let line = lines.entry(((d.x * 1000.0).round() as i64, (d.y * 1000.0).round() as i64, offset.round() as i64)).or_insert((
+            d,
+            d.perp() * offset,
+            vec![],
+        ));
         let (s, t) = (a.dot(line.0), b.dot(line.0));
         line.2.push((s.min(t), s.max(t)));
     }
@@ -223,7 +247,12 @@ fn projected(p: &Project, origin: DVec2, right: DVec2, length: Option<f64>) -> V
             if n.to_array().into_iter().find(|v| v.abs() > 1e-3).is_some_and(|v| v < 0.0) {
                 n = -n;
             }
-            let key = [(n.x * 1000.0).round() as i64, (n.y * 1000.0).round() as i64, (n.z * 1000.0).round() as i64, n.dot(triangle[0]).round() as i64];
+            let key = [
+                (n.x * 1000.0).round() as i64,
+                (n.y * 1000.0).round() as i64,
+                (n.z * 1000.0).round() as i64,
+                n.dot(triangle[0]).round() as i64,
+            ];
             let group = planes.entry(key).or_default();
             group.0 += d.iter().sum::<f64>() / 3.0;
             group.1.push(flat);
@@ -252,7 +281,10 @@ fn projected(p: &Project, origin: DVec2, right: DVec2, length: Option<f64>) -> V
         }
     }
     for l in &p.levels {
-        let xs = out.iter().flat_map(|q| match q { Prim::Polygon(v, _) => v.clone(), _ => vec![] });
+        let xs = out.iter().flat_map(|q| match q {
+            Prim::Polygon(v, _) => v.clone(),
+            _ => vec![],
+        });
         let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v.x), hi.max(v.x)));
         if lo < hi {
             out.push(Prim::Line(DVec2::new(lo - 500.0, l.elevation), DVec2::new(hi + 1500.0, l.elevation), 0.1));
@@ -292,7 +324,9 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
     // 표제란
     let block = DVec2::new(size.x - 110.0, 10.0);
     out.push(Prim::Polygon(rect(block, DVec2::new(size.x - 10.0, 40.0)), None));
-    for (y, h, text) in [(32.0, 5.0, format!("{}  {}", sheet.number, sheet.name)), (22.0, 3.5, p.name.clone()), (15.0, 3.0, "Giteul".to_string())] {
+    for (y, h, text) in
+        [(32.0, 5.0, format!("{}  {}", sheet.number, sheet.name)), (22.0, 3.5, p.name.clone()), (15.0, 3.0, "Giteul".to_string())]
+    {
         out.push(Prim::Text(DVec2::new(size.x - 60.0, y), h, text));
     }
     let mut boxes = Vec::new();
@@ -321,7 +355,9 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
 }
 
 /// 글자 폭(글꼴 크기 대비). 한글·한자는 전각, 영문은 절반으로 본다.
-fn advance(c: char) -> f64 { if c.is_ascii() { 0.5 } else { 1.0 } }
+fn advance(c: char) -> f64 {
+    if c.is_ascii() { 0.5 } else { 1.0 }
+}
 
 fn page(prims: &[Prim]) -> String {
     const PT: f64 = 72.0 / 25.4;
@@ -348,20 +384,27 @@ fn page(prims: &[Prim]) -> String {
                 let width: f64 = t.chars().map(advance).sum::<f64>() * font;
                 // 영문은 Helvetica, 그 밖의 글자가 있으면 한글 글꼴(UCS-2)로 쓴다.
                 let (name, text) = if t.is_ascii() {
-                    let escaped: String = t.chars().map(|ch| match ch {
-                        '(' | ')' | '\\' => format!("\\{ch}"),
-                        ch if ch.is_control() => " ".into(),
-                        ch => ch.to_string(),
-                    }).collect();
+                    let escaped: String = t
+                        .chars()
+                        .map(|ch| match ch {
+                            '(' | ')' | '\\' => format!("\\{ch}"),
+                            ch if ch.is_control() => " ".into(),
+                            ch => ch.to_string(),
+                        })
+                        .collect();
                     ("F1", format!("({escaped})"))
                 } else {
-                    let hex: String = t.chars().map(|ch| {
-                        let code = u32::from(ch);
-                        format!("{:04X}", if code > 0xFFFF || ch.is_control() { 0x3F } else { code })
-                    }).collect();
+                    let hex: String = t
+                        .chars()
+                        .map(|ch| {
+                            let code = u32::from(ch);
+                            format!("{:04X}", if code > 0xFFFF || ch.is_control() { 0x3F } else { code })
+                        })
+                        .collect();
                     ("F2", format!("<{hex}>"))
                 };
-                c += &format!("BT 0 g /{name} {font:.2} Tf {:.2} {:.2} Td {text} Tj ET\n", at.x * PT - width / 2.0, at.y * PT - font * 0.35);
+                c +=
+                    &format!("BT 0 g /{name} {font:.2} Tf {:.2} {:.2} Td {text} Tj ET\n", at.x * PT - width / 2.0, at.y * PT - font * 0.35);
             }
         }
     }
@@ -383,7 +426,12 @@ pub fn pdf(pages: &[(Vec<Prim>, DVec2)]) -> Vec<u8> {
     ];
     for (i, (prims, size)) in pages.iter().enumerate() {
         let c = page(prims);
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Contents {} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>", size.x * PT, size.y * PT, 8 + i * 2));
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Contents {} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>",
+            size.x * PT,
+            size.y * PT,
+            8 + i * 2
+        ));
         objects.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
     }
     let mut out = String::from("%PDF-1.4\n");
@@ -416,7 +464,13 @@ mod tests {
         let mut p = Project::new();
         let level = p.levels[0].id;
         let copy = p.duplicate_plan(level, 0);
-        p.sheets.push(Sheet { id: 999, number: "A1".into(), name: String::new(), large: false, viewports: vec![Viewport { view: SheetView::PlanCopy(level, copy), position: DVec2::ZERO, scale: 100.0 }] });
+        p.sheets.push(Sheet {
+            id: 999,
+            number: "A1".into(),
+            name: String::new(),
+            large: false,
+            viewports: vec![Viewport { view: SheetView::PlanCopy(level, copy), position: DVec2::ZERO, scale: 100.0 }],
+        });
         p.prune_viewports();
         assert_eq!(p.sheets[0].viewports.len(), 1);
         p.plan_views.clear();

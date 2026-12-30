@@ -6,7 +6,9 @@ impl Project {
     /// 요소 두 개 이상을 묶는다. 이미 다른 그룹에 있던 요소는 새 그룹으로 옮긴다.
     pub fn group(&mut self, ids: &[u64]) -> bool {
         let members: Vec<u64> = self.expand(ids).into_iter().filter(|id| self.element(*id).is_some()).collect();
-        if members.len() < 2 { return false; }
+        if members.len() < 2 {
+            return false;
+        }
         self.ungroup(&members);
         self.groups.push(members);
         true
@@ -39,7 +41,23 @@ mod tests {
         let mut p = Project::new();
         let type_id = p.types[0].id;
         let level = p.levels[0].id;
-        let ids: Vec<u64> = [0.0, 1000.0].iter().map(|y| p.add(type_id, Kind::Wall { a: DVec2::new(0.0, *y), b: DVec2::new(3000.0, *y), location: LocationLine::Center, base: level, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 0.0 })).collect();
+        let ids: Vec<u64> = [0.0, 1000.0]
+            .iter()
+            .map(|y| {
+                p.add(
+                    type_id,
+                    Kind::Wall {
+                        a: DVec2::new(0.0, *y),
+                        b: DVec2::new(3000.0, *y),
+                        location: LocationLine::Center,
+                        base: level,
+                        base_offset: 0.0,
+                        top: WallTop::Unconnected(3000.0),
+                        bulge: 0.0,
+                    },
+                )
+            })
+            .collect();
         assert!(p.group(&ids));
         assert_eq!(p.expand(&ids[..1]), ids);
         let source = p.clone();

@@ -14,7 +14,9 @@ impl Project {
     fn plan_points(&self, id: u64) -> Vec<DVec2> {
         match self.element(id).map(|e| &e.kind) {
             Some(Kind::Wall { a, b, .. }) => vec![*a, *b],
-            Some(Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } | Kind::Railing { points, .. }) => points.clone(),
+            Some(Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } | Kind::Railing { points, .. }) => {
+                points.clone()
+            }
             Some(Kind::Component { position, .. } | Kind::Column { position, .. }) => vec![*position],
             Some(Kind::Stair { start, end, .. }) => vec![*start, *end],
             _ => vec![],
@@ -23,7 +25,10 @@ impl Project {
 
     /// 선택한 객체들을 감싸는 범위의 중심
     pub fn group_center(&self, ids: &[u64]) -> DVec2 {
-        let (lo, hi) = ids.iter().flat_map(|id| self.plan_points(*id)).fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        let (lo, hi) = ids
+            .iter()
+            .flat_map(|id| self.plan_points(*id))
+            .fold((DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
         if lo.x > hi.x { DVec2::ZERO } else { (lo + hi) / 2.0 }
     }
 
@@ -31,11 +36,17 @@ impl Project {
     /// 문·창은 호스트 벽이 함께 복사될 때만 따라온다.
     pub fn paste(&mut self, source: &Project, ids: &[u64], offset: DVec2, level: Option<u64>) -> Vec<u64> {
         let ids = &source.expand(ids)[..];
-        let walls: Vec<u64> = source.elements.iter().filter(|e| ids.contains(&e.id) && matches!(e.kind, Kind::Wall { .. })).map(|e| e.id).collect();
-        let chosen: Vec<&Element> = source.elements.iter().filter(|e| match e.kind {
-            Kind::Opening { host, .. } => walls.contains(&host),
-            _ => ids.contains(&e.id),
-        }).filter(|e| self.ty(e.type_id).is_some()).collect();
+        let walls: Vec<u64> =
+            source.elements.iter().filter(|e| ids.contains(&e.id) && matches!(e.kind, Kind::Wall { .. })).map(|e| e.id).collect();
+        let chosen: Vec<&Element> = source
+            .elements
+            .iter()
+            .filter(|e| match e.kind {
+                Kind::Opening { host, .. } => walls.contains(&host),
+                _ => ids.contains(&e.id),
+            })
+            .filter(|e| self.ty(e.type_id).is_some())
+            .collect();
         let map: HashMap<u64, u64> = chosen.iter().map(|e| (e.id, self.take_id())).collect();
         let mut new = Vec::new();
         for e in chosen {
@@ -60,7 +71,10 @@ impl Project {
                     let Some(h) = map.get(host) else { continue };
                     *host = *h;
                 }
-                Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } | Kind::Railing { level: l, points, .. } => {
+                Kind::Floor { level: l, points, .. }
+                | Kind::Roof { level: l, points, .. }
+                | Kind::Pad { level: l, points, .. }
+                | Kind::Railing { level: l, points, .. } => {
                     points.iter_mut().for_each(|p| *p += offset);
                     *l = level.unwrap_or(*l);
                 }
@@ -105,7 +119,11 @@ mod tests {
         let upper = p.levels[1].id;
         let new = p.paste(&source, &ids, DVec2::ZERO, Some(upper));
         assert_eq!(new.len(), ids.len());
-        let openings = p.elements.iter().filter(|e| new.contains(&e.id) && matches!(e.kind, Kind::Opening { host, .. } if new.contains(&host))).count();
+        let openings = p
+            .elements
+            .iter()
+            .filter(|e| new.contains(&e.id) && matches!(e.kind, Kind::Opening { host, .. } if new.contains(&host)))
+            .count();
         assert_eq!(openings, 5);
     }
 

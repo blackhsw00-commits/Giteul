@@ -4,10 +4,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static KOREAN: AtomicBool = AtomicBool::new(false);
 
-pub fn korean() -> bool { KOREAN.load(Ordering::Relaxed) }
-pub fn set_korean(on: bool) { KOREAN.store(on, Ordering::Relaxed) }
+pub fn korean() -> bool {
+    KOREAN.load(Ordering::Relaxed)
+}
+pub fn set_korean(on: bool) {
+    KOREAN.store(on, Ordering::Relaxed)
+}
 
-pub fn tr(en: &'static str, ko: &'static str) -> &'static str { if korean() { ko } else { en } }
+pub fn tr(en: &'static str, ko: &'static str) -> &'static str {
+    if korean() { ko } else { en }
+}
 
 /// format!의 영어·한국어 선택판
 macro_rules! trf {

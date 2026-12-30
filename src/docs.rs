@@ -152,7 +152,9 @@ impl App {
                 sheet::Prim::Polygon(v, fill) => {
                     let points: Vec<Pos2> = v.iter().map(|p| at(*p)).collect();
                     match fill {
-                        Some(g) if *g > 1.0 => { painter.add(Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE)); }
+                        Some(g) if *g > 1.0 => {
+                            painter.add(Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE));
+                        }
                         Some(g) => {
                             let gray = Color32::from_gray((g * 255.0) as u8);
                             // 오목할 수 있으므로 삼각형으로 나누어 칠한다.
@@ -161,23 +163,31 @@ impl App {
                             }
                             painter.add(Shape::closed_line(points, Stroke::new(1.0, Color32::BLACK)));
                         }
-                        None => { painter.add(Shape::closed_line(points, Stroke::new(1.0, Color32::BLACK))); }
+                        None => {
+                            painter.add(Shape::closed_line(points, Stroke::new(1.0, Color32::BLACK)));
+                        }
                     }
                 }
-                sheet::Prim::Line(a, b, w) => { painter.line_segment([at(*a), at(*b)], Stroke::new((w * zoom).max(0.5) as f32, Color32::BLACK)); }
-                sheet::Prim::Text(p, h, t) => { painter.text(at(*p), Align2::CENTER_CENTER, t, FontId::proportional((h * zoom * 1.3).max(6.0) as f32), Color32::BLACK); }
+                sheet::Prim::Line(a, b, w) => {
+                    painter.line_segment([at(*a), at(*b)], Stroke::new((w * zoom).max(0.5) as f32, Color32::BLACK));
+                }
+                sheet::Prim::Text(p, h, t) => {
+                    painter.text(at(*p), Align2::CENTER_CENTER, t, FontId::proportional((h * zoom * 1.3).max(6.0) as f32), Color32::BLACK);
+                }
             }
         }
         let under = |q: Pos2| {
             let p = back(q);
             boxes.iter().position(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)
         };
-        let target = |i: usize| s.viewports.get(i).map(|v| match v.view {
-            SheetView::Plan(level) => ViewId::Plan(level, 0),
-            SheetView::PlanCopy(level, id) => ViewId::Plan(level, id),
-            SheetView::Elevation(i) => ViewId::Elevation(i),
-            SheetView::Section(id) => ViewId::Section(id),
-        });
+        let target = |i: usize| {
+            s.viewports.get(i).map(|v| match v.view {
+                SheetView::Plan(level) => ViewId::Plan(level, 0),
+                SheetView::PlanCopy(level, id) => ViewId::Plan(level, id),
+                SheetView::Elevation(i) => ViewId::Elevation(i),
+                SheetView::Section(id) => ViewId::Section(id),
+            })
+        };
         // 뷰포트를 두 번 클릭하면 그 뷰를 열고, 오른쪽 클릭하면 메뉴를 띄운다.
         if response.double_clicked() {
             if let Some(view) = response.interact_pointer_pos().and_then(under).and_then(target) {
@@ -192,7 +202,10 @@ impl App {
         }
         let mut chosen = None;
         response.context_menu(|ui| {
-            let Some(i) = ui.data(|d| d.get_temp::<Option<usize>>(menu)).flatten() else { ui.close(); return };
+            let Some(i) = ui.data(|d| d.get_temp::<Option<usize>>(menu)).flatten() else {
+                ui.close();
+                return;
+            };
             if ui.button(tr("Open View", "뷰 열기")).clicked() {
                 chosen = Some((i, false));
                 ui.close();
@@ -231,7 +244,9 @@ impl App {
             }
         }
         if response.drag_started_by(egui::PointerButton::Primary) {
-            self.dragged = ui.input(|i| i.pointer.press_origin()).map(back)
+            self.dragged = ui
+                .input(|i| i.pointer.press_origin())
+                .map(back)
                 .and_then(|p| boxes.iter().position(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
         }
         if let Some(i) = self.dragged {
@@ -256,7 +271,13 @@ impl App {
     pub(crate) fn annotations(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
         for l in self.project.lines.iter().filter(|l| l.visible_on(level) && !self.hidden.contains(&l.id)) {
             let (a, b) = (cam.to_screen(rect, l.a), cam.to_screen(rect, l.b));
-            let color = if self.selection.contains(&l.id) { BLUE } else if l.reference { Color32::from_rgb(48, 209, 88) } else { crate::theme::ink() };
+            let color = if self.selection.contains(&l.id) {
+                BLUE
+            } else if l.reference {
+                Color32::from_rgb(48, 209, 88)
+            } else {
+                crate::theme::ink()
+            };
             if l.reference {
                 painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, color), 10.0, 6.0));
             } else {
@@ -264,7 +285,13 @@ impl App {
             }
         }
         for r in self.project.regions.iter().filter(|r| r.level == level && !self.hidden.contains(&r.id)) {
-            let color = if self.selection.contains(&r.id) { BLUE } else if r.cloud { Color32::from_rgb(255, 105, 97) } else { crate::theme::ink() };
+            let color = if self.selection.contains(&r.id) {
+                BLUE
+            } else if r.cloud {
+                Color32::from_rgb(255, 105, 97)
+            } else {
+                crate::theme::ink()
+            };
             for [a, b] in r.hatch(200.0) {
                 painter.line_segment([cam.to_screen(rect, a), cam.to_screen(rect, b)], Stroke::new(0.6, color));
             }
@@ -276,11 +303,23 @@ impl App {
             let mark = vec![at, at + egui::vec2(-6.0, -9.0), at + egui::vec2(6.0, -9.0)];
             painter.add(Shape::closed_line(mark, Stroke::new(1.0, color)));
             let height = self.project.spot_height(level, s.position);
-            painter.text(at + egui::vec2(8.0, -10.0), Align2::LEFT_CENTER, format!("{:+.3}", height / 1000.0), FontId::proportional(13.0), color);
+            painter.text(
+                at + egui::vec2(8.0, -10.0),
+                Align2::LEFT_CENTER,
+                format!("{:+.3}", height / 1000.0),
+                FontId::proportional(13.0),
+                color,
+            );
         }
         for n in self.project.notes.iter().filter(|n| n.level == level && !self.hidden.contains(&n.id)) {
             let size = ((n.height * cam.scale) as f32 * 1.3).clamp(6.0, 200.0);
-            painter.text(cam.to_screen(rect, n.position), Align2::CENTER_CENTER, &n.text, FontId::proportional(size), if self.selection.contains(&n.id) { BLUE } else { crate::theme::ink() });
+            painter.text(
+                cam.to_screen(rect, n.position),
+                Align2::CENTER_CENTER,
+                &n.text,
+                FontId::proportional(size),
+                if self.selection.contains(&n.id) { BLUE } else { crate::theme::ink() },
+            );
         }
         if self.project.tags {
             for (id, at, mark) in self.project.opening_tags(level) {
@@ -302,9 +341,16 @@ impl App {
                 let points: Vec<Pos2> = b.iter().map(|p| cam.to_screen(rect, *p)).collect();
                 painter.add(Shape::closed_line(points, Stroke::new(2.0, BLUE)));
             }
-            let area = boundary.map_or_else(|| tr("Not enclosed", "닫히지 않음").to_string(), |b| format!("{:.2} m²", polygon_area(&b) / 1e6));
+            let area =
+                boundary.map_or_else(|| tr("Not enclosed", "닫히지 않음").to_string(), |b| format!("{:.2} m²", polygon_area(&b) / 1e6));
             painter.text(at, Align2::CENTER_BOTTOM, &r.name, FontId::proportional(14.0), color);
-            painter.text(at + egui::vec2(0.0, 2.0), Align2::CENTER_TOP, area, FontId::proportional(12.0), if selected { BLUE } else { theme::MUTED });
+            painter.text(
+                at + egui::vec2(0.0, 2.0),
+                Align2::CENTER_TOP,
+                area,
+                FontId::proportional(12.0),
+                if selected { BLUE } else { theme::MUTED },
+            );
         }
         for d in self.project.dimensions.iter().filter(|d| d.level == level && !self.hidden.contains(&d.id)) {
             self.draw_dimension(painter, rect, cam, d, if self.selection.contains(&d.id) { BLUE } else { crate::theme::ink() });
@@ -320,7 +366,10 @@ impl App {
         }
         // 끝 표시 (사선)
         let ends = match d.kind {
-            0 => { let (a, b) = d.line(); vec![a, b] }
+            0 => {
+                let (a, b) = d.line();
+                vec![a, b]
+            }
             1 => vec![d.b],
             _ => vec![],
         };
@@ -368,10 +417,17 @@ impl App {
                     painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
                     // 바닥·천장·지붕의 층 경계 (위에서부터)
                     if matches!(prism.category, Category::Floor | Category::Ceiling | Category::Roof) {
-                        let lines = self.project.elements.iter().find(|e| e.id == prism.owner)
-                            .and_then(|e| self.project.ty(e.type_id)).map_or_else(Vec::new, |t| t.layer_lines());
+                        let lines = self
+                            .project
+                            .elements
+                            .iter()
+                            .find(|e| e.id == prism.owner)
+                            .and_then(|e| self.project.ty(e.type_id))
+                            .map_or_else(Vec::new, |t| t.layer_lines());
                         for share in lines {
-                            let mix = |i: usize, j: usize| (quad[i].0 + (quad[j].0 - quad[i].0) * share, quad[i].1 + (quad[j].1 - quad[i].1) * share);
+                            let mix = |i: usize, j: usize| {
+                                (quad[i].0 + (quad[j].0 - quad[i].0) * share, quad[i].1 + (quad[j].1 - quad[i].1) * share)
+                            };
                             let (l, r) = (mix(3, 0), mix(2, 1));
                             if let (Some(l), Some(r)) = (at(l.0, l.1), at(r.0, r.1)) {
                                 outlines.push(vec![l, r]);
@@ -385,10 +441,12 @@ impl App {
             }
             if let Some(ground) = self.project.ground() {
                 let length = s.a.distance(s.b);
-                let points: Vec<Pos2> = (0..=400).filter_map(|i| {
-                    let t = length * i as f64 / 400.0;
-                    Terrain::height_at(&ground, s.a + right * t).and_then(|z| at(t, z))
-                }).collect();
+                let points: Vec<Pos2> = (0..=400)
+                    .filter_map(|i| {
+                        let t = length * i as f64 / 400.0;
+                        Terrain::height_at(&ground, s.a + right * t).and_then(|z| at(t, z))
+                    })
+                    .collect();
                 painter.add(Shape::line(points, Stroke::new(2.0, Color32::from_rgb(120, 180, 100))));
             }
         }
@@ -404,7 +462,9 @@ impl App {
                     continue;
                 }
             }
-            let (Some(p), Some(q)) = (cam.project(rect, g.a.extend(top + 1500.0)), cam.project(rect, g.a.extend(bottom - 500.0))) else { continue };
+            let (Some(p), Some(q)) = (cam.project(rect, g.a.extend(top + 1500.0)), cam.project(rect, g.a.extend(bottom - 500.0))) else {
+                continue;
+            };
             painter.extend(Shape::dashed_line(&[p, q], datum, 14.0, 6.0));
             painter.circle(p, 11.0, back, datum);
             painter.text(p, Align2::CENTER_CENTER, &g.name, FontId::proportional(13.0), ink);
@@ -415,7 +475,13 @@ impl App {
             painter.extend(Shape::dashed_line(&[from, to], datum, 12.0, 6.0));
             painter.circle(to, 6.0, back, datum);
             painter.text(to + egui::vec2(12.0, -1.0), Align2::LEFT_BOTTOM, &l.name, FontId::proportional(13.0), ink);
-            painter.text(to + egui::vec2(12.0, 1.0), Align2::LEFT_TOP, format!("{:.0}", l.elevation), FontId::proportional(12.0), theme::MUTED);
+            painter.text(
+                to + egui::vec2(12.0, 1.0),
+                Align2::LEFT_TOP,
+                format!("{:.0}", l.elevation),
+                FontId::proportional(12.0),
+                theme::MUTED,
+            );
         }
     }
 
@@ -430,7 +496,9 @@ impl App {
                 ui.heading(self.view_name(self.view));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr("Export CSV…", "CSV 내보내기…")).clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{file}.csv")).save_file() {
+                        if let Some(path) =
+                            rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{file}.csv")).save_file()
+                        {
                             self.message = match std::fs::write(&path, table.to_csv()) {
                                 Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
                                 Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),

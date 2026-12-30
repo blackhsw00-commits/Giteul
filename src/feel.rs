@@ -5,7 +5,12 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, PointerButton, Rect, Shape, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 
-use crate::{model::{Kind, Prism, Project}, theme, tr, trf, view::{Camera2D, Camera3D}, Action, App, ViewId};
+use crate::{
+    Action, App, ViewId,
+    model::{Kind, Prism, Project},
+    theme, tr, trf,
+    view::{Camera2D, Camera3D},
+};
 
 const HOVER: Color32 = Color32::from_rgb(110, 190, 255);
 
@@ -19,7 +24,15 @@ fn tooltip(painter: &egui::Painter, pointer: egui::Pos2, text: String) {
 }
 
 /// 마주 보는 두 화살표 아이콘. outward 방향을 가리킨다. 눌렀으면 true.
-fn flip_icon(ui: &mut egui::Ui, painter: &egui::Painter, response: &egui::Response, at: egui::Pos2, along: Vec2, outward: Vec2, hint: &str) -> bool {
+fn flip_icon(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    response: &egui::Response,
+    at: egui::Pos2,
+    along: Vec2,
+    outward: Vec2,
+    hint: &str,
+) -> bool {
     let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(at) < 11.0) && response.contains_pointer();
     let color = if over { HOVER } else { Color32::from_rgb(10, 132, 255) };
     painter.circle_filled(at, 10.0, Color32::from_rgb(44, 44, 46));
@@ -76,7 +89,13 @@ pub(crate) fn screen_axis(x: f64, y: f64, yaw: f64) -> DVec2 {
 
 /// 끌어 옮길 때의 이동량. 화면 배율에 맞춘 간격으로 맞추고, ortho면 한 축만 움직인다.
 pub(crate) fn drag_offset(from: DVec2, to: DVec2, scale: f64, ortho: bool) -> DVec2 {
-    let step = if scale > 0.2 { 10.0 } else if scale > 0.02 { 100.0 } else { 500.0 };
+    let step = if scale > 0.2 {
+        10.0
+    } else if scale > 0.02 {
+        100.0
+    } else {
+        500.0
+    };
     let mut d = to - from;
     if ortho {
         if d.x.abs() >= d.y.abs() { d.y = 0.0 } else { d.x = 0.0 }
@@ -113,10 +132,14 @@ fn outlines(p: &Project, id: u64) -> Vec<Vec<DVec2>> {
     if let Some(r) = p.regions.iter().find(|r| r.id == id) {
         return vec![r.outline()];
     }
-    p.notes.iter().find(|n| n.id == id).map(|n| n.position)
+    p.notes
+        .iter()
+        .find(|n| n.id == id)
+        .map(|n| n.position)
         .or_else(|| p.rooms.iter().find(|r| r.id == id).map(|r| r.position))
         .or_else(|| p.spots.iter().find(|s| s.id == id).map(|s| s.position))
-        .map(cross).unwrap_or_default()
+        .map(cross)
+        .unwrap_or_default()
 }
 
 impl App {
@@ -129,13 +152,22 @@ impl App {
             };
         }
         let p = &self.project;
-        if p.grids.iter().any(|g| g.id == id) { tr("Grid", "그리드") }
-        else if p.dimensions.iter().any(|d| d.id == id) { tr("Dimension", "치수") }
-        else if p.sections.iter().any(|d| d.id == id) { tr("Section", "단면") }
-        else if p.lines.iter().any(|d| d.id == id) { tr("Line", "선") }
-        else if p.notes.iter().any(|d| d.id == id) { tr("Text", "문자") }
-        else if p.rooms.iter().any(|d| d.id == id) { tr("Room", "룸") }
-        else { tr("Annotation", "주석") }.to_string()
+        if p.grids.iter().any(|g| g.id == id) {
+            tr("Grid", "그리드")
+        } else if p.dimensions.iter().any(|d| d.id == id) {
+            tr("Dimension", "치수")
+        } else if p.sections.iter().any(|d| d.id == id) {
+            tr("Section", "단면")
+        } else if p.lines.iter().any(|d| d.id == id) {
+            tr("Line", "선")
+        } else if p.notes.iter().any(|d| d.id == id) {
+            tr("Text", "문자")
+        } else if p.rooms.iter().any(|d| d.id == id) {
+            tr("Room", "룸")
+        } else {
+            tr("Annotation", "주석")
+        }
+        .to_string()
     }
 
     /// 커서 아래에서 index번째 객체와 겹친 객체 수
@@ -164,8 +196,18 @@ impl App {
 
     /// 선택 도구의 미리 강조, Tab, 끌어서 이동. 객체를 끌고 있으면 true.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn pointer_feel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64, response: &egui::Response, busy: bool) -> bool {
-        let (pointer, origin, shift, command) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.press_origin(), i.modifiers.shift, i.modifiers.command));
+    pub(crate) fn pointer_feel(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        cam: &Camera2D,
+        level: u64,
+        response: &egui::Response,
+        busy: bool,
+    ) -> bool {
+        let (pointer, origin, shift, command) =
+            ui.input(|i| (i.pointer.hover_pos(), i.pointer.press_origin(), i.modifiers.shift, i.modifiers.command));
         let tol = 6.0 / cam.scale;
         let draw = |lines: Vec<Vec<DVec2>>, offset: DVec2, stroke: Stroke| {
             for line in lines {
@@ -177,7 +219,10 @@ impl App {
         if response.drag_started_by(PointerButton::Primary) && !busy {
             if let Some(start) = origin.map(|p| cam.to_world(rect, p)) {
                 if let Some(id) = self.under_cursor(level, start, tol) {
-                    let small = self.project.element(id).is_some_and(|e| matches!(e.kind, Kind::Opening { .. } | Kind::Component { .. } | Kind::Column { .. }));
+                    let small = self
+                        .project
+                        .element(id)
+                        .is_some_and(|e| matches!(e.kind, Kind::Opening { .. } | Kind::Component { .. } | Kind::Column { .. }));
                     if !self.selection.contains(&id) && small && !shift && !command {
                         self.selection = self.project.expand(&[id]);
                     }
@@ -195,7 +240,11 @@ impl App {
                     draw(outlines(&self.project, *id), offset, Stroke::new(1.5, HOVER));
                 }
                 let at = cam.to_screen(rect, now) + Vec2::new(16.0, -16.0);
-                let text = if command { trf!("Copy {:.0}", "복사 {:.0}", offset.length()) } else { trf!("Move {:.0}", "이동 {:.0}", offset.length()) };
+                let text = if command {
+                    trf!("Copy {:.0}", "복사 {:.0}", offset.length())
+                } else {
+                    trf!("Move {:.0}", "이동 {:.0}", offset.length())
+                };
                 painter.text(at, Align2::LEFT_BOTTOM, text, FontId::proportional(13.0), HOVER);
                 if response.drag_stopped() && offset != DVec2::ZERO {
                     self.move_by(&ids, offset, command);
@@ -261,7 +310,11 @@ impl App {
         for &id in &self.revealed {
             draw_edges(&magenta, rect, cam, prisms, id, REVEAL);
         }
-        if self.tool != crate::Tool::Select || ui.input(|i| i.pointer.any_down()) || !response.contains_pointer() || egui::Popup::is_any_open(ui.ctx()) {
+        if self.tool != crate::Tool::Select
+            || ui.input(|i| i.pointer.any_down())
+            || !response.contains_pointer()
+            || egui::Popup::is_any_open(ui.ctx())
+        {
             return;
         }
         let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) else { return };
@@ -274,8 +327,13 @@ impl App {
 
     /// 선택한 객체만 감싸는 단면 상자로 3D 뷰를 연다 (레빗의 선택 상자).
     pub(crate) fn selection_box(&mut self) {
-        let points: Vec<DVec3> = self.project.prisms().iter().filter(|s| self.selection.contains(&s.owner))
-            .flat_map(|s| s.poly.iter().flat_map(|p| [p.extend(s.z0), p.extend(s.z1)])).collect();
+        let points: Vec<DVec3> = self
+            .project
+            .prisms()
+            .iter()
+            .filter(|s| self.selection.contains(&s.owner))
+            .flat_map(|s| s.poly.iter().flat_map(|p| [p.extend(s.z0), p.extend(s.z1)]))
+            .collect();
         let Some(&first) = points.first() else {
             self.message = tr("Select model elements first", "모델 객체를 먼저 선택하십시오").into();
             return;
@@ -297,7 +355,9 @@ impl App {
         let of_element = |id: Option<u64>| id.map(|id| outlines(&self.project, id)).unwrap_or_default();
         // 클릭했을 때 실제로 골라지는 대상을 그대로 보여 준다.
         let lines = match self.tool {
-            Tool::Align if self.points.is_empty() => self.project.reference_line(level, at, 250.0).map(|(a, b)| vec![vec![a, b]]).unwrap_or_default(),
+            Tool::Align if self.points.is_empty() => {
+                self.project.reference_line(level, at, 250.0).map(|(a, b)| vec![vec![a, b]]).unwrap_or_default()
+            }
             Tool::Align | Tool::Split | Tool::Offset | Tool::Extend | Tool::Trim => of_element(self.wall_at(level, at)),
             Tool::Match => of_element(self.hit(level, at, 250.0)),
             Tool::AngleDim if self.points.len() < 2 => self.centerline_at(level, at, 150.0).map(|c| vec![c.points()]).unwrap_or_default(),
@@ -310,7 +370,14 @@ impl App {
     }
 
     /// 선택한 직선 벽 바깥쪽의 뒤집기 아이콘. 눌렀으면 true.
-    pub(crate) fn flip_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, response: &egui::Response) -> bool {
+    pub(crate) fn flip_handle(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        cam: &Camera2D,
+        response: &egui::Response,
+    ) -> bool {
         let [id] = self.selection[..] else { return false };
         if self.project.pinned.contains(&id) || !matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {
             return false;
@@ -331,7 +398,14 @@ impl App {
     }
 
     /// 선택한 문·창의 안팎·좌우 뒤집기 아이콘. 눌렀으면 true.
-    pub(crate) fn opening_handles(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, response: &egui::Response) -> bool {
+    pub(crate) fn opening_handles(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        cam: &Camera2D,
+        response: &egui::Response,
+    ) -> bool {
         let [id] = self.selection[..] else { return false };
         if self.project.pinned.contains(&id) {
             return false;
@@ -343,7 +417,8 @@ impl App {
         let left = Vec2::new(along.y, -along.x);
         // 아이콘은 문·창이 향하는 쪽에 둔다.
         let outward = if flip { -left } else { left };
-        let facing = flip_icon(ui, painter, response, center + outward * 52.0, along, outward, tr("Flip facing (Space)", "안팎 뒤집기 (Space)"));
+        let facing =
+            flip_icon(ui, painter, response, center + outward * 52.0, along, outward, tr("Flip facing (Space)", "안팎 뒤집기 (Space)"));
         let hand = flip_icon(ui, painter, response, center + outward * 52.0 + along * 26.0, outward, along, tr("Flip hand", "좌우 뒤집기"));
         if facing || hand {
             self.edit(|p| {
@@ -371,7 +446,11 @@ impl App {
             self.points.pop();
             self.typed.clear();
         }
-        if matches!(self.tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::FilledRegion | Tool::Cloud | Tool::Railing | Tool::Measure) && item(ui, tr("Finish", "완료"), "Enter") {
+        if matches!(
+            self.tool,
+            Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::FilledRegion | Tool::Cloud | Tool::Railing | Tool::Measure
+        ) && item(ui, tr("Finish", "완료"), "Enter")
+        {
             self.apply(Action::Finish);
         }
         if item(ui, tr("Cancel", "취소"), "Esc") {
@@ -433,7 +512,9 @@ impl App {
             self.moving3 = None;
             return false;
         }
-        let (origin, latest, shift, command, down) = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos(), i.modifiers.shift, i.modifiers.command, i.pointer.primary_down()));
+        let (origin, latest, shift, command, down) = ui.input(|i| {
+            (i.pointer.press_origin(), i.pointer.latest_pos(), i.modifiers.shift, i.modifiers.command, i.pointer.primary_down())
+        });
         if response.drag_started_by(PointerButton::Primary) && !shift {
             if let Some(start) = origin {
                 let hit = cam.pick(rect, start, prisms).filter(|id| self.selection.contains(id) && !self.project.pinned.contains(id));
@@ -458,12 +539,17 @@ impl App {
                 ids.clone()
             };
             // 3D 화면은 나중에 그려지므로 그 위 층에 그린다.
-            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drag3d"))).with_clip_rect(rect);
+            let painter =
+                ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drag3d"))).with_clip_rect(rect);
             let moved = ghost.prisms();
             for id in shown {
                 draw_edges(&painter, rect, cam, &moved, id, HOVER);
             }
-            let text = if command { trf!("Copy {}", "복사 {}", crate::model::format_length(offset.length())) } else { trf!("Move {}", "이동 {}", crate::model::format_length(offset.length())) };
+            let text = if command {
+                trf!("Copy {}", "복사 {}", crate::model::format_length(offset.length()))
+            } else {
+                trf!("Move {}", "이동 {}", crate::model::format_length(offset.length()))
+            };
             tooltip(&painter, pointer, text);
             if response.drag_stopped() && offset != DVec2::ZERO {
                 self.move_by(&ids, offset, command);
@@ -587,7 +673,13 @@ impl App {
         };
         let painter = ui.painter();
         painter.rect_stroke(area, 12.0, Stroke::new(2.0, color), egui::StrokeKind::Inside);
-        painter.text(area.left_bottom() + egui::vec2(12.0, -8.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(13.0), color);
+        painter.text(
+            area.left_bottom() + egui::vec2(12.0, -8.0),
+            egui::Align2::LEFT_BOTTOM,
+            label,
+            egui::FontId::proportional(13.0),
+            color,
+        );
     }
 
     pub(crate) fn draw_revealed(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D) {
@@ -637,10 +729,14 @@ impl App {
         if isolate {
             // 문·창은 호스트 벽 위에 그려지므로 벽을 남긴다.
             let p = &self.project;
-            let hosts: Vec<u64> = same.iter().filter_map(|id| p.element(*id)).filter_map(|e| match e.kind {
-                crate::model::Kind::Opening { host, .. } => Some(host),
-                _ => None,
-            }).collect();
+            let hosts: Vec<u64> = same
+                .iter()
+                .filter_map(|id| p.element(*id))
+                .filter_map(|e| match e.kind {
+                    crate::model::Kind::Opening { host, .. } => Some(host),
+                    _ => None,
+                })
+                .collect();
             self.hidden = other.into_iter().filter(|id| !hosts.contains(id)).collect();
         } else {
             self.hidden.extend(same);
@@ -732,13 +828,15 @@ pub(crate) fn name_field(ui: &mut egui::Ui, salt: (&'static str, u64), current: 
         .flatten()
         .unwrap_or_else(|| (current.to_string(), current.to_string()));
     // 경고는 입력란 아래에 둔다. 옆에 두면 패널이 넓어진다.
-    let response = ui.vertical(|ui| {
-        let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(150.0));
-        if text != original && taken(&text) {
-            ui.colored_label(Color32::from_rgb(255, 159, 10), tr("Name already used", "이미 있는 이름"));
-        }
-        response
-    }).inner;
+    let response = ui
+        .vertical(|ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(150.0));
+            if text != original && taken(&text) {
+                ui.colored_label(Color32::from_rgb(255, 159, 10), tr("Name already used", "이미 있는 이름"));
+            }
+            response
+        })
+        .inner;
     ui.data_mut(|d| d.insert_temp(id, (text.clone(), original.clone())));
     if !response.changed() || text.trim().is_empty() {
         return None;

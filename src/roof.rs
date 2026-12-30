@@ -37,11 +37,8 @@ pub fn sloped(points: &[DVec2], degrees: f64, gables: &[usize]) -> Option<Vec<Sl
     let mut edges = Vec::new();
     for k in 0..n {
         // 반시계 방향으로 돌면서 원래 변 번호를 유지한다.
-        let (from, to, original) = if ccw {
-            (points[k], points[(k + 1) % n], k)
-        } else {
-            (points[n - 1 - k], points[(2 * n - 2 - k) % n], (2 * n - 2 - k) % n)
-        };
+        let (from, to, original) =
+            if ccw { (points[k], points[(k + 1) % n], k) } else { (points[n - 1 - k], points[(2 * n - 2 - k) % n], (2 * n - 2 - k) % n) };
         let next = if ccw { points[(k + 2) % n] } else { points[(2 * n - 3 - k) % n] };
         let dir = (to - from).normalize_or_zero();
         let turn = dir.perp_dot((next - to).normalize_or_zero());
@@ -66,12 +63,14 @@ pub fn sloped(points: &[DVec2], degrees: f64, gables: &[usize]) -> Option<Vec<Sl
         let now = vertices(&edges, t)?;
         let later = vertices(&edges, t + 1.0)?;
         let m = edges.len();
-        let lengths: Vec<(f64, f64)> = (0..m).map(|i| {
-            let j = (i + 1) % m;
-            let along = -edges[i].normal.perp();
-            let length = (now[j] - now[i]).dot(along);
-            (length, (later[j] - later[i]).dot(along) - length)
-        }).collect();
+        let lengths: Vec<(f64, f64)> = (0..m)
+            .map(|i| {
+                let j = (i + 1) % m;
+                let along = -edges[i].normal.perp();
+                let length = (now[j] - now[i]).dot(along);
+                (length, (later[j] - later[i]).dot(along) - length)
+            })
+            .collect();
         // 가장 먼저 길이가 0이 되는 변
         let step = lengths.iter().filter(|(_, v)| *v < -1e-9).map(|(l, v)| l / -v).filter(|s| *s > 1e-6).fold(f64::INFINITY, f64::min);
         if !step.is_finite() {
@@ -105,7 +104,8 @@ pub fn build(points: &[DVec2], degrees: f64, gables: &[usize]) -> Option<Vec<Sla
         v
     };
     let (xs, ys) = (axis(points.iter().map(|p| p.x).collect()), axis(points.iter().map(|p| p.y).collect()));
-    let inside = |i: usize, j: usize| crate::model::point_in_polygon(DVec2::new((xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0), points);
+    let inside =
+        |i: usize, j: usize| crate::model::point_in_polygon(DVec2::new((xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0), points);
     let full = |x0: usize, x1: usize, y0: usize, y1: usize| (x0..x1).all(|i| (y0..y1).all(|j| inside(i, j)));
     let mut slabs = Vec::new();
     for x0 in 0..xs.len() - 1 {
@@ -114,23 +114,33 @@ pub fn build(points: &[DVec2], degrees: f64, gables: &[usize]) -> Option<Vec<Sla
                 for y1 in y0 + 1..ys.len() {
                     // 어느 방향으로도 더 키울 수 없는 직사각형만
                     if !full(x0, x1, y0, y1)
-                        || (x0 > 0 && full(x0 - 1, x1, y0, y1)) || (x1 + 1 < xs.len() && full(x0, x1 + 1, y0, y1))
-                        || (y0 > 0 && full(x0, x1, y0 - 1, y1)) || (y1 + 1 < ys.len() && full(x0, x1, y0, y1 + 1))
+                        || (x0 > 0 && full(x0 - 1, x1, y0, y1))
+                        || (x1 + 1 < xs.len() && full(x0, x1 + 1, y0, y1))
+                        || (y0 > 0 && full(x0, x1, y0 - 1, y1))
+                        || (y1 + 1 < ys.len() && full(x0, x1, y0, y1 + 1))
                     {
                         continue;
                     }
                     let (l, r, b, t) = (xs[x0], xs[x1], ys[y0], ys[y1]);
                     let rect = [DVec2::new(l, b), DVec2::new(r, b), DVec2::new(r, t), DVec2::new(l, t)];
-                    let ends: Vec<usize> = (0..4).filter(|&k| {
-                        let (p, q) = (rect[k], rect[(k + 1) % 4]);
-                        gables.iter().filter_map(|g| edges.get(*g)).any(|(a, c)| {
-                            if k % 2 == 0 {
-                                (a.y - p.y).abs() <= 1.0 && (c.y - p.y).abs() <= 1.0 && a.x.min(c.x) < p.x.max(q.x) && a.x.max(c.x) > p.x.min(q.x)
-                            } else {
-                                (a.x - p.x).abs() <= 1.0 && (c.x - p.x).abs() <= 1.0 && a.y.min(c.y) < p.y.max(q.y) && a.y.max(c.y) > p.y.min(q.y)
-                            }
+                    let ends: Vec<usize> = (0..4)
+                        .filter(|&k| {
+                            let (p, q) = (rect[k], rect[(k + 1) % 4]);
+                            gables.iter().filter_map(|g| edges.get(*g)).any(|(a, c)| {
+                                if k % 2 == 0 {
+                                    (a.y - p.y).abs() <= 1.0
+                                        && (c.y - p.y).abs() <= 1.0
+                                        && a.x.min(c.x) < p.x.max(q.x)
+                                        && a.x.max(c.x) > p.x.min(q.x)
+                                } else {
+                                    (a.x - p.x).abs() <= 1.0
+                                        && (c.x - p.x).abs() <= 1.0
+                                        && a.y.min(c.y) < p.y.max(q.y)
+                                        && a.y.max(c.y) > p.y.min(q.y)
+                                }
+                            })
                         })
-                    }).collect();
+                        .collect();
                     slabs.extend(sloped(&rect, degrees, &ends)?);
                 }
             }
@@ -169,7 +179,8 @@ mod tests {
 
     #[test]
     fn l_shaped_roof_is_built_from_rectangles() {
-        let l = [(0.0, 0.0), (8000.0, 0.0), (8000.0, 3000.0), (3000.0, 3000.0), (3000.0, 6000.0), (0.0, 6000.0)].map(|(x, y)| DVec2::new(x, y));
+        let l =
+            [(0.0, 0.0), (8000.0, 0.0), (8000.0, 3000.0), (3000.0, 3000.0), (3000.0, 6000.0), (0.0, 6000.0)].map(|(x, y)| DVec2::new(x, y));
         let slabs = build(&l, 45.0, &[]).unwrap();
         let top = slabs.iter().map(|s| s.3).fold(0.0, f64::max);
         assert!((top - 1500.0).abs() < 1e-6);
@@ -177,7 +188,8 @@ mod tests {
 
     #[test]
     fn concave_boundary_is_rejected() {
-        let l = [(0.0, 0.0), (8000.0, 0.0), (8000.0, 3000.0), (3000.0, 3000.0), (3000.0, 6000.0), (0.0, 6000.0)].map(|(x, y)| DVec2::new(x, y));
+        let l =
+            [(0.0, 0.0), (8000.0, 0.0), (8000.0, 3000.0), (3000.0, 3000.0), (3000.0, 6000.0), (0.0, 6000.0)].map(|(x, y)| DVec2::new(x, y));
         assert!(sloped(&l, 30.0, &[]).is_none());
     }
 }

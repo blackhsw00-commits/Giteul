@@ -32,7 +32,12 @@ pub fn schedule(p: &Project, category: Category) -> Table {
     let mm = |v: f64| format!("{v:.0}");
     let mut headers = vec![tr("Type", "유형"), tr("Level", "레벨")];
     headers.extend(match category {
-        Wall => vec![tr("Length (mm)", "길이 (mm)"), tr("Height (mm)", "높이 (mm)"), tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
+        Wall => vec![
+            tr("Length (mm)", "길이 (mm)"),
+            tr("Height (mm)", "높이 (mm)"),
+            tr("Area (m²)", "면적 (m²)"),
+            tr("Volume (m³)", "체적 (m³)"),
+        ],
         Door | Window => vec![tr("Width (mm)", "폭 (mm)"), tr("Height (mm)", "높이 (mm)"), tr("Sill (mm)", "씰 높이 (mm)")],
         Floor | Roof | Pad | Ceiling => vec![tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
         Component => vec![tr("Height Offset (mm)", "높이 간격띄우기 (mm)")],
@@ -42,7 +47,12 @@ pub fn schedule(p: &Project, category: Category) -> Table {
     });
     headers.extend([tr("Mark", "마크"), tr("Comments", "주석")]);
     // 합계를 내는 열
-    let summed: &[usize] = match category { Wall => &[2, 4, 5], Floor | Roof | Pad | Ceiling => &[2, 3], Column => &[3], _ => &[] };
+    let summed: &[usize] = match category {
+        Wall => &[2, 4, 5],
+        Floor | Roof | Pad | Ceiling => &[2, 3],
+        Column => &[3],
+        _ => &[],
+    };
     let mut sums = vec![0.0; headers.len()];
     let mut rows = Vec::new();
     for e in p.elements.iter().filter(|e| p.category_of(e) == category) {
@@ -55,7 +65,8 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         match &e.kind {
             Kind::Wall { base, .. } => {
                 let (Some(s), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) else { continue };
-                let holes: f64 = p.openings(e.id).iter().map(|(from, to, low, high, _)| (to - from) * (high.min(z1) - low.max(z0)).max(0.0)).sum();
+                let holes: f64 =
+                    p.openings(e.id).iter().map(|(from, to, low, high, _)| (to - from) * (high.min(z1) - low.max(z0)).max(0.0)).sum();
                 row.push(level(*base));
                 add(&mut row, s.length);
                 // 길이는 mm 정수로 표시한다.
@@ -65,7 +76,10 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                 add(&mut row, volume(e.id));
             }
             Kind::Opening { host, sill, .. } => {
-                let base = match p.element(*host).map(|h| &h.kind) { Some(Kind::Wall { base, .. }) => level(*base), _ => String::new() };
+                let base = match p.element(*host).map(|h| &h.kind) {
+                    Some(Kind::Wall { base, .. }) => level(*base),
+                    _ => String::new(),
+                };
                 row.extend([base, mm(t.width), mm(t.height), mm(*sill)]);
             }
             Kind::Floor { level: l, points, .. } | Kind::Roof { level: l, points, .. } | Kind::Pad { level: l, points, .. } => {
@@ -94,11 +108,17 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         row.extend([remark.mark, remark.comments]);
         rows.push((e.id, row));
     }
-    let total = (0..headers.len()).map(|i| {
-        if i == 0 { format!("{} {}", tr("Total:", "합계:"), rows.len()) }
-        else if summed.contains(&i) { format!("{:.*}", if category == Wall && i == 2 { 0 } else { 2 }, sums[i]) }
-        else { String::new() }
-    }).collect();
+    let total = (0..headers.len())
+        .map(|i| {
+            if i == 0 {
+                format!("{} {}", tr("Total:", "합계:"), rows.len())
+            } else if summed.contains(&i) {
+                format!("{:.*}", if category == Wall && i == 2 { 0 } else { 2 }, sums[i])
+            } else {
+                String::new()
+            }
+        })
+        .collect();
     Table { headers, rows, total }
 }
 
@@ -121,23 +141,55 @@ pub fn materials(p: &Project) -> Table {
             for (i, layer) in layers.iter().enumerate() {
                 let volume = area * layer.thickness / 1000.0;
                 total_volume += volume;
-                rows.push((type_id, vec![format!("{} : {}", t.family, t.name), format!("{}", i + 1), names[(layer.function as usize).min(3)].to_string(), format!("{:.0}", layer.thickness), format!("{area:.2}"), format!("{volume:.2}")]));
+                rows.push((
+                    type_id,
+                    vec![
+                        format!("{} : {}", t.family, t.name),
+                        format!("{}", i + 1),
+                        names[(layer.function as usize).min(3)].to_string(),
+                        format!("{:.0}", layer.thickness),
+                        format!("{area:.2}"),
+                        format!("{volume:.2}"),
+                    ],
+                ));
             }
         }
     }
-    let total = vec![format!("{} {}", tr("Total:", "합계:"), rows.len()), String::new(), String::new(), String::new(), String::new(), format!("{total_volume:.2}")];
-    Table { headers: vec![tr("Type", "유형"), tr("Layer", "층"), tr("Function", "기능"), tr("Thickness (mm)", "두께 (mm)"), tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")], rows, total }
+    let total = vec![
+        format!("{} {}", tr("Total:", "합계:"), rows.len()),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        format!("{total_volume:.2}"),
+    ];
+    Table {
+        headers: vec![
+            tr("Type", "유형"),
+            tr("Layer", "층"),
+            tr("Function", "기능"),
+            tr("Thickness (mm)", "두께 (mm)"),
+            tr("Area (m²)", "면적 (m²)"),
+            tr("Volume (m³)", "체적 (m³)"),
+        ],
+        rows,
+        total,
+    }
 }
 
 /// 룸 일람표
 pub fn rooms(p: &Project) -> Table {
     let mut sum = 0.0;
-    let rows: Vec<(u64, Vec<String>)> = p.rooms.iter().map(|r| {
-        let level = p.level(r.level).map_or(String::new(), |l| l.name.clone());
-        let area = crate::annotate::room_boundary(p, r.level, r.position).map(|b| polygon_area(&b) / 1e6);
-        sum += area.unwrap_or(0.0);
-        (r.id, vec![r.name.clone(), level, area.map_or_else(|| tr("Not enclosed", "닫히지 않음").into(), |a| format!("{a:.2}"))])
-    }).collect();
+    let rows: Vec<(u64, Vec<String>)> = p
+        .rooms
+        .iter()
+        .map(|r| {
+            let level = p.level(r.level).map_or(String::new(), |l| l.name.clone());
+            let area = crate::annotate::room_boundary(p, r.level, r.position).map(|b| polygon_area(&b) / 1e6);
+            sum += area.unwrap_or(0.0);
+            (r.id, vec![r.name.clone(), level, area.map_or_else(|| tr("Not enclosed", "닫히지 않음").into(), |a| format!("{a:.2}"))])
+        })
+        .collect();
     let total = vec![format!("{} {}", tr("Total:", "합계:"), rows.len()), String::new(), format!("{sum:.2}")];
     Table { headers: vec![tr("Name", "이름"), tr("Level", "레벨"), tr("Area (m²)", "면적 (m²)")], rows, total }
 }
@@ -164,14 +216,26 @@ mod tests {
         let mut p = crate::sample_project();
         let wall = p.elements.iter().find(|e| p.category_of(e) == Category::Wall).unwrap().type_id;
         let single = materials(&p).rows.len();
-        p.types.iter_mut().find(|t| t.id == wall).unwrap().layers = vec![Layer { function: 3, thickness: 20.0 }, Layer { function: 0, thickness: 180.0 }];
+        p.types.iter_mut().find(|t| t.id == wall).unwrap().layers =
+            vec![Layer { function: 3, thickness: 20.0 }, Layer { function: 0, thickness: 180.0 }];
         let split = materials(&p);
         assert_eq!(split.rows.len(), single + 1);
     }
 
     #[test]
     fn section_cut_of_a_box() {
-        let s = Prism::new(1, Category::Floor, vec![glam::DVec2::new(0.0, 0.0), glam::DVec2::new(4000.0, 0.0), glam::DVec2::new(4000.0, 3000.0), glam::DVec2::new(0.0, 3000.0)], 0.0, 150.0);
+        let s = Prism::new(
+            1,
+            Category::Floor,
+            vec![
+                glam::DVec2::new(0.0, 0.0),
+                glam::DVec2::new(4000.0, 0.0),
+                glam::DVec2::new(4000.0, 3000.0),
+                glam::DVec2::new(0.0, 3000.0),
+            ],
+            0.0,
+            150.0,
+        );
         let quads = crate::docs::cut_quads(&s, glam::DVec2::new(-1000.0, 1000.0), glam::DVec2::X);
         assert_eq!(quads.len(), 1);
         assert!((quads[0][0].0 - 1000.0).abs() < 1e-6 && (quads[0][1].0 - 5000.0).abs() < 1e-6);

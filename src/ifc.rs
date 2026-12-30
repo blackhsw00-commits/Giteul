@@ -89,8 +89,11 @@ pub fn export(project: &Project) -> String {
     f.add(format!("IFCRELAGGREGATES({},$,$,$,#{root},(#{building}))", guid(3, 0)));
     let mut levels = project.levels.clone();
     levels.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
-    let storeys: Vec<usize> = levels.iter()
-        .map(|l| f.add(format!("IFCBUILDINGSTOREY({},$,{},$,$,#{placement},$,$,.ELEMENT.,{})", guid(4, l.id), text(&l.name), real(l.elevation))))
+    let storeys: Vec<usize> = levels
+        .iter()
+        .map(|l| {
+            f.add(format!("IFCBUILDINGSTOREY({},$,{},$,$,#{placement},$,$,.ELEMENT.,{})", guid(4, l.id), text(&l.name), real(l.elevation)))
+        })
         .collect();
     if !storeys.is_empty() {
         f.add(format!("IFCRELAGGREGATES({},$,$,$,#{building},{})", guid(3, 1), list(&storeys)));
@@ -99,14 +102,19 @@ pub fn export(project: &Project) -> String {
     let mut solids: HashMap<u64, Vec<usize>> = HashMap::new();
     for prism in project.prisms() {
         let n = prism.poly.len();
-        if n < 3 || prism.z1 - prism.z0 < 1e-6 { continue; }
+        if n < 3 || prism.z1 - prism.z0 < 1e-6 {
+            continue;
+        }
         let mut points: HashMap<[String; 3], usize> = HashMap::new();
         let mut faces = Vec::new();
         let mut face = |f: &mut File, corners: &[DVec3]| {
-            let ids: Vec<usize> = corners.iter().map(|p| {
-                let key = [real(p.x), real(p.y), real(p.z)];
-                *points.entry(key.clone()).or_insert_with(|| f.add(format!("IFCCARTESIANPOINT(({}))", key.join(","))))
-            }).collect();
+            let ids: Vec<usize> = corners
+                .iter()
+                .map(|p| {
+                    let key = [real(p.x), real(p.y), real(p.z)];
+                    *points.entry(key.clone()).or_insert_with(|| f.add(format!("IFCCARTESIANPOINT(({}))", key.join(","))))
+                })
+                .collect();
             let ring = f.add(format!("IFCPOLYLOOP({})", list(&ids)));
             let bound = f.add(format!("IFCFACEOUTERBOUND(#{ring},.T.)"));
             faces.push(f.add(format!("IFCFACE((#{bound}))")));
@@ -114,7 +122,9 @@ pub fn export(project: &Project) -> String {
         // 면이 바깥을 향하도록 아랫면은 시계 방향, 윗면은 반시계 방향으로 쓴다.
         let ccw = crate::model::polygon_area(&prism.poly) > 0.0;
         let mut order: Vec<usize> = (0..n).collect();
-        if !ccw { order.reverse(); }
+        if !ccw {
+            order.reverse();
+        }
         let top = prism.top_poly();
         let low: Vec<DVec3> = order.iter().map(|&i| prism.poly[i].extend(prism.z0)).collect();
         let high: Vec<DVec3> = order.iter().map(|&i| top[i].extend(prism.z1)).collect();
@@ -140,13 +150,22 @@ pub fn export(project: &Project) -> String {
         let Some(name) = class(ty.category) else { continue };
         let level = match &e.kind {
             Kind::Wall { base, .. } => Some(*base),
-            Kind::Opening { host, .. } => project.element(*host).and_then(|h| match h.kind { Kind::Wall { base, .. } => Some(base), _ => None }),
-            Kind::Floor { level, .. } | Kind::Roof { level, .. } | Kind::Pad { level, .. } | Kind::Component { level, .. } | Kind::Column { level, .. }
-                | Kind::Stair { level, .. } | Kind::Railing { level, .. } => Some(*level),
+            Kind::Opening { host, .. } => project.element(*host).and_then(|h| match h.kind {
+                Kind::Wall { base, .. } => Some(base),
+                _ => None,
+            }),
+            Kind::Floor { level, .. }
+            | Kind::Roof { level, .. }
+            | Kind::Pad { level, .. }
+            | Kind::Component { level, .. }
+            | Kind::Column { level, .. }
+            | Kind::Stair { level, .. }
+            | Kind::Railing { level, .. } => Some(*level),
         };
         let shape = f.add(format!("IFCSHAPEREPRESENTATION(#{context},'Body','Brep',{})", list(items)));
         let product = f.add(format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape}))"));
-        let head = format!("{},$,{},$,{},#{placement},#{product},$", guid(5, e.id), text(&format!("{} : {}", ty.family, ty.name)), text(&ty.name));
+        let head =
+            format!("{},$,{},$,{},#{placement},#{product},$", guid(5, e.id), text(&format!("{} : {}", ty.family, ty.name)), text(&ty.name));
         // 문·창은 높이·폭 속성이 더 있다.
         let tail = match ty.category {
             Category::Door | Category::Window => format!(",{},{},$,$,$", real(ty.height), real(ty.width)),
@@ -183,7 +202,18 @@ mod tests {
     fn exports_a_wall_on_a_storey() {
         let mut p = Project::new();
         let (type_id, level) = (p.types[0].id, p.levels[0].id);
-        p.add(type_id, Kind::Wall { a: DVec2::ZERO, b: DVec2::new(3000.0, 0.0), location: LocationLine::Center, base: level, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 0.0 });
+        p.add(
+            type_id,
+            Kind::Wall {
+                a: DVec2::ZERO,
+                b: DVec2::new(3000.0, 0.0),
+                location: LocationLine::Center,
+                base: level,
+                base_offset: 0.0,
+                top: WallTop::Unconnected(3000.0),
+                bulge: 0.0,
+            },
+        );
         let out = export(&p);
         assert!(out.starts_with("ISO-10303-21;"));
         assert!(out.ends_with("END-ISO-10303-21;\n"));

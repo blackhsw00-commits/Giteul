@@ -48,10 +48,16 @@ impl Project {
             return Err(tr("The opening is too small", "개구부가 너무 작습니다").into());
         }
         let corners = [min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
-        let floor = self.elements.iter().rev().find(|e| match &e.kind {
-            Kind::Floor { level: l, points, .. } => *l == level && corners.iter().all(|c| point_in_polygon(*c, points)),
-            _ => false,
-        }).map(|e| e.id).ok_or_else(|| tr("Draw the opening inside a floor", "바닥 안쪽에 개구부를 그리십시오").to_string())?;
+        let floor = self
+            .elements
+            .iter()
+            .rev()
+            .find(|e| match &e.kind {
+                Kind::Floor { level: l, points, .. } => *l == level && corners.iter().all(|c| point_in_polygon(*c, points)),
+                _ => false,
+            })
+            .map(|e| e.id)
+            .ok_or_else(|| tr("Draw the opening inside a floor", "바닥 안쪽에 개구부를 그리십시오").to_string())?;
         let id = self.take_id();
         self.holes.push(Hole { id, floor, min, max });
         Ok(id)

@@ -17,11 +17,18 @@ pub struct Import {
     pub truncated: bool,
 }
 
-struct Entity { kind: String, pairs: Vec<(i32, String)> }
+struct Entity {
+    kind: String,
+    pairs: Vec<(i32, String)>,
+}
 
 impl Entity {
-    fn get(&self, code: i32) -> Option<&str> { self.pairs.iter().find(|p| p.0 == code).map(|p| p.1.as_str()) }
-    fn num(&self, code: i32) -> f64 { self.get(code).and_then(|v| v.parse().ok()).unwrap_or(0.0) }
+    fn get(&self, code: i32) -> Option<&str> {
+        self.pairs.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
+    }
+    fn num(&self, code: i32) -> f64 {
+        self.get(code).and_then(|v| v.parse().ok()).unwrap_or(0.0)
+    }
 }
 
 /// 중심에서 from부터 sweep(라디안)만큼 도는 호
@@ -64,7 +71,9 @@ fn plain(text: &str) -> String {
                 Some(c @ ('\\' | '{' | '}')) => out.push(c),
                 Some('L' | 'l' | 'O' | 'o' | 'K' | 'k' | '~') => {}
                 // 글꼴·색 등 값이 있는 코드는 ;까지 버린다.
-                Some(_) => { chars.by_ref().find(|c| *c == ';'); }
+                Some(_) => {
+                    chars.by_ref().find(|c| *c == ';');
+                }
                 None => {}
             },
             c => out.push(c),
@@ -73,7 +82,10 @@ fn plain(text: &str) -> String {
     out.replace("%%d", "°").replace("%%c", "Ø").replace("%%p", "±")
 }
 
-struct Block { base: DVec2, entities: Vec<Entity> }
+struct Block {
+    base: DVec2,
+    entities: Vec<Entity>,
+}
 
 #[derive(Default)]
 struct Reader {
@@ -108,11 +120,8 @@ impl Reader {
             match e.kind.as_str() {
                 "LINE" => out.push([DVec2::new(e.num(10), e.num(20)), DVec2::new(e.num(11), e.num(21))]),
                 "CIRCLE" | "ARC" => {
-                    let (start, sweep) = if e.kind == "ARC" {
-                        (e.num(50), (e.num(51) - e.num(50)).rem_euclid(360.0))
-                    } else {
-                        (0.0, 360.0)
-                    };
+                    let (start, sweep) =
+                        if e.kind == "ARC" { (e.num(50), (e.num(51) - e.num(50)).rem_euclid(360.0)) } else { (0.0, 360.0) };
                     arc(&mut out, DVec2::new(e.num(10), e.num(20)), e.num(40), start.to_radians(), sweep.to_radians());
                     out.iter_mut().flatten().for_each(|p| p.x *= mirror);
                 }
@@ -124,7 +133,11 @@ impl Reader {
                         match code {
                             10 => x = n,
                             20 => v.push((point(x, n), 0.0)),
-                            42 => if let Some(last) = v.last_mut() { last.1 = n * mirror },
+                            42 => {
+                                if let Some(last) = v.last_mut() {
+                                    last.1 = n * mirror
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -144,7 +157,8 @@ impl Reader {
                     // 정렬이 있는 TEXT는 두 번째 점이 기준이다.
                     let aligned = e.kind == "TEXT" && (e.num(72) != 0.0 || e.num(73) != 0.0) && e.get(11).is_some();
                     let at = if aligned { point(e.num(11), e.num(21)) } else { point(e.num(10), e.num(20)) };
-                    let raw: String = e.pairs.iter().filter(|p| p.0 == 3).chain(e.pairs.iter().filter(|p| p.0 == 1)).map(|p| p.1.as_str()).collect();
+                    let raw: String =
+                        e.pairs.iter().filter(|p| p.0 == 3).chain(e.pairs.iter().filter(|p| p.0 == 1)).map(|p| p.1.as_str()).collect();
                     let text = plain(&raw);
                     if !text.trim().is_empty() && self.texts.len() < LIMIT {
                         let height = e.num(40) * place.matrix2.y_axis.length();
@@ -229,7 +243,10 @@ pub fn parse(data: &[u8]) -> Result<Import, &'static str> {
     let mut current: Option<(String, Block)> = None;
     for e in definitions {
         match e.kind.as_str() {
-            "BLOCK" => current = Some((e.get(2).unwrap_or_default().to_string(), Block { base: DVec2::new(e.num(10), e.num(20)), entities: vec![] })),
+            "BLOCK" => {
+                current =
+                    Some((e.get(2).unwrap_or_default().to_string(), Block { base: DVec2::new(e.num(10), e.num(20)), entities: vec![] }))
+            }
             "ENDBLK" => {
                 if let Some((name, block)) = current.take() {
                     reader.blocks.insert(name, block);
@@ -244,7 +261,14 @@ pub fn parse(data: &[u8]) -> Result<Import, &'static str> {
     }
     reader.emit(&entities, DAffine2::IDENTITY, 0);
     // 단위가 없으면 mm로 본다.
-    let unit = match units { 1 => 25.4, 2 => 304.8, 4 => 1.0, 5 => 10.0, 6 => 1000.0, _ => 1.0 };
+    let unit = match units {
+        1 => 25.4,
+        2 => 304.8,
+        4 => 1.0,
+        5 => 10.0,
+        6 => 1000.0,
+        _ => 1.0,
+    };
     let Reader { lines: mut out, mut texts, skipped, truncated, .. } = reader;
     out.iter_mut().flatten().for_each(|p| *p *= unit);
     texts.iter_mut().for_each(|t| (t.0, t.1) = (t.0 * unit, t.1 * unit));
@@ -273,7 +297,10 @@ mod tests {
 
     #[test]
     fn reads_lines_polylines_and_arcs_in_meters() {
-        let text = dxf("9\n$INSUNITS\n70\n6\n", "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n3\n21\n0\n0\nLWPOLYLINE\n70\n1\n10\n0\n20\n0\n10\n2\n20\n0\n10\n2\n20\n1\n0\nARC\n10\n0\n20\n0\n40\n1\n50\n0\n51\n90\n0\nINSERT\n2\nA\n");
+        let text = dxf(
+            "9\n$INSUNITS\n70\n6\n",
+            "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n3\n21\n0\n0\nLWPOLYLINE\n70\n1\n10\n0\n20\n0\n10\n2\n20\n0\n10\n2\n20\n1\n0\nARC\n10\n0\n20\n0\n40\n1\n50\n0\n51\n90\n0\nINSERT\n2\nA\n",
+        );
         let r = parse(text.as_bytes()).unwrap();
         assert_eq!(r.lines.len(), 1 + 3 + 16);
         assert_eq!(r.lines[0], [DVec2::ZERO, DVec2::new(3000.0, 0.0)]);

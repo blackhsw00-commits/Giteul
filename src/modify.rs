@@ -1,11 +1,13 @@
 //! 벽 편집: 모서리 정리, 분할, 간격띄우기
 
+use crate::curve::Curve;
 use crate::i18n::tr;
 use crate::model::*;
-use crate::curve::Curve;
 use glam::DVec2;
 
-fn pinned() -> String { tr("The element is pinned", "고정된 객체입니다").into() }
+fn pinned() -> String {
+    tr("The element is pinned", "고정된 객체입니다").into()
+}
 
 impl Project {
     fn straight(&self, id: u64) -> Result<(DVec2, DVec2), String> {
@@ -77,15 +79,20 @@ impl Project {
         let Some(line) = self.wall_lines(id).into_iter().min_by(|x, y| side(x).total_cmp(&side(y))) else { return Err(String::new()) };
         let shift = n * (from - line.0).dot(n);
         // 끝점이 붙어 있고 이동 방향으로 뻗은 벽만 함께 늘린다.
-        let joined: Vec<(u64, DVec2, DVec2)> = self.elements.iter().filter(|e| e.id != id && !self.pinned.contains(&e.id)).filter_map(|e| {
-            let (c, d) = self.straight(e.id).ok()?;
-            if (d - c).normalize_or_zero().perp_dot(n).abs() > 0.01 {
-                return None;
-            }
-            let near = |p: DVec2| p.distance(a) < 1.0 || p.distance(b) < 1.0;
-            let moved = |p: DVec2| if near(p) { p + shift } else { p };
-            (near(c) || near(d)).then(|| (e.id, moved(c), moved(d)))
-        }).collect();
+        let joined: Vec<(u64, DVec2, DVec2)> = self
+            .elements
+            .iter()
+            .filter(|e| e.id != id && !self.pinned.contains(&e.id))
+            .filter_map(|e| {
+                let (c, d) = self.straight(e.id).ok()?;
+                if (d - c).normalize_or_zero().perp_dot(n).abs() > 0.01 {
+                    return None;
+                }
+                let near = |p: DVec2| p.distance(a) < 1.0 || p.distance(b) < 1.0;
+                let moved = |p: DVec2| if near(p) { p + shift } else { p };
+                (near(c) || near(d)).then(|| (e.id, moved(c), moved(d)))
+            })
+            .collect();
         if let Some(Kind::Wall { a, b, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
             (*a, *b) = (*a + shift, *b + shift);
         }
@@ -124,7 +131,11 @@ impl Project {
         let a = trimmed(&c1, keep_first, x).ok_or_else(keep_error)?;
         let b = trimmed(&c2, keep_second, x).ok_or_else(keep_error)?;
         for (id, old, new) in [(first, c1, a), (second, c2, b)] {
-            if old.is_arc() { self.set_arc(id, old, new); } else { self.set_ends(id, new.a, new.b); }
+            if old.is_arc() {
+                self.set_arc(id, old, new);
+            } else {
+                self.set_ends(id, new.a, new.b);
+            }
         }
         Ok(())
     }
@@ -140,18 +151,27 @@ impl Project {
         if self.movable(&[target]).is_empty() {
             return Err(pinned());
         }
-        let new = trimmed(&c2, keep, x).ok_or_else(|| tr("Click the part of the wall to keep", "벽에서 남길 쪽을 클릭하십시오").to_string())?;
-        if c2.is_arc() { self.set_arc(target, c2, new); } else { self.set_ends(target, new.a, new.b); }
+        let new =
+            trimmed(&c2, keep, x).ok_or_else(|| tr("Click the part of the wall to keep", "벽에서 남길 쪽을 클릭하십시오").to_string())?;
+        if c2.is_arc() {
+            self.set_arc(target, c2, new);
+        } else {
+            self.set_ends(target, new.a, new.b);
+        }
         Ok(())
     }
 
     /// 같은 원 위에서 호의 양 끝을 바꾼다. 문·창은 제자리에 두고, 벽 밖으로 나가면 지운다.
     fn set_arc(&mut self, id: u64, old: Curve, new: Curve) {
         let Some(before) = self.wall_shape(id).map(|w| w.curve) else { return };
-        let openings: Vec<(u64, DVec2)> = self.elements.iter().filter_map(|e| match e.kind {
-            Kind::Opening { host, along, .. } if host == id => Some((e.id, before.point(along))),
-            _ => None,
-        }).collect();
+        let openings: Vec<(u64, DVec2)> = self
+            .elements
+            .iter()
+            .filter_map(|e| match e.kind {
+                Kind::Opening { host, along, .. } if host == id => Some((e.id, before.point(along))),
+                _ => None,
+            })
+            .collect();
         if let Some(Kind::Wall { a, b, bulge, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
             (*a, *b, *bulge) = (new.a, new.b, new.bulge);
         }
@@ -252,7 +272,9 @@ fn intersections(p: &Curve, q: &Curve) -> Vec<DVec2> {
         (true, true) => {
             let (c, d, r, t) = (p.center(), q.center(), p.radius(), q.radius());
             let gap = c.distance(d);
-            if gap < 1e-6 || gap > r + t + 1e-6 || gap < (r - t).abs() - 1e-6 { return vec![]; }
+            if gap < 1e-6 || gap > r + t + 1e-6 || gap < (r - t).abs() - 1e-6 {
+                return vec![];
+            }
             let along = (r * r - t * t + gap * gap) / (2.0 * gap);
             let high = (r * r - along * along).max(0.0).sqrt();
             let u = (d - c) / gap;
@@ -265,7 +287,9 @@ fn line_circle(line: &Curve, arc: &Curve) -> Vec<DVec2> {
     let u = (line.b - line.a).normalize_or_zero();
     let foot = line.a + u * (arc.center() - line.a).dot(u);
     let inside = arc.radius().powi(2) - foot.distance_squared(arc.center());
-    if inside < -1.0 { return vec![]; }
+    if inside < -1.0 {
+        return vec![];
+    }
     let h = inside.max(0.0).sqrt();
     vec![foot + u * h, foot - u * h]
 }
@@ -290,7 +314,9 @@ fn trimmed(c: &Curve, keep: DVec2, x: DVec2) -> Option<Curve> {
         (at - TAU, sweep)
     };
     let new = to - from;
-    if new * c.radius() < 10.0 || new > TAU - 0.05 { return None; }
+    if new * c.radius() < 10.0 || new > TAU - 0.05 {
+        return None;
+    }
     let point = |t: f64| center + DVec2::from_angle(t * sign).rotate(c.a - center);
     Some(Curve { a: point(from), b: point(to), bulge: sign * (new / 4.0).tan() })
 }
@@ -302,7 +328,18 @@ mod tests {
     fn wall(p: &mut Project, a: (f64, f64), b: (f64, f64)) -> u64 {
         let t = p.types_of(Category::Wall).next().unwrap().id;
         let base = p.levels[0].id;
-        p.add(t, Kind::Wall { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1), location: LocationLine::Center, base, base_offset: 0.0, top: WallTop::Unconnected(3000.0), bulge: 0.0 })
+        p.add(
+            t,
+            Kind::Wall {
+                a: DVec2::new(a.0, a.1),
+                b: DVec2::new(b.0, b.1),
+                location: LocationLine::Center,
+                base,
+                base_offset: 0.0,
+                top: WallTop::Unconnected(3000.0),
+                bulge: 0.0,
+            },
+        )
     }
 
     #[test]

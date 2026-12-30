@@ -31,10 +31,14 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn skip(&mut self) {
         loop {
-            while self.s.get(self.i).is_some_and(u8::is_ascii_whitespace) { self.i += 1; }
+            while self.s.get(self.i).is_some_and(u8::is_ascii_whitespace) {
+                self.i += 1;
+            }
             if self.s[self.i..].starts_with(b"/*") {
                 self.i += 2;
-                while self.i < self.s.len() && !self.s[self.i..].starts_with(b"*/") { self.i += 1; }
+                while self.i < self.s.len() && !self.s[self.i..].starts_with(b"*/") {
+                    self.i += 1;
+                }
                 self.i = (self.i + 2).min(self.s.len());
             } else {
                 return;
@@ -44,12 +48,16 @@ impl Reader<'_> {
     fn take(&mut self, c: u8) -> bool {
         self.skip();
         let found = self.s.get(self.i) == Some(&c);
-        if found { self.i += 1; }
+        if found {
+            self.i += 1;
+        }
         found
     }
     fn word(&mut self) -> String {
         let start = self.i;
-        while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') { self.i += 1; }
+        while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+            self.i += 1;
+        }
         String::from_utf8_lossy(&self.s[start..self.i]).to_ascii_uppercase()
     }
     fn value(&mut self, depth: usize) -> Value {
@@ -70,7 +78,9 @@ impl Reader<'_> {
                 while let Some(&c) = self.s.get(self.i) {
                     self.i += 1;
                     if c == b'\'' {
-                        if self.s.get(self.i) != Some(&b'\'') { break; }
+                        if self.s.get(self.i) != Some(&b'\'') {
+                            break;
+                        }
                         self.i += 1;
                     }
                     out.push(c);
@@ -90,7 +100,9 @@ impl Reader<'_> {
             c if c.is_ascii_digit() || c == b'-' || c == b'+' => {
                 let start = self.i;
                 self.i += 1;
-                while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || b".Ee+-".contains(c)) { self.i += 1; }
+                while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || b".Ee+-".contains(c)) {
+                    self.i += 1;
+                }
                 std::str::from_utf8(&self.s[start..self.i]).ok().and_then(|s| s.parse().ok()).map_or(Value::Empty, Value::Number)
             }
             c if c.is_ascii_alphabetic() => {
@@ -106,9 +118,13 @@ impl Reader<'_> {
     }
     fn list(&mut self, depth: usize) -> Vec<Value> {
         let mut out = Vec::new();
-        if depth > 32 { return out; }
+        if depth > 32 {
+            return out;
+        }
         loop {
-            if self.take(b')') || self.i >= self.s.len() { return out; }
+            if self.take(b')') || self.i >= self.s.len() {
+                return out;
+            }
             out.push(self.value(depth));
             self.take(b',');
         }
@@ -127,20 +143,30 @@ fn entities(text: &str) -> HashMap<u64, Entity> {
                 let kind = r.word();
                 if r.take(b'(') {
                     let args = r.list(0);
-                    if let Ok(id) = id { out.insert(id, Entity { kind, args }); }
+                    if let Ok(id) = id {
+                        out.insert(id, Entity { kind, args });
+                    }
                 }
             }
         } else if r.i < r.s.len() {
             // 머리말의 문자열 안 '#'을 건너뛴다.
-            if r.s[r.i] == b'\'' { r.value(0); } else { r.i += 1; }
+            if r.s[r.i] == b'\'' {
+                r.value(0);
+            } else {
+                r.i += 1;
+            }
         }
     }
     out
 }
 
 impl Value {
-    fn list(&self) -> &[Value] { if let Value::List(l) = self { l } else { &[] } }
-    fn number(&self) -> f64 { if let Value::Number(n) = self { *n } else { 0.0 } }
+    fn list(&self) -> &[Value] {
+        if let Value::List(l) = self { l } else { &[] }
+    }
+    fn number(&self) -> f64 {
+        if let Value::Number(n) = self { *n } else { 0.0 }
+    }
 }
 
 struct Model {
@@ -150,9 +176,14 @@ struct Model {
 
 impl Model {
     fn get(&self, v: &Value) -> Option<&Entity> {
-        match v { Value::Ref(id) => self.entities.get(id), _ => None }
+        match v {
+            Value::Ref(id) => self.entities.get(id),
+            _ => None,
+        }
     }
-    fn arg<'a>(e: &'a Entity, i: usize) -> &'a Value { e.args.get(i).unwrap_or(&Value::Empty) }
+    fn arg<'a>(e: &'a Entity, i: usize) -> &'a Value {
+        e.args.get(i).unwrap_or(&Value::Empty)
+    }
 
     fn point(&self, v: &Value) -> Option<DVec3> {
         let c = Self::arg(self.get(v)?, 0).list();
@@ -176,18 +207,24 @@ impl Model {
     }
     fn placement(&self, v: &Value, depth: usize) -> DMat4 {
         match self.get(v) {
-            Some(e) if e.kind == "IFCLOCALPLACEMENT" && depth < 32 => self.placement(Self::arg(e, 0), depth + 1) * self.axis(Self::arg(e, 1)),
+            Some(e) if e.kind == "IFCLOCALPLACEMENT" && depth < 32 => {
+                self.placement(Self::arg(e, 0), depth + 1) * self.axis(Self::arg(e, 1))
+            }
             _ => DMat4::IDENTITY,
         }
     }
 
     fn polygon(&mut self, points: &[DVec3], m: DMat4) {
-        if points.len() < 3 || self.out.len() >= LIMIT { return; }
+        if points.len() < 3 || self.out.len() >= LIMIT {
+            return;
+        }
         // 면의 법선(Newell)으로 평면을 정해 삼각형으로 나눈다.
-        let n = (0..points.len()).map(|i| {
-            let (a, b) = (points[i] - points[0], points[(i + 1) % points.len()] - points[0]);
-            a.cross(b)
-        }).sum::<DVec3>();
+        let n = (0..points.len())
+            .map(|i| {
+                let (a, b) = (points[i] - points[0], points[(i + 1) % points.len()] - points[0]);
+                a.cross(b)
+            })
+            .sum::<DVec3>();
         let Some(n) = n.try_normalize() else { return };
         let u = n.any_orthonormal_vector();
         let v = n.cross(u);
@@ -206,20 +243,27 @@ impl Model {
         let mut points = match e.kind.as_str() {
             "IFCPOLYLINE" => self.loop_points(v),
             "IFCINDEXEDPOLYCURVE" => self.get(Self::arg(e, 0)).map_or_else(Vec::new, |list| {
-                Self::arg(list, 0).list().iter().map(|p| {
-                    let c = p.list();
-                    DVec3::new(c.first().map_or(0.0, Value::number), c.get(1).map_or(0.0, Value::number), 0.0)
-                }).collect()
+                Self::arg(list, 0)
+                    .list()
+                    .iter()
+                    .map(|p| {
+                        let c = p.list();
+                        DVec3::new(c.first().map_or(0.0, Value::number), c.get(1).map_or(0.0, Value::number), 0.0)
+                    })
+                    .collect()
             }),
             _ => vec![],
         };
-        if points.len() > 1 && points[0].distance(points[points.len() - 1]) < 1e-9 { points.pop(); }
+        if points.len() > 1 && points[0].distance(points[points.len() - 1]) < 1e-9 {
+            points.pop();
+        }
         points
     }
 
     fn profile(&self, v: &Value) -> Vec<DVec3> {
         let Some(e) = self.get(v) else { return vec![] };
-        let ring = |r: f64| (0..32).map(|i| (DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0) * r).extend(0.0)).collect::<Vec<_>>();
+        let ring =
+            |r: f64| (0..32).map(|i| (DVec2::from_angle(std::f64::consts::TAU * i as f64 / 32.0) * r).extend(0.0)).collect::<Vec<_>>();
         match e.kind.as_str() {
             "IFCRECTANGLEPROFILEDEF" => {
                 let (m, x, y) = (self.axis(Self::arg(e, 2)), Self::arg(e, 3).number() / 2.0, Self::arg(e, 4).number() / 2.0);
@@ -235,40 +279,55 @@ impl Model {
     }
 
     fn item(&mut self, v: &Value, m: DMat4, depth: usize) {
-        if depth > 16 || self.out.len() >= LIMIT { return; }
+        if depth > 16 || self.out.len() >= LIMIT {
+            return;
+        }
         let Some(e) = self.get(v) else { return };
         let (kind, args) = (e.kind.clone(), e.args.clone());
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Empty);
         match kind.as_str() {
             "IFCFACETEDBREP" | "IFCFACETEDBREPWITHVOIDS" => self.item(&arg(0), m, depth + 1),
             "IFCSHELLBASEDSURFACEMODEL" | "IFCFACEBASEDSURFACEMODEL" => {
-                for shell in arg(0).list() { self.item(shell, m, depth + 1); }
+                for shell in arg(0).list() {
+                    self.item(shell, m, depth + 1);
+                }
             }
             "IFCCLOSEDSHELL" | "IFCOPENSHELL" | "IFCCONNECTEDFACESET" => {
                 for face in arg(0).list() {
                     // 첫 번째 경계만 면으로 쓴다.
                     let Some(bounds) = self.get(face).map(|f| Self::arg(f, 0).list().to_vec()) else { continue };
-                    let outer = bounds.iter().find(|b| self.get(b).is_some_and(|b| b.kind == "IFCFACEOUTERBOUND")).or_else(|| bounds.first());
+                    let outer =
+                        bounds.iter().find(|b| self.get(b).is_some_and(|b| b.kind == "IFCFACEOUTERBOUND")).or_else(|| bounds.first());
                     let Some(points) = outer.and_then(|b| self.get(b)).map(|b| {
                         let mut points = self.loop_points(Self::arg(b, 0));
-                        if matches!(Self::arg(b, 1), Value::Enum(f) if f == "F") { points.reverse(); }
+                        if matches!(Self::arg(b, 1), Value::Enum(f) if f == "F") {
+                            points.reverse();
+                        }
                         points
-                    }) else { continue };
+                    }) else {
+                        continue;
+                    };
                     self.polygon(&points, m);
                 }
             }
             "IFCTRIANGULATEDFACESET" | "IFCPOLYGONALFACESET" => {
                 let Some(list) = self.get(&arg(0)) else { return };
-                let points: Vec<DVec3> = Self::arg(list, 0).list().iter().map(|p| {
-                    let c = p.list();
-                    let at = |i: usize| c.get(i).map_or(0.0, Value::number);
-                    DVec3::new(at(0), at(1), at(2))
-                }).collect();
+                let points: Vec<DVec3> = Self::arg(list, 0)
+                    .list()
+                    .iter()
+                    .map(|p| {
+                        let c = p.list();
+                        let at = |i: usize| c.get(i).map_or(0.0, Value::number);
+                        DVec3::new(at(0), at(1), at(2))
+                    })
+                    .collect();
                 let face = |indices: &Value| -> Vec<DVec3> {
                     indices.list().iter().filter_map(|i| points.get((i.number() as usize).checked_sub(1)?).copied()).collect()
                 };
                 if kind == "IFCTRIANGULATEDFACESET" {
-                    for t in arg(3).list() { self.polygon(&face(t), m); }
+                    for t in arg(3).list() {
+                        self.polygon(&face(t), m);
+                    }
                 } else {
                     for f in arg(2).list() {
                         let Some(indices) = self.get(f).map(|f| Self::arg(f, 0).clone()) else { continue };
@@ -278,7 +337,9 @@ impl Model {
             }
             "IFCEXTRUDEDAREASOLID" => {
                 let base = self.profile(&arg(0));
-                if base.len() < 3 { return; }
+                if base.len() < 3 {
+                    return;
+                }
                 let m = m * self.axis(&arg(1));
                 let rise = self.direction(&arg(2), DVec3::Z) * arg(3).number();
                 let top: Vec<DVec3> = base.iter().map(|p| *p + rise).collect();
@@ -298,11 +359,16 @@ impl Model {
                     let x = self.direction(Self::arg(t, 0), DVec3::X);
                     let y = self.direction(Self::arg(t, 1), DVec3::Y);
                     let z = self.direction(Self::arg(t, 4), x.cross(y));
-                    let s = match Self::arg(t, 3) { Value::Number(s) => *s, _ => 1.0 };
+                    let s = match Self::arg(t, 3) {
+                        Value::Number(s) => *s,
+                        _ => 1.0,
+                    };
                     DMat4::from_cols((x * s).extend(0.0), (y * s).extend(0.0), (z * s).extend(0.0), DVec4::from((at, 1.0)))
                 });
                 let Some(items) = self.get(&shape).map(|r| Self::arg(r, 3).list().to_vec()) else { return };
-                for i in &items { self.item(i, m * target * origin, depth + 1); }
+                for i in &items {
+                    self.item(i, m * target * origin, depth + 1);
+                }
             }
             _ => {}
         }
@@ -322,8 +388,12 @@ impl Model {
                 }
                 // 피트·인치 같은 환산 단위
                 if let Some(Value::Text(name)) = unit.args.get(2) {
-                    if name.eq_ignore_ascii_case("foot") { return 304.8; }
-                    if name.eq_ignore_ascii_case("inch") { return 25.4; }
+                    if name.eq_ignore_ascii_case("foot") {
+                        return 304.8;
+                    }
+                    if name.eq_ignore_ascii_case("inch") {
+                        return 25.4;
+                    }
                 }
             }
         }
@@ -337,12 +407,15 @@ pub fn parse(text: &str) -> Result<Vec<[DVec3; 3]>, String> {
         return Err(tr("Not an IFC file", "IFC 파일이 아닙니다").into());
     }
     let mut model = Model { entities: entities(text), out: vec![] };
-    let mut products: Vec<(u64, Value, Value)> = model.entities.iter()
+    let mut products: Vec<(u64, Value, Value)> = model
+        .entities
+        .iter()
         .filter(|(_, e)| e.kind != "IFCOPENINGELEMENT" && e.kind != "IFCSPACE")
         .filter_map(|(id, e)| {
             let (place, shape) = (e.args.get(5)?, e.args.get(6)?);
             (model.get(shape)?.kind == "IFCPRODUCTDEFINITIONSHAPE").then(|| (*id, place.clone(), shape.clone()))
-        }).collect();
+        })
+        .collect();
     products.sort_by_key(|p| p.0);
     for (_, place, shape) in products {
         let m = model.placement(&place, 0);
@@ -350,7 +423,9 @@ pub fn parse(text: &str) -> Result<Vec<[DVec3; 3]>, String> {
         for r in &representations {
             let Some(r) = model.get(r) else { continue };
             // 축선, 외곽 상자 표현은 건너뛴다.
-            if matches!(Model::arg(r, 1), Value::Text(n) if n != "Body" && n != "Facetation") { continue; }
+            if matches!(Model::arg(r, 1), Value::Text(n) if n != "Body" && n != "Facetation") {
+                continue;
+            }
             for item in Model::arg(r, 3).list().to_vec() {
                 model.item(&item, m, 0);
             }
@@ -374,9 +449,14 @@ pub fn feature_edges(mesh: &[[DVec3; 3]]) -> Vec<[DVec3; 2]> {
             let (a, b) = (t[i], t[(i + 1) % 3]);
             let (ka, kb) = (key(a), key(b));
             let k = if ka < kb { (ka, kb) } else { (kb, ka) };
-            let e = edges.entry(k).or_insert_with(|| { order.push(k); ([a, b], normal, 0, false) });
+            let e = edges.entry(k).or_insert_with(|| {
+                order.push(k);
+                ([a, b], normal, 0, false)
+            });
             e.2 += 1;
-            if e.1.dot(normal).abs() < 0.99 { e.3 = true; }
+            if e.1.dot(normal).abs() < 0.99 {
+                e.3 = true;
+            }
         }
     }
     order.iter().filter_map(|k| edges.get(k)).filter(|e| e.2 == 1 || e.3).map(|e| e.0).collect()
@@ -385,12 +465,15 @@ pub fn feature_edges(mesh: &[[DVec3; 3]]) -> Vec<[DVec3; 2]> {
 /// 평면에 그릴 선: 모서리를 위에서 내려다본 것
 pub fn plan_lines(mesh: &[[DVec3; 3]]) -> Vec<[DVec2; 2]> {
     let mut seen = std::collections::HashSet::new();
-    feature_edges(mesh).into_iter().filter_map(|[a, b]| {
-        let (a, b) = (a.truncate(), b.truncate());
-        let key = |p: DVec2| [p.x.round() as i64, p.y.round() as i64];
-        let (ka, kb) = (key(a), key(b));
-        (ka != kb && seen.insert(if ka < kb { (ka, kb) } else { (kb, ka) })).then_some([a, b])
-    }).collect()
+    feature_edges(mesh)
+        .into_iter()
+        .filter_map(|[a, b]| {
+            let (a, b) = (a.truncate(), b.truncate());
+            let key = |p: DVec2| [p.x.round() as i64, p.y.round() as i64];
+            let (ka, kb) = (key(a), key(b));
+            (ka != kb && seen.insert(if ka < kb { (ka, kb) } else { (kb, ka) })).then_some([a, b])
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -402,7 +485,18 @@ mod tests {
     fn reads_back_an_exported_wall() {
         let mut p = Project::new();
         let (type_id, level) = (p.types[0].id, p.levels[0].id);
-        p.add(type_id, Kind::Wall { a: DVec2::ZERO, b: DVec2::new(3000.0, 0.0), location: LocationLine::Center, base: level, base_offset: 0.0, top: WallTop::Unconnected(2800.0), bulge: 0.0 });
+        p.add(
+            type_id,
+            Kind::Wall {
+                a: DVec2::ZERO,
+                b: DVec2::new(3000.0, 0.0),
+                location: LocationLine::Center,
+                base: level,
+                base_offset: 0.0,
+                top: WallTop::Unconnected(2800.0),
+                bulge: 0.0,
+            },
+        );
         let mesh = parse(&crate::ifc::export(&p)).unwrap();
         assert_eq!(mesh.len(), 12);
         assert!((mesh.iter().flatten().map(|p| p.z).fold(f64::MIN, f64::max) - 2800.0).abs() < 1e-3);
