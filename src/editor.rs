@@ -1,5 +1,6 @@
 //! 패밀리 편집기 화면
 
+use crate::family::Section;
 use crate::family::*;
 use crate::i18n::{tr, trf};
 use crate::model::{History, Kind, Project};
@@ -22,6 +23,71 @@ pub enum Outcome {
 }
 
 /// 곡면 예시: 원판 상판, 원기둥 기둥, 원뿔대 받침
+fn section_name(s: &Section) -> &'static str {
+    match (s.top.is_empty(), s.path.is_empty()) {
+        (true, true) => tr("Extrusion", "돌출"),
+        (false, true) => tr("Blend", "블렌드"),
+        (true, false) => tr("Sweep", "스윕"),
+        (false, false) => tr("Swept Blend", "스윕 블렌드"),
+    }
+}
+
+fn percent_row(ui: &mut egui::Ui, point: &mut [f64; 2], range: std::ops::RangeInclusive<f64>) {
+    ui.horizontal(|ui| {
+        for v in point.iter_mut() {
+            let mut percent = *v * 100.0;
+            if ui.add(egui::DragValue::new(&mut percent).range(range.clone()).suffix("%")).changed() {
+                *v = percent / 100.0;
+            }
+        }
+    });
+}
+
+/// 단면 점과 경로 점 편집. 윗면은 아랫면과 점의 수가 같게 유지한다.
+fn section_editor(ui: &mut egui::Ui, s: &mut Section) {
+    ui.collapsing(tr("Profile (X %, Y %)", "단면 (X %, Y %)"), |ui| {
+        for point in &mut s.profile {
+            percent_row(ui, point, 0.0..=100.0);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(tr("Add point", "점 추가")).clicked() {
+                for ring in [&mut s.profile, &mut s.top] {
+                    if ring.len() >= 2 {
+                        let (a, b) = (ring[ring.len() - 1], ring[0]);
+                        ring.push([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                    }
+                }
+            }
+            if s.profile.len() > 3 && ui.button(tr("Remove point", "점 삭제")).clicked() {
+                s.profile.pop();
+                s.top.pop();
+            }
+        });
+    });
+    if !s.top.is_empty() {
+        ui.collapsing(tr("Top profile (X %, Y %)", "윗면 단면 (X %, Y %)"), |ui| {
+            for point in &mut s.top {
+                percent_row(ui, point, 0.0..=100.0);
+            }
+        });
+    }
+    if !s.path.is_empty() {
+        ui.collapsing(tr("Path offsets, bottom to top (X %, Y %)", "경로 이동량, 아래에서 위 (X %, Y %)"), |ui| {
+            for point in &mut s.path {
+                percent_row(ui, point, -500.0..=500.0);
+            }
+            ui.horizontal(|ui| {
+                if ui.button(tr("Add point", "점 추가")).clicked() {
+                    s.path.extend(s.path.last().copied());
+                }
+                if s.path.len() > 2 && ui.button(tr("Remove point", "점 삭제")).clicked() {
+                    s.path.pop();
+                }
+            });
+        });
+    }
+}
+
 fn round_table() -> Family {
     let mut f = Family::template(FamilyCategory::Component);
     f.name = "Round Table".into();
@@ -418,19 +484,35 @@ impl Editor {
                             (tr("Cone", "원뿔대"), cone()),
                             (tr("Sphere", "구"), sphere()),
                         ];
-                        let current = if s.profile.is_empty() {
+                        let kind = s.section.as_ref().map(section_name);
+                        let current = if let Some(name) = kind {
+                            name
+                        } else if s.profile.is_empty() {
                             tr("Box", "직육면체")
                         } else {
                             shapes.iter().find(|x| x.1 == s.profile).map_or(tr("Revolve", "회전"), |x| x.0)
                         };
                         ui.horizontal(|ui| {
                             ui.label(tr("Shape", "형태"));
-                            egui::ComboBox::from_id_salt("shape").selected_text(current).show_ui(ui, |ui| {
+                            egui::ComboBox::from_id_salt("shape").height(320.0).selected_text(current).show_ui(ui, |ui| {
                                 for (label, profile) in shapes {
-                                    ui.selectable_value(&mut s.profile, profile, label);
+                                    if ui.selectable_label(current == label, label).clicked() {
+                                        s.profile = profile;
+                                        s.section = None;
+                                    }
+                                }
+                                for section in [Section::extrusion(), Section::blend(), Section::sweep(), Section::swept_blend()] {
+                                    let label = section_name(&section);
+                                    if ui.selectable_label(current == label, label).clicked() {
+                                        s.profile.clear();
+                                        s.section = Some(section);
+                                    }
                                 }
                             });
                         });
+                        if let Some(section) = &mut s.section {
+                            section_editor(ui, section);
+                        }
                         if !s.profile.is_empty() {
                             ui.collapsing(tr("Profile (radius %, height %)", "회전 단면 (반지름 %, 높이 %)"), |ui| {
                                 for point in &mut s.profile {
@@ -456,7 +538,7 @@ impl Editor {
                             });
                         }
                     }
-                    if !s.void {
+                    if !s.void && s.section.is_none() {
                         ui.horizontal(|ui| {
                             ui.label(tr("Chamfer", "챔퍼"));
                             ui.add(crate::theme::length(&mut s.chamfer).range(0.0..=5000.0));
@@ -486,7 +568,7 @@ impl Editor {
             if let Some(i) = delete {
                 f.solids.remove(i);
             }
-            if ui.button(tr("Add Extrusion", "돌출 추가")).clicked() {
+            if ui.button(tr("Add Solid", "솔리드 추가")).clicked() {
                 let mut ends = [(0, 0); 3];
                 for (axis, end) in ends.iter_mut().enumerate() {
                     let mut ids = f.planes.iter().filter(|p| p.axis == axis).map(|p| p.id);
@@ -504,7 +586,7 @@ impl Editor {
                         }
                     }
                 }
-                let n = format!("Extrusion {}", f.solids.len() + 1);
+                let n = format!("Solid {}", f.solids.len() + 1);
                 f.add_solid(&n, ends[0], ends[1], ends[2], false, Material::Wood);
             }
         });

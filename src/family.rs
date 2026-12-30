@@ -75,6 +75,48 @@ pub struct Plane {
     pub expr: String,
 }
 
+/// 여섯 면이 정한 상자 안의 비율 좌표(0~1)로 만드는 형상.
+/// profile만 있으면 돌출, top이 있으면 블렌드, path가 있으면 스윕, 둘 다면 스윕 블렌드.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct Section {
+    /// 아랫면 단면 [x, y]
+    pub profile: Vec<[f64; 2]>,
+    /// 윗면 단면. 비어 있으면 아랫면과 같다. 점의 수는 profile과 같다.
+    pub top: Vec<[f64; 2]>,
+    /// 같은 간격의 높이마다 단면을 옮기는 양 [x, y] (상자 크기 대비). 비어 있으면 곧게.
+    pub path: Vec<[f64; 2]>,
+}
+
+impl Section {
+    /// L자 단면
+    pub fn extrusion() -> Self {
+        Section { profile: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.4], [0.4, 0.4], [0.4, 1.0], [0.0, 1.0]], ..Default::default() }
+    }
+    fn square() -> Vec<[f64; 2]> {
+        vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    }
+    pub fn blend() -> Self {
+        Section { profile: Self::square(), top: vec![[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]], path: vec![] }
+    }
+    pub fn sweep() -> Self {
+        Section { profile: Self::square(), top: vec![], path: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.0]] }
+    }
+    pub fn swept_blend() -> Self {
+        Section { path: Self::sweep().path, ..Self::blend() }
+    }
+    /// 높이에 따라 단면이 변하지 않는지 (보이드로 자를 수 있다)
+    pub fn prismatic(&self) -> bool {
+        self.top.is_empty() && self.path.is_empty()
+    }
+    pub fn valid(&self) -> bool {
+        self.profile.len() >= 3
+            && (self.top.is_empty() || self.top.len() == self.profile.len())
+            && self.path.len() != 1
+            && self.profile.iter().chain(&self.top).chain(&self.path).flatten().all(|v| v.is_finite() && v.abs() <= 10.0)
+    }
+}
+
 /// 여섯 면이 참조 평면에 잠긴 직육면체. 보이드는 목록에서 앞에 있는 솔리드를 파낸다.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Solid {
@@ -91,6 +133,8 @@ pub struct Solid {
     pub chamfer: f64,
     #[serde(default)]
     pub segments: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Section>,
 }
 
 pub fn cylinder() -> Vec<[f64; 2]> {
@@ -138,9 +182,68 @@ pub struct Block {
     pub chamfer: f64,
     pub segments: u32,
     pub round: bool,
+    /// 보이드에 잘리기 전의 상자 [최소, 최대]. 단면 비율 좌표의 기준.
+    pub frame: [[f64; 3]; 2],
+}
+
+/// 단면 형상의 한 마디: 아랫면, 윗면, 아래·위 높이
+pub type Slice = (Vec<[f64; 2]>, Vec<[f64; 2]>, f64, f64);
+
+/// 다각형에서 축 방향으로 limit의 한쪽만 남긴다.
+fn clip(points: Vec<[f64; 2]>, axis: usize, limit: f64, sign: f64) -> Vec<[f64; 2]> {
+    let keep = |q: [f64; 2]| (q[axis] - limit) * sign >= -1e-9;
+    let mut out = Vec::new();
+    for i in 0..points.len() {
+        let (a, b) = (points[i], points[(i + 1) % points.len()]);
+        if keep(a) {
+            out.push(a);
+        }
+        if keep(a) != keep(b) {
+            let t = (limit - a[axis]) / (b[axis] - a[axis]);
+            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+    }
+    out.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+    out
 }
 
 impl Block {
+    /// 단면 형상을 패밀리 좌표의 마디로 나눈다.
+    pub fn slices(&self, section: &Section) -> Vec<Slice> {
+        let [lo, hi] = self.frame;
+        let size = [hi[0] - lo[0], hi[1] - lo[1]];
+        let count = section.path.len().max(2);
+        let ring = |i: usize| -> Vec<[f64; 2]> {
+            let t = i as f64 / (count - 1) as f64;
+            let shift = section.path.get(i).copied().unwrap_or([0.0, 0.0]);
+            section
+                .profile
+                .iter()
+                .enumerate()
+                .map(|(k, p)| {
+                    let q = section.top.get(k).unwrap_or(p);
+                    [0, 1].map(|a| lo[a] + size[a] * (p[a] + (q[a] - p[a]) * t + shift[a]))
+                })
+                .collect()
+        };
+        if section.prismatic() {
+            // 보이드가 남긴 영역만 만든다.
+            let mut points = ring(0);
+            for (axis, limit, sign) in [(0, self.min[0], 1.0), (0, self.max[0], -1.0), (1, self.min[1], 1.0), (1, self.max[1], -1.0)] {
+                points = clip(points, axis, limit, sign);
+            }
+            let area: f64 = (0..points.len())
+                .map(|i| {
+                    let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                    a[0] * b[1] - a[1] * b[0]
+                })
+                .sum();
+            return if points.len() < 3 || area.abs() < 1.0 { vec![] } else { vec![(points.clone(), points, self.min[2], self.max[2])] };
+        }
+        let height = (hi[2] - lo[2]) / (count - 1) as f64;
+        (0..count - 1).map(|i| (ring(i), ring(i + 1), lo[2] + height * i as f64, lo[2] + height * (i + 1) as f64)).collect()
+    }
+
     #[cfg(test)]
     pub fn volume(&self) -> f64 {
         (0..3).map(|i| self.max[i] - self.min[i]).product()
@@ -312,7 +415,8 @@ impl Family {
                 solid: index,
                 chamfer: s.chamfer,
                 segments: s.segments,
-                round: !s.void && s.profile.len() > 1,
+                round: !s.void && s.section.as_ref().map_or(s.profile.len() > 1, |x| !x.prismatic()),
+                frame: [[0.0; 3]; 2],
             };
             for i in 0..3 {
                 let (a, c) = (get(s.min[i])?, get(s.max[i])?);
@@ -322,6 +426,7 @@ impl Family {
             if (0..3).any(|i| b.max[i] - b.min[i] < 0.5) {
                 continue;
             }
+            b.frame = [b.min, b.max];
             if s.void {
                 out = out.iter().flat_map(|o| o.subtract(&b)).collect();
             } else {
@@ -359,6 +464,7 @@ impl Family {
             profile: vec![],
             chamfer: 0.0,
             segments: 1,
+            section: None,
         });
     }
 
@@ -478,6 +584,9 @@ impl Family {
         if values.into_iter().any(|v| !v.is_finite()) || self.params.iter().any(|p| p.name.trim().is_empty()) {
             return Err(tr("Invalid parameter", "파라미터 오류").into());
         }
+        if self.solids.iter().any(|s| s.section.as_ref().is_some_and(|x| !x.valid())) {
+            return Err(tr("Invalid solid profile", "솔리드 단면 오류").into());
+        }
         for t in &self.types {
             if self.blocks(Some(t))?.is_empty() {
                 return Err(trf!("{}: no geometry", "{}: 형상이 없습니다", t.name));
@@ -568,5 +677,52 @@ mod tests {
         f.save(&path).unwrap();
         assert_eq!(Family::load(&path).unwrap(), f);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 첫 솔리드만 주어진 형상으로 바꾼 1000 x 1000 x 1000 상자
+    fn shaped(section: Section) -> Family {
+        let mut f = Family::template(FamilyCategory::Component);
+        f.solids.clear();
+        let ends: Vec<(u64, u64)> = (0..3).map(|axis| (f.add_plane(axis, "a", "0"), f.add_plane(axis, "b", "1000"))).collect();
+        f.add_solid("s", ends[0], ends[1], ends[2], false, Material::Wood);
+        f.solids[0].section = Some(section);
+        f
+    }
+
+    #[test]
+    fn extrusion_is_cut_by_a_void_and_kept_in_the_file() {
+        let mut f = shaped(Section::extrusion());
+        let slices = f.blocks(None).unwrap()[0].slices(&Section::extrusion());
+        assert_eq!(slices.len(), 1);
+        // x 500~1000을 보이드로 판다.
+        let x = (f.add_plane(0, "c", "500"), f.add_plane(0, "d", "1000"));
+        let (y, z) = ((f.solids[0].min[1], f.solids[0].max[1]), (f.solids[0].min[2], f.solids[0].max[2]));
+        f.add_solid("v", x, y, z, true, Material::Wood);
+        let blocks = f.blocks(None).unwrap();
+        let cut = blocks.iter().flat_map(|b| b.slices(&Section::extrusion())).flat_map(|s| s.0).fold(0.0f64, |m, p| m.max(p[0]));
+        assert!((cut - 500.0).abs() < 1e-6);
+        let json = serde_json::to_string(&f).unwrap();
+        assert_eq!(serde_json::from_str::<Family>(&json).unwrap(), f);
+    }
+
+    #[test]
+    fn blend_and_sweep_follow_the_box() {
+        let f = shaped(Section::swept_blend());
+        let slices = f.blocks(None).unwrap()[0].slices(&Section::swept_blend());
+        assert_eq!(slices.len(), 2);
+        assert_eq!((slices[0].2, slices[1].3), (0.0, 1000.0));
+        // 윗면은 25~75%에 경로 이동 50%
+        assert_eq!(slices[1].1[0], [750.0, 250.0]);
+        assert_eq!(slices[0].1, slices[1].0);
+        assert!(f.validate().is_ok());
+        let mut bad = f.clone();
+        bad.solids[0].section.as_mut().unwrap().top.pop();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn old_family_files_have_no_section() {
+        let f = Family::template(FamilyCategory::Door);
+        assert!(!serde_json::to_string(&f).unwrap().contains("section"));
     }
 }

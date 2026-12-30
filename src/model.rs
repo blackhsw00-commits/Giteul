@@ -1989,7 +1989,15 @@ impl Project {
                     (chamfer * (1.0 - a.sin()), chamfer * (1.0 - a.cos()), a)
                 })
                 .collect();
-            match loaded.family.solids.get(b.solid).filter(|s| !s.profile.is_empty()) {
+            let solid = loaded.family.solids.get(b.solid);
+            if let Some(section) = solid.and_then(|s| s.section.as_ref()).filter(|x| x.valid() && solid.is_some_and(|s| !s.void)) {
+                for (bottom, top, z0, z1) in b.slices(section) {
+                    let ring = |points: Vec<[f64; 2]>| points.into_iter().map(|p| at(p[0], p[1])).collect::<Vec<_>>();
+                    out.push(Prism { z0: z + z0, z1: z + z1, top: Some(ring(top)), ..base(ring(bottom)) });
+                }
+                continue;
+            }
+            match solid.filter(|s| !s.profile.is_empty()) {
                 None if chamfer < 0.5 => {
                     out.push(base(vec![at(b.min[0], b.min[1]), at(b.max[0], b.min[1]), at(b.max[0], b.max[1]), at(b.min[0], b.max[1])]))
                 }
