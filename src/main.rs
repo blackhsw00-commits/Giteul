@@ -3493,6 +3493,7 @@ impl App {
                 number(ui, tr("Rail width", "손잡이 폭"), &mut rail.rail_width, 10.0);
                 number(ui, tr("Rail depth", "손잡이 두께"), &mut rail.rail_depth, 10.0);
                 number(ui, tr("Post size", "기둥 크기"), &mut rail.post, 10.0);
+                extras::rail_profile_ui(ui, &mut rail);
                 if rail != t.rail.unwrap_or_default() {
                     t.rail = Some(rail);
                 }

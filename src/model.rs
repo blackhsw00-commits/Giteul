@@ -2081,8 +2081,22 @@ impl Project {
                     let under = rail.height - rail.rail_depth;
                     for w in points.windows(2) {
                         let (dir, length) = ((w[1] - w[0]).normalize_or(DVec2::X), w[0].distance(w[1]));
-                        let top = square((w[0] + w[1]) / 2.0, dir, length / 2.0, rail.rail_width / 2.0);
-                        out.push(Prism::new(e.id, category, top, z + under, z + rail.height));
+                        // 손잡이: 단면의 띠마다 하나
+                        let mid = (w[0] + w[1]) / 2.0;
+                        let strip = |across: [f64; 2]| {
+                            let (u, side) = (dir * (length / 2.0), dir.perp() * rail.rail_width);
+                            // 뾰족한 끝도 면을 만들 수 있게 최소 폭을 둔다.
+                            let (l, r) = (side * (across[0] - 0.5), side * (across[1].max(across[0] + 0.01) - 0.5));
+                            vec![mid - u + l, mid + u + l, mid + u + r, mid - u + r]
+                        };
+                        let bands = rail.bands();
+                        for (i, &(lo, hi, low, high)) in bands.iter().enumerate() {
+                            let height = |v: f64| z + under + rail.rail_depth * v;
+                            let mut band = Prism::new(e.id, category, strip(low), height(lo), height(hi));
+                            band.top = (low != high).then(|| strip(high));
+                            band.rings = [i == 0, i + 1 == bands.len()];
+                            out.push(band);
+                        }
                         // 지정 간격을 넘지 않는 기둥
                         let n = (length / rail.spacing.max(100.0)).ceil().max(1.0) as usize;
                         for i in 0..=n {

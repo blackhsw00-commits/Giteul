@@ -2,6 +2,7 @@
 
 use crate::i18n::tr;
 use crate::model::*;
+use eframe::egui;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
@@ -48,12 +49,125 @@ pub struct Rail {
     pub rail_width: f64,
     pub rail_depth: f64,
     pub post: f64,
+    /// 손잡이 단면. (가로 0~1, 높이 0~1) 점을 순서대로 잇는다. count가 0이면 사각형.
+    #[serde(default)]
+    pub shape: [[f64; 2]; RAIL_POINTS],
+    #[serde(default)]
+    pub count: u8,
+}
+
+pub const RAIL_POINTS: usize = 16;
+
+impl Rail {
+    pub fn profile(&self) -> &[[f64; 2]] {
+        &self.shape[..(self.count as usize).min(RAIL_POINTS)]
+    }
+
+    pub fn set_profile(&mut self, points: &[[f64; 2]]) {
+        let count = points.len().min(RAIL_POINTS);
+        self.shape = [[0.0; 2]; RAIL_POINTS];
+        self.shape[..count].copy_from_slice(&points[..count]);
+        self.count = count as u8;
+    }
+
+    /// 단면을 높이별 띠로 자른다: (아래 높이, 위 높이, 아래 [왼, 오른], 위 [왼, 오른]). 모두 0~1.
+    /// 한 높이에서 가로로 오목한 부분은 채운다.
+    pub fn bands(&self) -> Vec<(f64, f64, [f64; 2], [f64; 2])> {
+        let points = self.profile();
+        if points.len() < 3 {
+            return vec![(0.0, 1.0, [0.0, 1.0], [0.0, 1.0])];
+        }
+        let mut heights: Vec<f64> = points.iter().map(|p| p[1]).collect();
+        heights.sort_by(f64::total_cmp);
+        heights.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let mut out = Vec::new();
+        for pair in heights.windows(2) {
+            let (lo, hi) = (pair[0], pair[1]);
+            let (mut low, mut high) = ([f64::MAX, f64::MIN], [f64::MAX, f64::MIN]);
+            for i in 0..points.len() {
+                let (p, q) = (points[i], points[(i + 1) % points.len()]);
+                if p[1].min(q[1]) > lo + 1e-6 || p[1].max(q[1]) < hi - 1e-6 {
+                    continue;
+                }
+                let x = |y: f64| p[0] + (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]);
+                low = [low[0].min(x(lo)), low[1].max(x(lo))];
+                high = [high[0].min(x(hi)), high[1].max(x(hi))];
+            }
+            if low[0] <= low[1] {
+                out.push((lo, hi, low, high));
+            }
+        }
+        out
+    }
+}
+
+pub fn round_profile() -> Vec<[f64; 2]> {
+    (0..RAIL_POINTS)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / RAIL_POINTS as f64;
+            [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]
+        })
+        .collect()
+}
+
+/// 손에 잡기 좋은 버섯 모양
+pub fn handrail_profile() -> Vec<[f64; 2]> {
+    vec![[0.3, 0.0], [0.7, 0.0], [0.7, 0.4], [1.0, 0.6], [0.85, 0.9], [0.5, 1.0], [0.15, 0.9], [0.0, 0.6], [0.3, 0.4]]
 }
 
 impl Default for Rail {
     fn default() -> Self {
-        Rail { height: 1100.0, spacing: 1000.0, rail_width: 50.0, rail_depth: 50.0, post: 50.0 }
+        Rail { height: 1100.0, spacing: 1000.0, rail_width: 50.0, rail_depth: 50.0, post: 50.0, shape: [[0.0; 2]; RAIL_POINTS], count: 0 }
     }
+}
+
+/// 유형 속성의 손잡이 단면 편집
+pub fn rail_profile_ui(ui: &mut egui::Ui, rail: &mut Rail) {
+    let presets =
+        [(tr("Rectangle", "사각형"), Vec::new()), (tr("Round", "원형"), round_profile()), (tr("Handrail", "손잡이형"), handrail_profile())];
+    let current = presets.iter().find(|p| p.1 == rail.profile()).map_or(tr("Custom", "사용자 지정"), |p| p.0);
+    ui.horizontal(|ui| {
+        ui.label(tr("Profile", "단면"));
+        egui::ComboBox::from_id_salt("rail profile").selected_text(current).show_ui(ui, |ui| {
+            for (name, points) in &presets {
+                if ui.selectable_label(current == *name, *name).clicked() {
+                    rail.set_profile(points);
+                }
+            }
+            if ui.selectable_label(false, tr("Custom", "사용자 지정")).clicked() {
+                rail.set_profile(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+            }
+        });
+    });
+    let mut points = rail.profile().to_vec();
+    if points.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(tr("Profile points (X, Y)", "단면 점 (X, Y)")).id_salt("rail points").show(ui, |ui| {
+        let (mut add, mut remove) = (None, None);
+        let count = points.len();
+        for (i, p) in points.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                for v in p.iter_mut() {
+                    ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
+                }
+                if count < RAIL_POINTS && ui.small_button("+").clicked() {
+                    add = Some(i);
+                }
+                if count > 3 && ui.small_button("−").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = add {
+            let next = points[(i + 1) % count];
+            points.insert(i + 1, [(points[i][0] + next[0]) / 2.0, (points[i][1] + next[1]) / 2.0]);
+        }
+        if let Some(i) = remove {
+            points.remove(i);
+        }
+        rail.set_profile(&points);
+    });
 }
 
 pub fn built_in_materials() -> Vec<Preset> {
@@ -343,6 +457,18 @@ mod tests {
         host.location.elevation = -500.0;
         let moved = host.appended_mesh(&source);
         assert!((moved[0][0] - same[0][0] - DVec3::new(-1000.0, 0.0, 500.0)).length() < 1e-6);
+    }
+
+    #[test]
+    fn rail_profile_is_cut_into_bands() {
+        let mut rail = Rail::default();
+        assert_eq!(rail.bands(), vec![(0.0, 1.0, [0.0, 1.0], [0.0, 1.0])]);
+        rail.set_profile(&[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]);
+        assert_eq!(rail.bands(), vec![(0.0, 1.0, [0.0, 1.0], [0.5, 0.5])]);
+        rail.set_profile(&handrail_profile());
+        let bands = rail.bands();
+        assert_eq!(bands.len(), 4);
+        assert!(bands.windows(2).all(|w| w[0].1 == w[1].0));
     }
 
     #[test]
