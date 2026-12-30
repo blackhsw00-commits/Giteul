@@ -1022,6 +1022,10 @@ pub struct Location {
 }
 
 impl Location {
+    /// 프로젝트의 평면 좌표를 측량 좌표로 바꾼다. 진북만큼 돌린 뒤 옮긴다.
+    pub fn survey(&self, p: DVec2) -> DVec2 {
+        DVec2::from_angle(self.angle.to_radians()).rotate(p) + DVec2::new(self.east, self.north)
+    }
     pub fn is_default(&self) -> bool {
         *self == Location::default()
     }

@@ -426,6 +426,15 @@ pub fn build_scene(
             scene.lines.extend(edge.map(|p| rel(p, ink)));
         }
     }
+    // 천장 그리드는 천장 아랫면에 선으로 그린다.
+    for e in &project.elements {
+        let crate::model::Kind::Floor { points, .. } = &e.kind else { continue };
+        let Some(t) = project.ty(e.type_id).filter(|t| t.category == Category::Ceiling) else { continue };
+        let Some(below) = prisms.iter().find(|s| s.owner == e.id) else { continue };
+        for line in project.grid_lines(points, t.grid) {
+            scene.lines.extend(line.map(|p| rel(DVec3::new(p.x, p.y, below.z0 + below.lift(p) - 2.0), ink)));
+        }
+    }
     let mut thick: Vec<(usize, usize, f32)> = Vec::new();
     for s in &prisms {
         let first_line = scene.lines.len();

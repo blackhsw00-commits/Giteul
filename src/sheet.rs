@@ -126,6 +126,16 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         out.push(pen(e.id));
         out.extend(p.floor_outline(e.id, points).into_iter().map(|[a, b]| Prim::Line(a, b, 0.25)));
     }
+    for e in &p.elements {
+        let Kind::Floor { level: l, points, .. } = &e.kind else { continue };
+        let Some(t) = p.ty(e.type_id).filter(|t| t.category == Category::Ceiling) else { continue };
+        if *l != level || hidden.contains(&e.id) {
+            continue;
+        }
+        // 그리드는 다른 선보다 연하게 긋는다.
+        out.push(Prim::Pen([170, 170, 170], 1.0));
+        out.extend(p.grid_lines(points, t.grid).into_iter().map(|[a, b]| Prim::Line(a, b, 0.09)));
+    }
     // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
     for e in &p.elements {
         if let (Some(w), Some((z0, z1)), false) = (p.wall_shape(e.id), p.wall_z(e.id), hidden.contains(&e.id)) {
@@ -213,6 +223,11 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     }
     for r in p.rooms.iter().filter(|r| r.level == level) {
         out.push(Prim::Text(r.position, 3.0, r.name.clone()));
+        if let Some(boundary) = crate::annotate::room_boundary(p, level, r.position) {
+            // PDF의 영문 글꼴로 나오도록 m2로 쓴다.
+            let area = polygon_area(&boundary) / 1e6;
+            out.push(Prim::Text(r.position - DVec2::new(0.0, 500.0), 2.5, format!("{area:.2} m2")));
+        }
     }
     out
 }

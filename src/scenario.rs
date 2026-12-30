@@ -73,6 +73,7 @@ fn build_a_house_save_and_reopen() {
     // 6. 바닥과 천장, 7. 경사 지붕
     let floor = p.types.iter().find(|t| t.category == Category::Floor).unwrap().id;
     let ceiling = type_of(&p, Category::Ceiling, "Ceiling");
+    p.types.iter_mut().find(|t| t.id == ceiling).unwrap().grid = 600.0;
     let roof = p.types.iter().find(|t| t.category == Category::Roof).unwrap().id;
     let (ground, second, top) = step(&mut p, "floors", |p| {
         let ground = p.add(floor, Kind::Floor { level: l1, offset: 0.0, points: c.to_vec() });

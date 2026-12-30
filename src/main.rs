@@ -141,10 +141,40 @@ fn in_folders(
             None => item(ui, view, name),
         }
     }
+    let editing = egui::Id::unique("folder editing");
     for (folder, members) in grouped {
+        // 이름을 바꾸는 중인 폴더는 머리글 위에 입력칸을 둔다. (원래 이름, 입력한 이름)
+        if let Some((old, mut text)) = ui.data(|d| d.get_temp::<(String, String)>(editing)).filter(|e| &e.0 == folder) {
+            let field = ui.text_edit_singleline(&mut text);
+            if field.lost_focus() {
+                ui.data_mut(|d| d.remove_temp::<(String, String)>(editing));
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    ui.data_mut(|d| d.insert_temp(egui::Id::unique("folder renamed"), (old, text)));
+                }
+            } else {
+                // 입력 위치를 얻을 때까지만 요청한다. 메뉴가 닫히는 동안에는 바로 얻지 못한다.
+                let asked = editing.with("focused");
+                if field.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(asked, true));
+                } else if !ui.data(|d| d.get_temp::<bool>(asked).unwrap_or(false)) {
+                    field.request_focus();
+                    ui.ctx().request_repaint();
+                }
+                ui.data_mut(|d| d.insert_temp(editing, (old, text)));
+            }
+        }
         let header = egui::CollapsingHeader::new(folder.as_str()).id_salt(folder).default_open(true).open(open).show(ui, |ui| {
             for (view, name) in members {
                 item(ui, view, name);
+            }
+        });
+        header.header_response.context_menu(|ui| {
+            if ui.button(tr("Rename Folder", "폴더 이름 바꾸기")).clicked() {
+                ui.data_mut(|d| {
+                    d.remove_temp::<bool>(editing.with("focused"));
+                    d.insert_temp(editing, (folder.clone(), folder.clone()));
+                });
+                ui.close();
             }
         });
         if let Some(drag) = header.header_response.dnd_release_payload::<BrowserDrag>() {
@@ -4139,6 +4169,9 @@ impl App {
         }
         if let Some((from, to)) = moved {
             self.edit(|p| p.move_view(&from, &to));
+        }
+        if let Some((old, new)) = ui.ctx().data_mut(|d| d.remove_temp::<(String, String)>(egui::Id::unique("folder renamed"))) {
+            self.edit(|p| p.rename_folder(&old, &new));
         }
         if let Some((key, folder)) = filed {
             self.edit(|p| p.set_folder(&key, folder.as_deref()));

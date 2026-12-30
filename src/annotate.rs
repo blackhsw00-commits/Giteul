@@ -144,11 +144,15 @@ pub fn room_boundary(p: &Project, level: u64, at: DVec2) -> Option<Vec<DVec2>> {
 /// 평면을 DXF(R12)로 바꾼다. 단위는 mm.
 pub fn plan_dxf(p: &Project, level: u64) -> String {
     let mut out = String::from("0\nSECTION\n2\nENTITIES\n");
+    // 좌표는 IFC와 같은 측량 좌표로 쓴다.
+    let at_survey = p.location;
     let line = |out: &mut String, layer: &str, a: DVec2, b: DVec2| {
+        let (a, b) = (at_survey.survey(a), at_survey.survey(b));
         out.push_str(&format!("0\nLINE\n8\n{layer}\n10\n{:.3}\n20\n{:.3}\n11\n{:.3}\n21\n{:.3}\n", a.x, a.y, b.x, b.y));
     };
     let text = |out: &mut String, layer: &str, at: DVec2, value: &str| {
-        out.push_str(&format!("0\nTEXT\n8\n{layer}\n10\n{:.3}\n20\n{:.3}\n40\n200\n1\n{value}\n", at.x, at.y));
+        let (at, angle) = (at_survey.survey(at), at_survey.angle);
+        out.push_str(&format!("0\nTEXT\n8\n{layer}\n10\n{:.3}\n20\n{:.3}\n40\n200\n50\n{angle:.3}\n1\n{value}\n", at.x, at.y));
     };
     let Some(z) = p.level(level).map(|l| l.elevation) else { return out };
     for s in p.prisms() {
@@ -224,6 +228,17 @@ pub fn obj(p: &Project) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plan_dxf_uses_survey_coordinates() {
+        let mut p = crate::model::Project::new();
+        p.grids.clear();
+        let level = p.levels[0].id;
+        p.add_room(level, glam::DVec2::new(1000.0, 0.0));
+        p.location = crate::model::Location { east: 5000.0, north: 7000.0, elevation: 0.0, angle: 90.0 };
+        let out = super::plan_dxf(&p, level);
+        assert!(out.contains("10\n5000.000\n20\n8000.000") && out.contains("50\n90.000"), "{out}");
+    }
+
     use super::*;
 
     #[test]

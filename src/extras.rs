@@ -106,6 +106,16 @@ impl Project {
         };
     }
 
+    /// 폴더 이름을 바꾼다. 빈 이름이거나 이미 있는 이름이면 바꾸지 않는다.
+    pub fn rename_folder(&mut self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        if new.is_empty() || new == old || self.folders.values().any(|f| f == new) {
+            return false;
+        }
+        self.folders.values_mut().filter(|f| *f == old).for_each(|f| *f = new.to_string());
+        true
+    }
+
     /// 아직 쓰지 않는 새 폴더 이름
     pub fn new_folder_name(&self) -> String {
         (1..).map(|n| format!("{} {n}", tr("Folder", "폴더"))).find(|name| !self.folders.values().any(|f| f == name)).unwrap_or_default()
@@ -122,6 +132,19 @@ impl Project {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn folder_rename_keeps_members_and_refuses_duplicates() {
+        let mut p = crate::model::Project::new();
+        p.set_folder("a", Some("One"));
+        p.set_folder("b", Some("One"));
+        p.set_folder("c", Some("Two"));
+        assert!(!p.rename_folder("One", "Two") && !p.rename_folder("One", " "));
+        assert!(p.rename_folder("One", "Plans"));
+        assert_eq!(p.folders["a"], "Plans");
+        assert_eq!(p.folders["b"], "Plans");
+        assert_eq!(p.folders["c"], "Two");
+    }
+
     use super::*;
 
     #[test]
