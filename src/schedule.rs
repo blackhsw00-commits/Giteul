@@ -42,6 +42,7 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         Floor | Roof | Pad | Ceiling => vec![tr("Area (m²)", "면적 (m²)"), tr("Volume (m³)", "체적 (m³)")],
         Component => vec![tr("Height Offset (mm)", "높이 간격띄우기 (mm)")],
         Column => vec![tr("Height (mm)", "높이 (mm)"), tr("Volume (m³)", "체적 (m³)")],
+        Beam => vec![tr("Length (mm)", "길이 (mm)"), tr("Volume (m³)", "체적 (m³)")],
         Railing => vec![tr("Length (mm)", "길이 (mm)")],
         Stair => vec![tr("Risers", "챌판 수"), tr("Riser (mm)", "챌판 높이 (mm)"), tr("Tread (mm)", "디딤판 (mm)")],
     });
@@ -51,6 +52,7 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         Wall => &[2, 4, 5],
         Floor | Roof | Pad | Ceiling => &[2, 3],
         Column => &[3],
+        Beam => &[3],
         _ => &[],
     };
     let mut sums = vec![0.0; headers.len()];
@@ -90,6 +92,10 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                 add(&mut row, volume(e.id));
             }
             Kind::Component { level: l, offset, .. } => row.extend([level(*l), mm(*offset)]),
+            Kind::Beam { level: l, a, b, .. } => {
+                row.extend([level(*l), mm(a.distance(*b))]);
+                add(&mut row, volume(e.id));
+            }
             Kind::Column { level: l, .. } => {
                 row.extend([level(*l), mm(p.rise(*l))]);
                 add(&mut row, volume(e.id));

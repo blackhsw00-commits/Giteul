@@ -166,6 +166,7 @@ pub fn plan_dxf(p: &Project, level: u64) -> String {
             Category::Window => "A-GLAZ",
             Category::Floor => "A-FLOR",
             Category::Column => "A-COLS",
+            Category::Beam => "S-BEAM",
             Category::Stair => "A-STRS",
             Category::Railing => "A-RAIL",
             Category::Ceiling => "A-CLNG",

@@ -8,7 +8,7 @@ use crate::{Action, App, Tool, ViewId};
 use eframe::egui;
 use std::collections::HashSet;
 
-pub const CATEGORIES: [Category; 11] = [
+pub const CATEGORIES: [Category; 12] = [
     Category::Wall,
     Category::Door,
     Category::Window,
@@ -16,6 +16,7 @@ pub const CATEGORIES: [Category; 11] = [
     Category::Ceiling,
     Category::Roof,
     Category::Column,
+    Category::Beam,
     Category::Stair,
     Category::Railing,
     Category::Component,
@@ -161,6 +162,7 @@ impl App {
             Category::Ceiling => Tool::Ceiling,
             Category::Roof => Tool::Roof,
             Category::Column => Tool::Column,
+            Category::Beam => Tool::Beam,
             Category::Stair => Tool::Stair,
             Category::Railing => Tool::Railing,
             Category::Component => Tool::Component,

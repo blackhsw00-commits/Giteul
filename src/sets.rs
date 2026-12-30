@@ -83,6 +83,7 @@ fn level_of(p: &Project, e: &Element) -> Option<u64> {
         | Kind::Pad { level, .. }
         | Kind::Component { level, .. }
         | Kind::Column { level, .. }
+        | Kind::Beam { level, .. }
         | Kind::Stair { level, .. }
         | Kind::Railing { level, .. } => Some(*level),
     }

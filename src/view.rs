@@ -332,6 +332,7 @@ pub fn base_color(c: Category) -> [f32; 3] {
         Category::Component => [0.72, 0.70, 0.66],
         Category::Pad => [0.58, 0.54, 0.48],
         Category::Column => [0.74, 0.74, 0.76],
+        Category::Beam => [0.66, 0.68, 0.72],
         Category::Stair => [0.70, 0.66, 0.58],
         Category::Railing => [0.45, 0.46, 0.50],
         Category::Ceiling => [0.86, 0.86, 0.84],

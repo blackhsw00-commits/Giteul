@@ -32,10 +32,11 @@ pub enum Category {
     Stair,
     Railing,
     Ceiling,
+    Beam,
 }
 
 impl Category {
-    pub const ALL: [Category; 11] = [
+    pub const ALL: [Category; 12] = [
         Category::Wall,
         Category::Door,
         Category::Window,
@@ -47,6 +48,7 @@ impl Category {
         Category::Stair,
         Category::Railing,
         Category::Ceiling,
+        Category::Beam,
     ];
     /// 파일 내보내기에 쓰는 이름
     pub fn english(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Category {
             Self::Pad => "Pad",
             Self::Component => "Component",
             Self::Column => "Column",
+            Self::Beam => "Beam",
             Self::Stair => "Stair",
             Self::Railing => "Railing",
             Self::Ceiling => "Ceiling",
@@ -73,6 +76,7 @@ impl Category {
             Self::Roof => tr("Roof", "지붕"),
             Self::Pad => tr("Building Pad", "건물 패드"),
             Self::Column => tr("Column", "기둥"),
+            Self::Beam => tr("Beam", "보"),
             Self::Stair => tr("Stair", "계단"),
             Self::Railing => tr("Railing", "난간"),
             Self::Ceiling => tr("Ceiling", "천장"),
@@ -278,6 +282,13 @@ pub enum Kind {
         offset: f64,
         position: DVec2,
         angle: f64,
+    },
+    /// 보: a에서 b까지. 윗면이 레벨 + 간격띄우기 높이.
+    Beam {
+        level: u64,
+        offset: f64,
+        a: DVec2,
+        b: DVec2,
     },
     /// 직선 계단: start에서 end 방향으로 바로 위 레벨까지 오른다.
     Stair {
@@ -2024,6 +2035,12 @@ impl Project {
                         out.push(Prism { top: Some(high), ..Prism::new(e.id, category, low, base + z0, base + z1) });
                     }
                 }
+                Kind::Beam { level, offset, a, b } => {
+                    let top = self.elevation(*level) + offset;
+                    let side = (*b - *a).normalize_or(DVec2::X).perp() * (t.width / 2.0);
+                    let poly = vec![*a - side, *b - side, *b + side, *a + side];
+                    out.push(Prism::new(e.id, category, poly, top - t.thickness, top));
+                }
                 Kind::Column { level, offset, position, angle } => {
                     let z0 = self.elevation(*level) + offset;
                     let z1 = z0 + self.rise(*level);
@@ -2244,6 +2261,7 @@ impl Project {
             (Category::Pad, "Building Pad", "Generic 300mm", 300.0, 0.0),
             (Category::Column, "Rectangular Column", "400 x 400", 400.0, 400.0),
             (Category::Column, ROUND_COLUMN, "400 dia", 400.0, 400.0),
+            (Category::Beam, "Rectangular Beam", "300 x 600", 600.0, 300.0),
             (Category::Stair, "Stair", "Width 1200", 0.0, 1200.0),
             (Category::Railing, "Railing", "1100mm", 0.0, 0.0),
             (Category::Ceiling, "Ceiling", "30mm", 30.0, 0.0),
@@ -2699,6 +2717,7 @@ impl Project {
                 Kind::Railing { points, .. } if ids.contains(&e.id) => points.iter_mut().for_each(|p| *p = f(*p)),
                 // 대칭하면 벽의 왼쪽과 오른쪽이 바뀌므로 방향도 뒤집는다.
                 Kind::Opening { host, flip, .. } if mirrored && ids.contains(host) => *flip = !*flip,
+                Kind::Beam { a, b, .. } if ids.contains(&e.id) => (*a, *b) = (f(*a), f(*b)),
                 Kind::Component { position, angle, .. } | Kind::Column { position, angle, .. } if ids.contains(&e.id) => {
                     let moved = f(*position);
                     *angle = (f(*position + DVec2::from_angle(*angle)) - moved).to_angle();
@@ -2974,6 +2993,7 @@ impl Project {
                 Kind::Component { level, offset, position, angle } => {
                     (category == C::Component, vec![*level], vec![*offset, *angle], vec![*position])
                 }
+                Kind::Beam { level, offset, a, b } => (category == C::Beam, vec![*level], vec![*offset], vec![*a, *b]),
                 Kind::Column { level, offset, position, angle } => {
                     (category == C::Column, vec![*level], vec![*offset, *angle], vec![*position])
                 }
@@ -3456,6 +3476,7 @@ mod tests {
             (Category::Roof, Kind::Roof { level, offset: 3000.0, points: square.clone(), slope: 30.0, gables: vec![] }),
             (Category::Pad, Kind::Pad { level, offset: 0.0, points: square.clone() }),
             (Category::Column, Kind::Column { level, offset: 0.0, position: v(100.0, 100.0), angle: 0.0 }),
+            (Category::Beam, Kind::Beam { level, offset: 3000.0, a: v(0.0, 0.0), b: v(2000.0, 0.0) }),
             (Category::Stair, Kind::Stair { level, offset: 0.0, start: v(0.0, 0.0), end: v(3000.0, 0.0), turns: vec![] }),
             (Category::Railing, Kind::Railing { level, offset: 0.0, points: square[..2].to_vec() }),
         ] {

@@ -68,6 +68,7 @@ fn class(c: Category) -> Option<&'static str> {
         Category::Floor => "IFCSLAB",
         Category::Roof => "IFCROOF",
         Category::Column => "IFCCOLUMN",
+        Category::Beam => "IFCBEAM",
         Category::Stair => "IFCSTAIR",
         Category::Railing => "IFCRAILING",
         Category::Ceiling => "IFCCOVERING",
@@ -310,6 +311,7 @@ pub fn export(project: &Project) -> String {
             | Kind::Pad { level, .. }
             | Kind::Component { level, .. }
             | Kind::Column { level, .. }
+            | Kind::Beam { level, .. }
             | Kind::Stair { level, .. }
             | Kind::Railing { level, .. } => Some(*level),
         };

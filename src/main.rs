@@ -290,6 +290,7 @@ enum Tool {
     Grid,
     Section,
     Column,
+    Beam,
     Stair,
     Railing,
     Dimension,
@@ -346,6 +347,7 @@ impl Tool {
             Self::Sculpt => tr("Edit Terrain (TE)", "지형 편집 (TE)"),
             Self::Component => tr("Component (CM)", "구성요소 (CM)"),
             Self::Column => tr("Column (CL)", "기둥 (CL)"),
+            Self::Beam => tr("Beam (BM)", "보 (BM)"),
             Self::Stair => tr("Stair (ST)", "계단 (ST)"),
             Self::Railing => tr("Railing (RL)", "난간 (RL)"),
             Self::Grid => tr("Grid (GR)", "그리드 (GR)"),
@@ -373,6 +375,7 @@ impl Tool {
             Self::Component => Some(Category::Component),
             Self::Pad => Some(Category::Pad),
             Self::Column => Some(Category::Column),
+            Self::Beam => Some(Category::Beam),
             Self::Stair => Some(Category::Stair),
             Self::Railing => Some(Category::Railing),
             _ => None,
@@ -517,7 +520,7 @@ struct App {
     path: Option<PathBuf>,
     tool: Tool,
     selection: Vec<u64>,
-    chosen: [u64; 11],
+    chosen: [u64; 12],
     tab: Tab,
     brush: Brush,
     brush_radius: f64,
@@ -589,7 +592,7 @@ impl App {
             path: None,
             tool: Tool::Select,
             selection: vec![],
-            chosen: [0; 11],
+            chosen: [0; 12],
             tab: Tab::Architecture,
             brush: Brush::Raise,
             brush_radius: 8000.0,
@@ -731,7 +734,16 @@ impl App {
             }
         }
         if let Some(c) = tool.category().filter(|c| {
-            matches!(c, Category::Wall | Category::Pad | Category::Column | Category::Stair | Category::Railing | Category::Ceiling)
+            matches!(
+                c,
+                Category::Wall
+                    | Category::Pad
+                    | Category::Beam
+                    | Category::Column
+                    | Category::Stair
+                    | Category::Railing
+                    | Category::Ceiling
+            )
         }) {
             // 이전 버전에서 저장한 프로젝트에는 없는 유형이 있다.
             if self.project.types_of(c).next().is_none()
@@ -1440,6 +1452,17 @@ impl App {
                     self.points.push(p);
                 }
             }
+            Tool::Beam => match last {
+                Some(a) if a.distance(p) >= 100.0 => {
+                    let type_id = self.chosen[Category::Beam as usize];
+                    // 윗면은 바로 위 레벨
+                    let offset = self.project.rise(level);
+                    self.edit(|pr| pr.add(type_id, Kind::Beam { level, offset, a, b: p }));
+                    self.points = vec![p];
+                }
+                Some(_) => {}
+                None => self.points = vec![p],
+            },
             Tool::Component => {
                 let type_id = self.chosen[Category::Component as usize];
                 let angle = self.angle;
@@ -1787,6 +1810,7 @@ impl App {
                     ends.extend(points.iter().copied())
                 }
                 Kind::Component { level: l, position, .. } | Kind::Column { level: l, position, .. } if *l == level => ends.push(*position),
+                Kind::Beam { level: l, a, b, .. } if *l == level => ends.extend([*a, *b]),
                 Kind::Stair { level: l, start, .. } if *l == level => ends.push(*start),
                 Kind::Railing { level: l, points, .. } if *l == level => ends.extend(points.iter().copied()),
                 _ => {}
@@ -1880,7 +1904,7 @@ impl App {
         let mut prisms = self.project.prisms();
         prisms.retain(|s| !self.hidden.contains(&s.owner));
         for e in &self.project.elements {
-            if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level)
+            if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } | Kind::Beam { level: l, .. } if l == level)
                 && prisms.iter().any(|s| s.owner == e.id && point_in_polygon(p, &s.poly))
             {
                 return Some(e.id);
@@ -2099,6 +2123,7 @@ impl App {
                                 "GR" => Some(Action::SetTool(Tool::Grid)),
                                 "CM" => Some(Action::SetTool(Tool::Component)),
                                 "CL" => Some(Action::SetTool(Tool::Column)),
+                                "BM" => Some(Action::SetTool(Tool::Beam)),
                                 "ST" => Some(Action::SetTool(Tool::Stair)),
                                 "RL" => Some(Action::SetTool(Tool::Railing)),
                                 "DI" => Some(Action::SetTool(Tool::Dimension)),
@@ -2397,7 +2422,7 @@ impl App {
         // 가구 등 구성요소
         let prisms = self.project.prisms();
         for e in &self.project.elements {
-            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } if l == level)
+            if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } | Kind::Beam { level: l, .. } if l == level)
                 || self.hidden.contains(&e.id)
             {
                 continue;
@@ -2553,6 +2578,7 @@ impl App {
                                 Kind::Floor { level: l, points, .. }
                                 | Kind::Roof { level: l, points, .. }
                                 | Kind::Pad { level: l, points, .. } => *l == level && inside(points),
+                                Kind::Beam { level: l, a, b, .. } => *l == level && inside(&[*a, *b]),
                                 Kind::Component { level: l, position, .. } | Kind::Column { level: l, position, .. } => {
                                     *l == level && inside(&[*position])
                                 }
@@ -3317,6 +3343,7 @@ impl App {
                         Tool::Ceiling,
                         Tool::Roof,
                         Tool::Column,
+                        Tool::Beam,
                         Tool::Stair,
                         Tool::Railing,
                         Tool::Component,
@@ -3494,6 +3521,9 @@ impl App {
                 number(ui, tr("Width", "폭"), &mut t.width, 100.0);
                 number(ui, tr("Height", "높이"), &mut t.height, 100.0);
                 number(ui, tr("Default sill height", "기본 씰 높이"), &mut t.sill, 0.0);
+            } else if category == Category::Beam {
+                number(ui, tr("Width", "폭"), &mut t.width, 50.0);
+                number(ui, tr("Depth", "춤"), &mut t.thickness, 50.0);
             } else if category == Category::Column {
                 number(ui, tr("Width", "폭"), &mut t.width, 50.0);
                 if t.family != ROUND_COLUMN {
@@ -3939,6 +3969,11 @@ impl App {
                         model::format_length(points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()),
                         model::unit().1
                     ));
+                }
+                Kind::Beam { level, offset, a, b } => {
+                    level_combo(ui, tr("Reference Level", "참조 레벨"), level);
+                    number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
+                    ui.label(trf!("Length: {} {}", "길이: {} {}", model::format_length(a.distance(*b)), model::unit().1));
                 }
                 Kind::Stair { level, offset, .. } => {
                     level_combo(ui, tr("Base Level", "베이스 레벨"), level);
@@ -4495,6 +4530,8 @@ impl App {
             (Tool::Component, _) => {
                 tr("Click to place / Space: rotate 90° / Esc: end", "배치할 위치를 클릭하십시오 / Space: 90° 회전 / Esc: 끝내기")
             }
+            (Tool::Beam, 0) => tr("Click the beam start point", "보의 시작점을 클릭하십시오"),
+            (Tool::Beam, _) => tr("Click the next point / Esc: end", "다음 점을 클릭하십시오 / Esc: 끝내기"),
             (Tool::Move | Tool::Copy, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
             (Tool::Move | Tool::Copy, _) => {
                 tr("Click the target, or type a distance and press Enter", "목적점 클릭 또는 거리 입력 후 Enter")

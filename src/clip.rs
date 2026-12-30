@@ -82,6 +82,10 @@ impl Project {
                     *position += offset;
                     *l = level.unwrap_or(*l);
                 }
+                Kind::Beam { level: l, a, b, .. } => {
+                    (*a, *b) = (*a + offset, *b + offset);
+                    *l = level.unwrap_or(*l);
+                }
                 Kind::Stair { level: l, start, end, turns, .. } => {
                     (*start, *end) = (*start + offset, *end + offset);
                     turns.iter_mut().for_each(|p| *p += offset);
