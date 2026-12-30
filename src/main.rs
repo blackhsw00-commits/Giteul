@@ -483,6 +483,8 @@ struct App {
     template_name: String,
     /// 복사 도구를 끝내지 않고 계속 붙인다
     copy_multiple: bool,
+    /// 바닥 개구부를 모든 층에 뚫기
+    shaft: bool,
     /// 다음 영역 끌기는 선택이 아니라 확대 (ZR)
     zoom_region: bool,
     /// Tab으로 고른 겹친 객체 (커서 위치, 순번)
@@ -630,6 +632,7 @@ impl App {
             renaming_type: None,
             template_name: String::new(),
             copy_multiple: false,
+            shaft: false,
             zoom_region: false,
             tab_pick: None,
             cut: CUT_HEIGHT,
@@ -1528,10 +1531,15 @@ impl App {
             }
             Tool::Opening => {
                 if let Some(a) = last {
-                    match self.edit(|pr| pr.add_hole(level, a, p)) {
-                        Ok(_) => self.message.clear(),
-                        Err(e) => self.message = e,
-                    }
+                    let shaft = self.shaft;
+                    let done = self.edit(|pr| {
+                        if shaft {
+                            pr.add_shaft(a, p).map(|n| trf!("Cut {n} floor(s) and ceiling(s)", "바닥·천장 {n}개를 뚫었습니다"))
+                        } else {
+                            pr.add_hole(level, a, p).map(|_| String::new())
+                        }
+                    });
+                    self.message = done.unwrap_or_else(|e| e);
                     self.points.clear();
                 } else {
                     self.points.push(p);
@@ -3715,6 +3723,10 @@ impl App {
                 ui.label(tr("Offset distance", "간격띄우기 거리"));
                 ui.add(crate::theme::length(&mut self.offset_distance).range(10.0..=100000.0).speed(10.0));
             });
+            return;
+        }
+        if self.tool == Tool::Opening {
+            ui.checkbox(&mut self.shaft, tr("Shaft (all levels)", "샤프트(모든 층)"));
             return;
         }
         if self.tool == Tool::Copy {

@@ -81,6 +81,7 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 - File > Export Plan DXF: 현재 평면을 DXF(mm)로 내보냅니다.
 - File > Export 3D OBJ: 모델을 OBJ(m, Y 위)로 내보냅니다. 3ds Max 등에서 열 수 있습니다.
 - 바뀐 내용은 1분마다 `autosave.gtl`에 저장되며 File > Recover Autosave로 복구합니다.
+- 바닥 개구부(SO): 두 모서리를 클릭합니다. Shaft(모든 층)를 켜면 그 자리를 품는 모든 바닥·천장을 뚫습니다. 나중에 그린 바닥은 뚫지 않습니다.
 - 난간(RL): 경로를 클릭하고 Enter.
 - 계단: 속성에서 With landings를 고르면 꺾이는 점마다 참이 생깁니다.
 - 경사 지붕은 직각으로 꺾인 ㄱ·ㄷ·T자 경계도 지원합니다.

@@ -113,11 +113,57 @@ impl Project {
         self.holes.push(Hole { id, floor, min, max });
         Ok(id)
     }
+
+    /// 샤프트 개구부: 사각형을 온전히 품는 모든 레벨의 바닥·천장을 뚫는다. 뚫은 개수를 돌려준다.
+    /// 고정된 객체는 건너뛴다. 뒤에 그리는 바닥은 뚫지 않는다.
+    pub fn add_shaft(&mut self, a: DVec2, b: DVec2) -> Result<usize, String> {
+        let (min, max) = (a.min(b), a.max(b));
+        if (max - min).min_element() < 100.0 {
+            return Err(tr("The opening is too small", "개구부가 너무 작습니다").into());
+        }
+        let corners = [min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
+        let floors: Vec<u64> = self
+            .elements
+            .iter()
+            .filter(|e| matches!(&e.kind, Kind::Floor { points, .. } if corners.iter().all(|c| point_in_polygon(*c, points))))
+            .map(|e| e.id)
+            .filter(|id| !self.pinned.contains(id))
+            .collect();
+        if floors.is_empty() {
+            return Err(tr("Draw the opening inside a floor", "바닥 안쪽에 개구부를 그리십시오").into());
+        }
+        for &floor in &floors {
+            let id = self.take_id();
+            self.holes.push(Hole { id, floor, min, max });
+        }
+        Ok(floors.len())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shaft_cuts_every_floor_above_and_below() {
+        let mut p = crate::sample_project();
+        let floor = p.elements.iter().find(|e| matches!(e.kind, Kind::Floor { .. })).unwrap().clone();
+        let Kind::Floor { points, .. } = &floor.kind else { unreachable!() };
+        let c = points.iter().copied().sum::<DVec2>() / points.len() as f64;
+        let count = |p: &Project| {
+            p.elements.iter().filter(|e| matches!(&e.kind, Kind::Floor { points, .. } if point_in_polygon(c, points))).count()
+        };
+        let mut upper = floor.kind.clone();
+        if let Kind::Floor { level, .. } = &mut upper {
+            *level = p.levels[1].id;
+        }
+        p.add(floor.type_id, upper);
+        let expected = count(&p);
+        assert!(expected >= 2);
+        assert_eq!(p.add_shaft(c - DVec2::splat(300.0), c + DVec2::splat(300.0)), Ok(expected));
+        assert_eq!(p.holes.len(), expected);
+        assert!(p.add_shaft(c, c + DVec2::splat(1e6)).is_err());
+    }
 
     #[test]
     fn hole_reduces_the_floor() {
