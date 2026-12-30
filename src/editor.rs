@@ -24,6 +24,9 @@ pub enum Outcome {
 
 /// 곡면 예시: 원판 상판, 원기둥 기둥, 원뿔대 받침
 fn section_name(s: &Section) -> &'static str {
+    if s.horizontal {
+        return tr("Horizontal Sweep", "수평 스윕");
+    }
     match (s.top.is_empty(), s.path.is_empty()) {
         (true, true) => tr("Extrusion", "돌출"),
         (false, true) => tr("Blend", "블렌드"),
@@ -45,7 +48,21 @@ fn percent_row(ui: &mut egui::Ui, point: &mut [f64; 2], range: std::ops::RangeIn
 
 /// 단면 점과 경로 점 편집. 윗면은 아랫면과 점의 수가 같게 유지한다.
 fn section_editor(ui: &mut egui::Ui, s: &mut Section) {
-    ui.collapsing(tr("Profile (X %, Y %)", "단면 (X %, Y %)"), |ui| {
+    if s.horizontal {
+        ui.horizontal(|ui| {
+            ui.label(tr("Profile width (X %)", "단면 폭 (X %)"));
+            let mut percent = s.width * 100.0;
+            if ui.add(egui::DragValue::new(&mut percent).range(1.0..=100.0).suffix("%")).changed() {
+                s.width = percent / 100.0;
+            }
+        });
+    }
+    let title = if s.horizontal {
+        tr("Profile (across %, height %)", "단면 (가로 %, 높이 %)")
+    } else {
+        tr("Profile (X %, Y %)", "단면 (X %, Y %)")
+    };
+    ui.collapsing(title, |ui| {
         for point in &mut s.profile {
             percent_row(ui, point, 0.0..=100.0);
         }
@@ -72,7 +89,12 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section) {
         });
     }
     if !s.path.is_empty() {
-        ui.collapsing(tr("Path offsets, bottom to top (X %, Y %)", "경로 이동량, 아래에서 위 (X %, Y %)"), |ui| {
+        let title = if s.horizontal {
+            tr("Path on plan (X %, Y %)", "평면 경로 (X %, Y %)")
+        } else {
+            tr("Path offsets, bottom to top (X %, Y %)", "경로 이동량, 아래에서 위 (X %, Y %)")
+        };
+        ui.collapsing(title, |ui| {
             for point in &mut s.path {
                 percent_row(ui, point, -500.0..=500.0);
             }
@@ -494,14 +516,20 @@ impl Editor {
                         };
                         ui.horizontal(|ui| {
                             ui.label(tr("Shape", "형태"));
-                            egui::ComboBox::from_id_salt("shape").height(320.0).selected_text(current).show_ui(ui, |ui| {
+                            egui::ComboBox::from_id_salt("shape").height(360.0).selected_text(current).show_ui(ui, |ui| {
                                 for (label, profile) in shapes {
                                     if ui.selectable_label(current == label, label).clicked() {
                                         s.profile = profile;
                                         s.section = None;
                                     }
                                 }
-                                for section in [Section::extrusion(), Section::blend(), Section::sweep(), Section::swept_blend()] {
+                                for section in [
+                                    Section::extrusion(),
+                                    Section::blend(),
+                                    Section::sweep(),
+                                    Section::swept_blend(),
+                                    Section::horizontal_sweep(),
+                                ] {
                                     let label = section_name(&section);
                                     if ui.selectable_label(current == label, label).clicked() {
                                         s.profile.clear();
@@ -592,19 +620,24 @@ impl Editor {
         });
     }
 
-    fn views(&mut self, ui: &mut egui::Ui) {
-        let full = ui.available_size();
-        ui.label(tr("3D preview (drag: orbit, wheel: zoom)", "3D 미리보기 (드래그: 회전, 휠: 확대)"));
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(full.x, (full.y * 0.55).max(100.0)), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0.0, theme::SKY);
+    /// 임시 프로젝트에 현재 유형 하나만 배치한다.
+    fn preview(&self) -> Project {
         let def = self.family.types.get(self.current);
-        // 임시 프로젝트에 현재 유형 하나만 배치해 미리본다.
         let mut preview = Project::new();
         if let Ok(first) = preview.load_family(&self.family) {
             let type_id = def.and_then(|d| preview.types.iter().find(|t| t.source != 0 && t.name == d.name)).map_or(first, |t| t.id);
             let level = preview.levels[0].id;
             preview.add(type_id, Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
         }
+        preview
+    }
+
+    fn views(&mut self, ui: &mut egui::Ui) {
+        let full = ui.available_size();
+        ui.label(tr("3D preview (drag: orbit, wheel: zoom)", "3D 미리보기 (드래그: 회전, 휠: 확대)"));
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(full.x, (full.y * 0.55).max(100.0)), Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 0.0, theme::SKY);
+        let preview = self.preview();
         if self.need_fit {
             self.cam.fit(&preview.prisms());
             self.need_fit = false;
@@ -638,7 +671,7 @@ impl Editor {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, crate::theme::canvas());
         let def = self.family.types.get(self.current);
-        let (Ok(positions), Ok(blocks)) = (self.family.plane_positions(def), self.family.blocks(def)) else { return };
+        let Ok(positions) = self.family.plane_positions(def) else { return };
         let extent = |axis: usize| {
             let values = self.family.planes.iter().filter(|p| p.axis == axis).filter_map(|p| positions.get(&p.id).copied());
             values.fold((0.0f64, 100.0f64), |(lo, hi), x| (lo.min(x), hi.max(x)))
@@ -651,16 +684,39 @@ impl Editor {
                 rect.center().y + 8.0 - ((y - (y0 + y1) / 2.0) * scale) as f32,
             )
         };
-        for b in &blocks {
-            let c = b.material.color().map(|c| (c * 255.0) as u8);
-            let area = egui::Rect::from_two_pos(at(b.min[h], b.min[v]), at(b.max[h], b.max[v]));
-            painter.rect(
-                area,
-                0.0,
-                Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 70),
-                Stroke::new(1.0, crate::theme::ink()),
-                egui::StrokeKind::Middle,
-            );
+        // 실제 형상: 아랫면·윗면 윤곽과 세로 모서리를 투영한다.
+        for prism in self.preview().prisms() {
+            let c = prism.material.map_or([0.6; 3], |m| m.color()).map(|c| (c * 255.0) as u8);
+            let fill = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 60);
+            let stroke = Stroke::new(1.0, crate::theme::ink());
+            let top = prism.top_poly();
+            let point = |p: DVec2, z: f64| {
+                let q = [p.x, p.y, z];
+                at(q[h], q[v])
+            };
+            if v == 1 {
+                for t in crate::model::triangulate(&prism.poly) {
+                    painter.add(Shape::convex_polygon(t.map(|p| point(p, prism.z0)).to_vec(), fill, Stroke::NONE));
+                }
+            }
+            let n = prism.poly.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                if v == 2 {
+                    let face = vec![
+                        point(prism.poly[i], prism.z0),
+                        point(prism.poly[j], prism.z0),
+                        point(top[j], prism.z1),
+                        point(top[i], prism.z1),
+                    ];
+                    painter.add(Shape::convex_polygon(face, fill.gamma_multiply(0.4), Stroke::NONE));
+                }
+                painter.line_segment([point(prism.poly[i], prism.z0), point(prism.poly[j], prism.z0)], stroke);
+                painter.line_segment([point(top[i], prism.z1), point(top[j], prism.z1)], stroke);
+                if !prism.smooth_at(i) {
+                    painter.line_segment([point(prism.poly[i], prism.z0), point(top[i], prism.z1)], stroke);
+                }
+            }
         }
         // 가까운 평면의 글자는 겹치지 않도록 한 줄씩 비킨다.
         let mut planes: Vec<(&Plane, f64)> = self

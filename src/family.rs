@@ -86,6 +86,16 @@ pub struct Section {
     pub top: Vec<[f64; 2]>,
     /// 같은 간격의 높이마다 단면을 옮기는 양 [x, y] (상자 크기 대비). 비어 있으면 곧게.
     pub path: Vec<[f64; 2]>,
+    /// 수평 스윕: path는 평면 경로(상자 X·Y 비율), profile은 [가로 0~1, 높이 비율] 수직 단면.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub horizontal: bool,
+    /// 수평 스윕 단면의 가로 폭 (상자 X 크기 대비)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub width: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl Section {
@@ -97,13 +107,23 @@ impl Section {
         vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
     }
     pub fn blend() -> Self {
-        Section { profile: Self::square(), top: vec![[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]], path: vec![] }
+        Section { profile: Self::square(), top: vec![[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]], ..Default::default() }
     }
     pub fn sweep() -> Self {
-        Section { profile: Self::square(), top: vec![], path: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.0]] }
+        Section { profile: Self::square(), path: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.0]], ..Default::default() }
     }
     pub fn swept_blend() -> Self {
         Section { path: Self::sweep().path, ..Self::blend() }
+    }
+    /// ㄱ자 경로를 따라가는 몰딩
+    pub fn horizontal_sweep() -> Self {
+        Section {
+            profile: Self::extrusion().profile,
+            path: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            horizontal: true,
+            width: 0.1,
+            ..Default::default()
+        }
     }
     /// 높이에 따라 단면이 변하지 않는지 (보이드로 자를 수 있다)
     pub fn prismatic(&self) -> bool {
@@ -113,6 +133,7 @@ impl Section {
         self.profile.len() >= 3
             && (self.top.is_empty() || self.top.len() == self.profile.len())
             && self.path.len() != 1
+            && (!self.horizontal || (self.path.len() >= 2 && self.width > 0.0 && self.width <= 10.0))
             && self.profile.iter().chain(&self.top).chain(&self.path).flatten().all(|v| v.is_finite() && v.abs() <= 10.0)
     }
 }
@@ -189,6 +210,61 @@ pub struct Block {
 /// 단면 형상의 한 마디: 아랫면, 윗면, 아래·위 높이
 pub type Slice = (Vec<[f64; 2]>, Vec<[f64; 2]>, f64, f64);
 
+/// 평면 경로를 따라가는 수직 단면. 단면을 높이별 사다리꼴 띠로 나누고 경로의 각 구간을 모서리에서 맞댄다.
+fn horizontal_slices([lo, hi]: [[f64; 3]; 2], section: &Section) -> Vec<Slice> {
+    let size = [0, 1, 2].map(|i| hi[i] - lo[i]);
+    let mut path: Vec<[f64; 2]> = section.path.iter().map(|p| [lo[0] + size[0] * p[0], lo[1] + size[1] * p[1]]).collect();
+    path.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.5);
+    if path.len() < 2 {
+        return vec![];
+    }
+    let normal = |a: [f64; 2], b: [f64; 2]| {
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        let l = x.hypot(y);
+        [-y / l, x / l]
+    };
+    // 꼭짓점의 마이터 방향 (길이를 곱하면 간격이 유지된다). 급한 꺾임은 늘어남을 제한한다.
+    let miter: Vec<[f64; 2]> = (0..path.len())
+        .map(|i| {
+            let before = (i > 0).then(|| normal(path[i - 1], path[i]));
+            let after = (i + 1 < path.len()).then(|| normal(path[i], path[i + 1]));
+            let (a, b) = (before.or(after).unwrap_or([0.0, 1.0]), after.or(before).unwrap_or([0.0, 1.0]));
+            let k = 1.0 / (1.0 + a[0] * b[0] + a[1] * b[1]).max(0.2);
+            [(a[0] + b[0]) * k, (a[1] + b[1]) * k]
+        })
+        .collect();
+    let width = section.width * size[0];
+    let n = section.profile.len();
+    let mut heights: Vec<f64> = section.profile.iter().map(|p| p[1]).collect();
+    heights.sort_by(f64::total_cmp);
+    heights.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut out = Vec::new();
+    for band in heights.windows(2) {
+        let (h0, h1) = (band[0], band[1]);
+        // 띠를 지나는 변: (아래 u, 위 u)
+        let mut edges: Vec<(f64, f64)> = (0..n)
+            .filter_map(|k| {
+                let (a, b) = (section.profile[k], section.profile[(k + 1) % n]);
+                let spans = a[1].min(b[1]) <= h0 + 1e-9 && a[1].max(b[1]) >= h1 - 1e-9;
+                let u = |h: f64| a[0] + (b[0] - a[0]) * (h - a[1]) / (b[1] - a[1]);
+                spans.then(|| (u(h0), u(h1)))
+            })
+            .collect();
+        edges.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+        for pair in edges.chunks_exact(2) {
+            for i in 0..path.len() - 1 {
+                let at = |i: usize, u: f64| {
+                    let d = (u - 0.5) * width;
+                    [path[i][0] + miter[i][0] * d, path[i][1] + miter[i][1] * d]
+                };
+                let quad = |l: f64, r: f64| vec![at(i, l), at(i + 1, l), at(i + 1, r), at(i, r)];
+                out.push((quad(pair[0].0, pair[1].0), quad(pair[0].1, pair[1].1), lo[2] + size[2] * h0, lo[2] + size[2] * h1));
+            }
+        }
+    }
+    out
+}
+
 /// 다각형에서 축 방향으로 limit의 한쪽만 남긴다.
 fn clip(points: Vec<[f64; 2]>, axis: usize, limit: f64, sign: f64) -> Vec<[f64; 2]> {
     let keep = |q: [f64; 2]| (q[axis] - limit) * sign >= -1e-9;
@@ -210,6 +286,9 @@ fn clip(points: Vec<[f64; 2]>, axis: usize, limit: f64, sign: f64) -> Vec<[f64; 
 impl Block {
     /// 단면 형상을 패밀리 좌표의 마디로 나눈다.
     pub fn slices(&self, section: &Section) -> Vec<Slice> {
+        if section.horizontal {
+            return horizontal_slices(self.frame, section);
+        }
         let [lo, hi] = self.frame;
         let size = [hi[0] - lo[0], hi[1] - lo[1]];
         let count = section.path.len().max(2);
@@ -724,5 +803,20 @@ mod tests {
     fn old_family_files_have_no_section() {
         let f = Family::template(FamilyCategory::Door);
         assert!(!serde_json::to_string(&f).unwrap().contains("section"));
+    }
+
+    #[test]
+    fn horizontal_sweep_follows_the_path_with_mitred_corners() {
+        let section = Section::horizontal_sweep();
+        let f = shaped(section.clone());
+        assert!(f.validate().is_ok());
+        let slices = f.blocks(None).unwrap()[0].slices(&section);
+        // 높이 띠 2개(L 단면) x 경로 구간 2개
+        assert_eq!(slices.len(), 4);
+        assert_eq!((slices[0].2, slices[3].3), (0.0, 1000.0));
+        // 첫 구간의 끝과 둘째 구간의 시작이 같은 모서리에서 만난다.
+        assert_eq!(slices[0].0[1], slices[1].0[0]);
+        assert_eq!(slices[0].0[0], [0.0, -50.0]);
+        assert_eq!(slices[0].0[1], [1050.0, -50.0]);
     }
 }
