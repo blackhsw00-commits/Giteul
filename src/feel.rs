@@ -1,0 +1,260 @@
+//! 조작감: 미리 강조, Tab 순환, 끌어서 이동·복사, 방향키 이동, 최근 파일, 파일 끌어 놓기.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, PointerButton, Rect, Shape, Stroke, Vec2};
+use glam::DVec2;
+
+use crate::{model::{Kind, Project}, theme, tr, trf, view::Camera2D, App};
+
+const HOVER: Color32 = Color32::from_rgb(110, 190, 255);
+
+/// 끌어 옮길 때의 이동량. 화면 배율에 맞춘 간격으로 맞추고, ortho면 한 축만 움직인다.
+pub(crate) fn drag_offset(from: DVec2, to: DVec2, scale: f64, ortho: bool) -> DVec2 {
+    let step = if scale > 0.2 { 10.0 } else if scale > 0.02 { 100.0 } else { 500.0 };
+    let mut d = to - from;
+    if ortho {
+        if d.x.abs() >= d.y.abs() { d.y = 0.0 } else { d.x = 0.0 }
+    }
+    (d / step).round() * step
+}
+
+/// 객체의 평면 외곽선. 강조와 이동 미리보기에 쓴다.
+fn outlines(p: &Project, id: u64) -> Vec<Vec<DVec2>> {
+    let closed = |mut v: Vec<DVec2>| {
+        v.extend(v.first().copied());
+        v
+    };
+    let cross = |c: DVec2| vec![vec![c - DVec2::X * 200.0, c + DVec2::X * 200.0], vec![c - DVec2::Y * 200.0, c + DVec2::Y * 200.0]];
+    if let Some(e) = p.element(id) {
+        return match &e.kind {
+            Kind::Wall { .. } => p.wall_shape(id).map(|s| vec![closed(s.footprint())]).unwrap_or_default(),
+            Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } => vec![closed(points.clone())],
+            _ => p.prisms().into_iter().filter(|s| s.owner == id).map(|s| closed(s.poly)).collect(),
+        };
+    }
+    if let Some(g) = p.grids.iter().find(|g| g.id == id) {
+        return vec![vec![g.a, g.b]];
+    }
+    if let Some(s) = p.sections.iter().find(|s| s.id == id) {
+        return vec![vec![s.a, s.b]];
+    }
+    if let Some(l) = p.lines.iter().find(|l| l.id == id) {
+        return vec![vec![l.a, l.b]];
+    }
+    if let Some(d) = p.dimensions.iter().find(|d| d.id == id) {
+        return d.segments().into_iter().map(|s| s.to_vec()).collect();
+    }
+    if let Some(r) = p.regions.iter().find(|r| r.id == id) {
+        return vec![r.outline()];
+    }
+    p.notes.iter().find(|n| n.id == id).map(|n| n.position)
+        .or_else(|| p.rooms.iter().find(|r| r.id == id).map(|r| r.position))
+        .or_else(|| p.spots.iter().find(|s| s.id == id).map(|s| s.position))
+        .map(cross).unwrap_or_default()
+}
+
+impl App {
+    fn describe(&self, id: u64) -> String {
+        if let Some(e) = self.project.element(id) {
+            let category = self.project.category_of(e).label();
+            return match self.project.ty(e.type_id) {
+                Some(t) => format!("{category} : {} : {}", t.family, t.name),
+                None => category.to_string(),
+            };
+        }
+        let p = &self.project;
+        if p.grids.iter().any(|g| g.id == id) { tr("Grid", "그리드") }
+        else if p.dimensions.iter().any(|d| d.id == id) { tr("Dimension", "치수") }
+        else if p.sections.iter().any(|d| d.id == id) { tr("Section", "단면") }
+        else if p.lines.iter().any(|d| d.id == id) { tr("Line", "선") }
+        else if p.notes.iter().any(|d| d.id == id) { tr("Text", "문자") }
+        else if p.rooms.iter().any(|d| d.id == id) { tr("Room", "룸") }
+        else { tr("Annotation", "주석") }.to_string()
+    }
+
+    /// 커서 아래에서 index번째 객체와 겹친 객체 수
+    fn pick(&mut self, level: u64, at: DVec2, tol: f64, index: usize) -> (Option<u64>, usize) {
+        if index == 0 {
+            return (self.hit(level, at, tol), 1);
+        }
+        let saved = self.hidden.clone();
+        let mut found = Vec::new();
+        while let Some(id) = self.hit(level, at, tol) {
+            if found.contains(&id) {
+                break;
+            }
+            found.push(id);
+            self.hidden.insert(id);
+        }
+        self.hidden = saved;
+        (found.get(index % found.len().max(1)).copied(), found.len())
+    }
+
+    /// Tab으로 고른 순번을 반영한 커서 아래 객체
+    pub(crate) fn under_cursor(&mut self, level: u64, at: DVec2, tol: f64) -> Option<u64> {
+        let index = self.tab_pick.map_or(0, |t| t.1);
+        self.pick(level, at, tol, index).0
+    }
+
+    /// 선택 도구의 미리 강조, Tab, 끌어서 이동. 객체를 끌고 있으면 true.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pointer_feel(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64, response: &egui::Response, busy: bool) -> bool {
+        let (pointer, origin, shift, command) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.press_origin(), i.modifiers.shift, i.modifiers.command));
+        let tol = 6.0 / cam.scale;
+        let draw = |lines: Vec<Vec<DVec2>>, offset: DVec2, stroke: Stroke| {
+            for line in lines {
+                painter.add(Shape::line(line.into_iter().map(|p| cam.to_screen(rect, p + offset)).collect(), stroke));
+            }
+        };
+
+        // 끌기 시작: 선택한 객체를 잡으면 이동한다. 선택하지 않은 문·창·구성요소도 바로 잡는다.
+        if response.drag_started_by(PointerButton::Primary) && !busy {
+            if let Some(start) = origin.map(|p| cam.to_world(rect, p)) {
+                if let Some(id) = self.under_cursor(level, start, tol) {
+                    let small = self.project.element(id).is_some_and(|e| matches!(e.kind, Kind::Opening { .. } | Kind::Component { .. } | Kind::Column { .. }));
+                    if !self.selection.contains(&id) && small && !shift && !command {
+                        self.selection = self.project.expand(&[id]);
+                    }
+                    if self.selection.contains(&id) && !self.project.pinned.contains(&id) {
+                        self.moving = Some(start);
+                    }
+                }
+            }
+        }
+        if let Some(start) = self.moving {
+            if let Some(now) = ui.input(|i| i.pointer.latest_pos()).map(|p| cam.to_world(rect, p)) {
+                let offset = drag_offset(start, now, cam.scale, shift);
+                let ids = self.selection.clone();
+                for id in &ids {
+                    draw(outlines(&self.project, *id), offset, Stroke::new(1.5, HOVER));
+                }
+                let at = cam.to_screen(rect, now) + Vec2::new(16.0, -16.0);
+                let text = if command { trf!("Copy {:.0}", "복사 {:.0}", offset.length()) } else { trf!("Move {:.0}", "이동 {:.0}", offset.length()) };
+                painter.text(at, Align2::LEFT_BOTTOM, text, FontId::proportional(13.0), HOVER);
+                if response.drag_stopped() && offset != DVec2::ZERO {
+                    self.move_by(&ids, offset, command);
+                }
+            }
+            ui.set_cursor_icon(egui::CursorIcon::Move);
+            if !ui.input(|i| i.pointer.primary_down()) {
+                self.moving = None;
+            }
+            return true;
+        }
+
+        if busy || ui.input(|i| i.pointer.any_down()) {
+            return false;
+        }
+        let Some(pointer) = pointer.filter(|p| rect.contains(*p) && response.contains_pointer()) else {
+            self.tab_pick = None;
+            return false;
+        };
+        if self.tab_pick.is_some_and(|t| t.0.distance(pointer) > 4.0) {
+            self.tab_pick = None;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+            let index = self.tab_pick.map_or(0, |t| t.1);
+            self.tab_pick = Some((pointer, index + 1));
+            ui.memory_mut(|m| {
+                if let Some(focused) = m.focused() {
+                    m.surrender_focus(focused);
+                }
+            });
+        }
+        let index = self.tab_pick.map_or(0, |t| t.1);
+        if let (Some(id), count) = self.pick(level, cam.to_world(rect, pointer), tol, index) {
+            draw(outlines(&self.project, id), DVec2::ZERO, Stroke::new(2.0, HOVER));
+            let mut text = self.describe(id);
+            if count > 1 {
+                text = format!("{text}  ({}/{count})", index % count + 1);
+            }
+            let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), theme::TEXT);
+            let at = pointer + Vec2::new(16.0, 18.0);
+            painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 6.0, Color32::from_rgb(44, 44, 46));
+            painter.galley(at, galley, theme::TEXT);
+            ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        false
+    }
+
+    pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {
+        if copy {
+            self.selection = self.edit(|p| {
+                let new = p.duplicate(ids);
+                p.transform(&new, |q| q + offset);
+                new
+            });
+        } else {
+            self.edit(|p| p.move_joined(ids, offset));
+        }
+    }
+
+    // ------------------------------------------------------------ 파일
+
+    pub(crate) fn note_recent(&mut self, path: &Path) {
+        self.settings.recent.retain(|p| p != path);
+        self.settings.recent.insert(0, path.to_path_buf());
+        self.settings.recent.truncate(8);
+        // 저장에 실패해도 작업에는 지장이 없다.
+        let _ = self.settings.save(&crate::output_dir());
+    }
+
+    pub(crate) fn open_path(&mut self, path: PathBuf) {
+        match Project::load(&path) {
+            Ok(p) if !p.levels.is_empty() => {
+                self.note_recent(&path);
+                self.replace_project(p, Some(path));
+            }
+            Ok(_) => self.message = tr("The file has no levels", "레벨이 없는 파일입니다").into(),
+            Err(e) => self.message = trf!("Open failed: {e}", "열기 실패: {e}"),
+        }
+    }
+
+    /// 창에 끌어다 놓은 .gtl을 연다.
+    pub(crate) fn dropped_files(&mut self, ctx: &egui::Context) {
+        let path = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| Some(f.path().to_path_buf())));
+        let Some(path) = path.filter(|_| !self.in_editor) else { return };
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gtl")) && self.confirm_discard() {
+            self.open_path(path);
+        }
+    }
+
+    pub(crate) fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let recent = self.settings.recent.clone();
+        if recent.is_empty() {
+            return;
+        }
+        ui.menu_button(tr("Recent Files", "최근 파일"), |ui| {
+            for path in recent {
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
+                    ui.close();
+                    if self.confirm_discard() {
+                        self.open_path(path);
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_snaps_and_constrains() {
+        let d = drag_offset(DVec2::ZERO, DVec2::new(1234.0, 260.0), 0.1, false);
+        assert_eq!(d, DVec2::new(1200.0, 300.0));
+        assert_eq!(drag_offset(DVec2::ZERO, DVec2::new(1234.0, 260.0), 0.1, true), DVec2::new(1200.0, 0.0));
+    }
+
+    #[test]
+    fn every_element_has_an_outline() {
+        let p = crate::sample_project();
+        for e in &p.elements {
+            assert!(!outlines(&p, e.id).is_empty());
+        }
+    }
+}

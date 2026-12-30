@@ -28,6 +28,45 @@ impl Project {
         else if let Some(l) = self.lines.iter_mut().find(|l| l.id == id) { (l.a, l.b) = (a, b); }
         else { self.set_ends(id, a, b); }
     }
+
+    /// 이동. 옮기는 벽의 끝에 붙어 있던 다른 직선 벽은 따라 늘어난다(레빗의 결합 유지).
+    pub fn move_joined(&mut self, ids: &[u64], offset: DVec2) {
+        let moved = self.movable(ids);
+        let straight = |e: &crate::model::Element| match e.kind {
+            Kind::Wall { a, b, base, bulge, .. } if bulge == 0.0 => Some((e.id, a, b, base)),
+            _ => None,
+        };
+        let walls: Vec<_> = self.elements.iter().filter_map(straight).collect();
+        // (이웃 벽, 끝, 새 위치), (옮긴 벽, 끝, 새 위치)
+        let mut changes = Vec::new();
+        for &(id, a, b, base) in walls.iter().filter(|w| moved.contains(&w.0)) {
+            let along = (b - a).normalize_or_zero();
+            let slide = along * offset.dot(along);
+            for (end, corner) in [a, b].into_iter().enumerate() {
+                for &(other, c, d, other_base) in walls.iter().filter(|w| !moved.contains(&w.0) && !self.pinned.contains(&w.0)) {
+                    if other_base != base {
+                        continue;
+                    }
+                    let Some(other_end) = [c, d].iter().position(|p| p.distance(corner) < 1.0) else { continue };
+                    let direction = (d - c).normalize_or_zero();
+                    let cross = direction.perp_dot(along);
+                    // 이웃 벽의 방향을 지키며 옮긴 벽의 새 중심선과 만나는 점
+                    let to = if cross.abs() > 1e-3 {
+                        let across = offset - slide;
+                        corner + direction * (across.perp_dot(along) / cross) + slide
+                    } else {
+                        corner + offset
+                    };
+                    changes.push((other, other_end, to));
+                    changes.push((id, end, to));
+                }
+            }
+        }
+        self.transform(ids, |q| q + offset);
+        for (id, end, to) in changes {
+            self.move_end(id, end, to);
+        }
+    }
 }
 
 impl App {
@@ -110,6 +149,21 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn moving_a_wall_stretches_joined_walls() {
+        use super::*;
+        let mut p = crate::sample_project();
+        let walls: Vec<u64> = p.elements.iter().filter(|e| matches!(e.kind, Kind::Wall { .. })).map(|e| e.id).collect();
+        let ends = |p: &crate::model::Project, id| p.end_points(id).unwrap();
+        let top = *walls.iter().find(|w| ends(&p, **w).iter().all(|q| q.y > 0.0)).unwrap();
+        p.move_joined(&[top], DVec2::new(0.0, 1000.0));
+        let corners = ends(&p, top);
+        for corner in corners {
+            let joined = walls.iter().filter(|w| **w != top && ends(&p, **w).iter().any(|q| q.distance(corner) < 1.0)).count();
+            assert_eq!(joined, 1);
+        }
+    }
+
     use super::*;
 
     #[test]

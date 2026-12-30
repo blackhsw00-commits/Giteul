@@ -9,6 +9,7 @@ mod terrain;
 mod theme;
 mod docs;
 mod dxf;
+mod feel;
 mod schedule;
 mod settings;
 mod roof;
@@ -205,7 +206,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool) }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -213,6 +214,10 @@ struct App {
     chain: Option<DVec2>,
     drag_end: Option<(u64, usize)>,
     drag_level: Option<u64>,
+    /// 선택 객체를 끌어 옮기는 시작점
+    moving: Option<DVec2>,
+    /// Tab으로 고른 겹친 객체 (커서 위치, 순번)
+    tab_pick: Option<(Pos2, usize)>,
     cut: f64,
     last_tool: Option<Tool>,
     previous: Vec<u64>,
@@ -333,6 +338,8 @@ impl App {
             render: None,
             drag_end: None,
             drag_level: None,
+            moving: None,
+            tab_pick: None,
             cut: CUT_HEIGHT,
             chain: None,
             last_tool: None,
@@ -481,6 +488,7 @@ impl App {
             Ok(()) => {
                 self.saved = self.project.clone();
                 self.message = trf!("Saved: {}", "저장: {}", path.display());
+                self.note_recent(&path);
                 self.path = Some(path);
                 true
             }
@@ -565,11 +573,7 @@ impl App {
             Action::Open => {
                 if self.confirm_discard() {
                     if let Some(path) = rfd::FileDialog::new().add_filter(tr("Giteul Project", "기틀 프로젝트"), &["gtl"]).pick_file() {
-                        match Project::load(&path) {
-                            Ok(p) if !p.levels.is_empty() => self.replace_project(p, Some(path)),
-                            Ok(_) => self.message = tr("The file has no levels", "레벨이 없는 파일입니다").into(),
-                            Err(e) => self.message = trf!("Open failed: {e}", "열기 실패: {e}"),
-                        }
+                        self.open_path(path);
                     }
                 }
             }
@@ -692,6 +696,14 @@ impl App {
                 self.open_view(ViewId::Plan(id, 0));
             }
             Action::Fit => self.need_fit = true,
+            // 방향키: 100mm씩, Shift는 1000mm씩
+            Action::Nudge(x, y, big) => {
+                if self.tool == Tool::Select && matches!(self.view, ViewId::Plan(..)) && !self.selection.is_empty() {
+                    let offset = DVec2::new(f64::from(x), f64::from(y)) * if big { 1000.0 } else { 100.0 };
+                    let ids = self.selection.clone();
+                    self.move_by(&ids, offset, false);
+                }
+            }
             Action::OpenView(v) => self.open_view(v),
             Action::Finish => {
                 // 레빗처럼 선택 상태에서 Enter는 마지막 명령을 반복한다.
@@ -1219,7 +1231,7 @@ impl App {
                             new
                         });
                     } else {
-                        self.edit(|pr| pr.transform(&ids, |q| q + d));
+                        self.edit(|pr| pr.move_joined(&ids, d));
                     }
                     self.set_tool(Tool::Select);
                 } else {
@@ -1463,6 +1475,7 @@ impl App {
                     Key::Z if modifiers.shift => actions.push(Action::Redo),
                     Key::Z => actions.push(Action::Undo),
                     Key::Y => actions.push(Action::Redo),
+                    Key::S if modifiers.shift => actions.push(Action::SaveAs),
                     Key::S => actions.push(Action::Save),
                     Key::O => actions.push(Action::Open),
                     Key::N => actions.push(Action::New),
@@ -1473,6 +1486,10 @@ impl App {
             match key {
                 Key::Escape => actions.push(Action::Cancel),
                 Key::Delete => actions.push(Action::Delete),
+                Key::ArrowLeft => actions.push(Action::Nudge(-1, 0, modifiers.shift)),
+                Key::ArrowRight => actions.push(Action::Nudge(1, 0, modifiers.shift)),
+                Key::ArrowUp => actions.push(Action::Nudge(0, 1, modifiers.shift)),
+                Key::ArrowDown => actions.push(Action::Nudge(0, -1, modifiers.shift)),
                 Key::Backspace if !self.typed.is_empty() => {
                     self.typed.pop();
                 }
@@ -1601,7 +1618,11 @@ impl App {
                 cam.zoom_at(rect, p, factor);
             }
         }
+        if response.double_clicked_by(egui::PointerButton::Middle) {
+            self.need_fit = true;
+        }
         if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
+            ui.set_cursor_icon(egui::CursorIcon::Grabbing);
             cam.pan(delta);
         }
         self.cam2.insert(level, cam);
@@ -1861,7 +1882,8 @@ impl App {
                 }
                 response.context_menu(|ui| self.context_actions(ui));
                 let holding = self.end_handles(ui, &painter, rect, &cam, &response);
-                if holding {
+                let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding);
+                if holding || moving {
                     self.box_start = None;
                 } else if response.drag_started_by(egui::PointerButton::Primary) {
                     self.box_start = ui.input(|i| i.pointer.press_origin());
@@ -1902,7 +1924,7 @@ impl App {
                 }
                 if response.clicked() {
                     self.dim_edit = None;
-                    let found = raw.and_then(|p| self.hit(level, p, tol));
+                    let found = raw.and_then(|p| self.under_cursor(level, p, tol));
                     let members = found.map(|id| self.project.expand(&[id]));
                     if !self.selection.is_empty() {
                         self.previous = self.selection.clone();
@@ -1953,6 +1975,9 @@ impl App {
                         }
                     }
                     cursor = Some(point);
+                    if response.contains_pointer() {
+                        ui.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
                     if matches!(self.tool, Tool::Component | Tool::Column) {
                         let mut ghost = self.project.clone();
                         let id = if self.tool == Tool::Column {
@@ -2118,7 +2143,7 @@ impl App {
                     if let (true, Some(v)) = (ui.input(|i| i.key_pressed(Key::Enter)), parsed) {
                         match normal {
                             // normal은 선택한 벽에서 이웃 벽으로 향하는 방향
-                            Some(n) => self.edit(|p| p.transform(&[id], |q| q + n * (value - v))),
+                            Some(n) => self.edit(|p| p.move_joined(&[id], n * (value - v))),
                             None => self.edit(|p| p.set_radius(id, v)),
                         }
                     }
@@ -2211,6 +2236,9 @@ impl App {
         let middle = response.dragged_by(egui::PointerButton::Middle);
         let right = response.dragged_by(egui::PointerButton::Secondary);
         let left = response.dragged_by(egui::PointerButton::Primary) && !sculpting;
+        if response.double_clicked_by(egui::PointerButton::Middle) {
+            self.need_fit = true;
+        }
         // 레벨 손잡이를 잡았으면 화면을 옮기지 않는다.
         let held = flat && self.level_drag(ui, rect, &cam, &response);
         if flat {
@@ -2314,9 +2342,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.menu_button(tr("File", "파일"), |ui| {
                 for (label, a) in [(tr("New", "새로"), Action::New), (tr("Open…", "열기…"), Action::Open), (tr("Save", "저장"), Action::Save), (tr("Save As…", "다른 이름으로…"), Action::SaveAs), (tr("Open Sample", "예제 열기"), Action::Sample), (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf), (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf), (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj), (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc), (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc), (tr("Recover Autosave", "자동 저장 복구"), Action::Recover), (tr("Purge Unused", "사용하지 않는 항목 제거"), Action::Purge)] {
+                    let open = matches!(a, Action::Open);
                     if ui.button(label).clicked() {
                         actions.push(a);
                         ui.close();
+                    }
+                    if open {
+                        self.recent_menu(ui);
                     }
                 }
                 ui.separator();
@@ -3154,6 +3186,7 @@ impl eframe::App for App {
             }
         }
 
+        self.dropped_files(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             if self.editor.as_mut().is_none_or(Editor::confirm_discard) && self.confirm_discard() {
                 self.allow_close = true;
@@ -3215,6 +3248,10 @@ impl eframe::App for App {
                 if !self.message.is_empty() {
                     ui.separator();
                     ui.colored_label(BLUE, &self.message);
+                }
+                if !self.selection.is_empty() {
+                    ui.separator();
+                    ui.label(trf!("{} selected", "{}개 선택", self.selection.len()));
                 }
             });
         });
@@ -3310,7 +3347,13 @@ fn main() {
         multisampling: 0,
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("Giteul", options, Box::new(move |cc| Ok(Box::new(App::new(cc, auto_exit))))) {
+    if let Err(e) = eframe::run_native("Giteul", options, Box::new(move |cc| {
+        let mut app = App::new(cc, auto_exit);
+        if let Some(path) = std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gtl"))) {
+            app.open_path(path);
+        }
+        Ok(Box::new(app))
+    })) {
         write_failure(trf!("Could not open the window: {e}", "창을 열지 못함: {e}"));
         std::process::exit(1);
     }

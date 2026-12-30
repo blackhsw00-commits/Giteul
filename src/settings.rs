@@ -34,6 +34,8 @@ pub struct Settings {
     pub snap_mid: bool,
     pub snap_ortho: bool,
     pub snap_grid: bool,
+    /// 최근에 연 프로젝트
+    pub recent: Vec<std::path::PathBuf>,
     /// 0이면 자동 저장하지 않는다.
     pub autosave_minutes: u64,
     /// 명령 ID -> 바꾼 단축키. 빈 문자열은 사용 안 함.
@@ -42,7 +44,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { korean: false, light_canvas: false, units: 0, snap_end: true, snap_mid: true, snap_ortho: true, snap_grid: true, autosave_minutes: 1, shortcuts: BTreeMap::new() }
+        Settings { korean: false, recent: Vec::new(), light_canvas: false, units: 0, snap_end: true, snap_mid: true, snap_ortho: true, snap_grid: true, autosave_minutes: 1, shortcuts: BTreeMap::new() }
     }
 }
 
