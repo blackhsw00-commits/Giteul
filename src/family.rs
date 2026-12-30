@@ -461,6 +461,23 @@ impl Family {
                 return Err(trf!("Duplicate parameter name: {}", "파라미터 이름 중복: {}", p.name));
             }
         }
+        for (i, t) in self.types.iter().enumerate() {
+            if t.name.trim().is_empty() {
+                return Err(tr("A type name is empty", "유형 이름이 없습니다").into());
+            }
+            if self.types[..i].iter().any(|q| q.name == t.name) {
+                return Err(trf!("Duplicate type name: {}", "유형 이름 중복: {}", t.name));
+            }
+        }
+        for (i, p) in self.planes.iter().enumerate() {
+            if p.axis > 2 || self.planes[..i].iter().any(|q| q.id == p.id) {
+                return Err(tr("Invalid reference plane data", "참조 평면 데이터 오류").into());
+            }
+        }
+        let values = self.params.iter().map(|p| p.value).chain(self.types.iter().flat_map(|t| t.values.iter().map(|v| v.1)));
+        if values.into_iter().any(|v| !v.is_finite()) || self.params.iter().any(|p| p.name.trim().is_empty()) {
+            return Err(tr("Invalid parameter", "파라미터 오류").into());
+        }
         for t in &self.types {
             if self.blocks(Some(t))?.is_empty() {
                 return Err(trf!("{}: no geometry", "{}: 형상이 없습니다", t.name));

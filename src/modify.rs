@@ -19,6 +19,9 @@ impl Project {
 
     /// 벽 끝점을 바꾼다. 문·창은 제자리를 지키고, 벽 밖으로 벗어나면 지운다.
     pub(crate) fn set_ends(&mut self, id: u64, new_a: DVec2, new_b: DVec2) {
+        if self.pinned.contains(&id) {
+            return;
+        }
         let Ok((a, b)) = self.straight(id) else { return };
         let shift = (new_a - a).dot((b - a).normalize_or_zero());
         if let Some(Kind::Wall { a, b, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
@@ -104,6 +107,9 @@ impl Project {
 
     /// 원본의 유형을 같은 분류의 다른 객체에 입힌다.
     pub fn match_type(&mut self, source: u64, target: u64) -> Result<(), String> {
+        if self.pinned.contains(&target) {
+            return Err(pinned());
+        }
         let category = |id: u64| self.element(id).and_then(|e| self.ty(e.type_id)).map(|t| (t.category, t.id));
         let (Some(from), Some(to)) = (category(source), category(target)) else { return Err(String::new()) };
         if from.0 != to.0 {
@@ -113,6 +119,52 @@ impl Project {
             e.type_id = from.1;
         }
         Ok(())
+    }
+
+    /// 특성 창에서 고친 객체를 반영한다. 고정한 객체는 바꾸지 않는다.
+    pub fn replace_element(&mut self, element: Element) {
+        if !self.pinned.contains(&element.id) {
+            if let Some(old) = self.element_mut(element.id) {
+                *old = element;
+            }
+        }
+    }
+
+    /// 문·창을 벽 시작점에서 along 위치로 옮긴다.
+    pub fn set_opening_along(&mut self, id: u64, along: f64) -> Result<(), String> {
+        if self.pinned.contains(&id) {
+            return Err(pinned());
+        }
+        let Some((type_id, Kind::Opening { host, .. })) = self.element(id).map(|e| (e.type_id, e.kind.clone())) else { return Ok(()) };
+        let width = self.ty(type_id).map_or(0.0, |t| t.width);
+        let Some(fitted) = self.fit_opening(host, along, width, id) else {
+            return Err(tr("It does not fit there", "그 위치에는 놓을 수 없습니다").into());
+        };
+        if let Some(Kind::Opening { along, .. }) = self.element_mut(id).map(|e| &mut e.kind) {
+            *along = fitted;
+        }
+        Ok(())
+    }
+
+    /// Space 키: 문·창은 안팎 반전, 가구·기둥은 90도 회전, 벽은 뒤집기.
+    pub fn turn(&mut self, id: u64) {
+        if self.pinned.contains(&id) {
+            return;
+        }
+        match self.element_mut(id).map(|e| &mut e.kind) {
+            Some(Kind::Opening { flip, .. }) => *flip = !*flip,
+            Some(Kind::Component { angle, .. } | Kind::Column { angle, .. }) => {
+                *angle = (*angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU
+            }
+            Some(Kind::Wall { .. }) => self.flip_wall(id),
+            _ => {}
+        }
+    }
+
+    pub fn detach_from_roof(&mut self, wall: u64) {
+        if !self.pinned.contains(&wall) {
+            self.attached.remove(&wall);
+        }
     }
 
     /// 두 벽을 연장하거나 잘라 모서리를 만든다. 클릭한 쪽이 남는다. 곡선 벽도 지원한다.
@@ -163,6 +215,9 @@ impl Project {
 
     /// 같은 원 위에서 호의 양 끝을 바꾼다. 문·창은 제자리에 두고, 벽 밖으로 나가면 지운다.
     fn set_arc(&mut self, id: u64, old: Curve, new: Curve) {
+        if self.pinned.contains(&id) {
+            return;
+        }
         let Some(before) = self.wall_shape(id).map(|w| w.curve) else { return };
         let openings: Vec<(u64, DVec2)> = self
             .elements
@@ -340,6 +395,34 @@ mod tests {
                 bulge: 0.0,
             },
         )
+    }
+
+    #[test]
+    fn pinned_elements_reject_every_edit() {
+        let mut p = Project::new();
+        let w = wall(&mut p, (0.0, 0.0), (6000.0, 0.0));
+        let other = wall(&mut p, (6000.0, 0.0), (6000.0, 3000.0));
+        let thick = p.types_of(Category::Wall).nth(2).unwrap().id;
+        let source = wall(&mut p, (0.0, 5000.0), (3000.0, 5000.0));
+        p.element_mut(source).unwrap().type_id = thick;
+        let door_type = p.types_of(Category::Door).next().unwrap().id;
+        let door = p.add(door_type, Kind::Opening { host: w, along: 3000.0, sill: 0.0, flip: false, hand: false });
+        p.pinned.extend([w, door]);
+        let before = p.clone();
+        assert!(p.match_type(source, w).is_err());
+        assert!(p.set_wall_length(w, 1000.0).is_err());
+        assert!(p.set_opening_along(door, 1000.0).is_err());
+        p.set_ends(w, DVec2::ZERO, DVec2::new(100.0, 0.0));
+        p.turn(w);
+        p.turn(door);
+        let mut changed = p.element(w).unwrap().clone();
+        changed.type_id = thick;
+        p.replace_element(changed);
+        assert!(!p.attach_to_roof(w));
+        assert_eq!(p, before);
+        // 고정한 벽에 이어진 벽을 늘려도 고정한 벽은 그대로다.
+        p.set_wall_length(other, 2000.0).unwrap();
+        assert_eq!(p.element(w), before.element(w));
     }
 
     #[test]

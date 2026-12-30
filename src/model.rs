@@ -3,7 +3,7 @@
 
 use crate::curve::Curve;
 use crate::family::{Family, FamilyCategory, Material};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::terrain::{self, Terrain};
 use glam::{DVec2, DVec3};
 pub const CURTAIN: &str = "Curtain Wall";
@@ -117,6 +117,9 @@ impl FamilyType {
     /// 층 경계의 위치 (두께에 대한 비율, 0과 1 제외)
     pub fn layer_lines(&self) -> Vec<f64> {
         let total: f64 = self.layers.iter().map(|l| l.thickness).sum();
+        if total <= 0.0 {
+            return Vec::new();
+        }
         let mut at = 0.0;
         self.layers
             .iter()
@@ -1133,6 +1136,9 @@ impl Project {
 
     /// 벽 중심 위를 덮는 지붕에 부착한다. 덮는 지붕이 없으면 false.
     pub fn attach_to_roof(&mut self, wall: u64) -> bool {
+        if self.pinned.contains(&wall) {
+            return false;
+        }
         let Some(Kind::Wall { a, b, bulge, .. }) = self.element(wall).map(|e| e.kind.clone()) else { return false };
         let curve = crate::curve::Curve { a, b, bulge };
         let middle = curve.point(curve.length() / 2.0);
@@ -1914,6 +1920,14 @@ impl Project {
     /// 반환값은 첫 번째 유형의 id.
     pub fn load_family(&mut self, family: &Family) -> Result<u64, String> {
         family.validate()?;
+        // 도중에 실패해도 원본이 남도록 사본에 적용한 뒤 바꾼다.
+        let mut next = self.clone();
+        let first = next.apply_family(family)?;
+        *self = next;
+        Ok(first)
+    }
+
+    fn apply_family(&mut self, family: &Family) -> Result<u64, String> {
         let category = match family.category {
             FamilyCategory::Component => Category::Component,
             FamilyCategory::Door => Category::Door,
@@ -1953,8 +1967,8 @@ impl Project {
                 family: family.name.clone(),
                 name: def.name.clone(),
                 thickness: 0.0,
-                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0),
-                height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0),
+                width: v.get("Width").or_else(|| v.get("폭")).copied().unwrap_or(0.0).max(0.0),
+                height: v.get("Height").or_else(|| v.get("높이")).copied().unwrap_or(0.0).max(0.0),
                 sill,
                 source: fid,
                 pattern: 0,
@@ -2116,15 +2130,21 @@ impl Project {
     }
 
     /// 벽 길이를 바꾼다(시작점 고정). 끝점에 이어진 벽도 따라간다.
-    pub fn set_wall_length(&mut self, id: u64, length: f64) {
-        let Some(e) = self.element(id) else { return };
-        let Kind::Wall { a, b, bulge, .. } = e.kind else { return };
+    pub fn set_wall_length(&mut self, id: u64, length: f64) -> Result<(), String> {
+        if self.pinned.contains(&id) {
+            return Err(tr("The element is pinned", "고정된 객체입니다").into());
+        }
+        let Some(e) = self.element(id) else { return Ok(()) };
+        let Kind::Wall { a, b, bulge, .. } = e.kind else { return Ok(()) };
         // 원호 벽은 길이로 수정하지 않는다.
         if length < 10.0 || bulge != 0.0 {
-            return;
+            return Ok(());
         }
         let new_b = a + (b - a).normalize_or_zero() * length;
         for e in &mut self.elements {
+            if self.pinned.contains(&e.id) {
+                continue;
+            }
             if let Kind::Wall { a, b: wb, .. } = &mut e.kind {
                 if a.distance(b) < JOIN_TOL {
                     *a = new_b;
@@ -2134,6 +2154,7 @@ impl Project {
                 }
             }
         }
+        Ok(())
     }
 
     /// 건물 패드를 반영한 지형 높이. 패드 둘레 한 칸까지 패드 아랫면으로 맞춘다.
@@ -2179,7 +2200,182 @@ impl Project {
         if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 {
             return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into());
         }
-        serde_json::from_value(value).map_err(|e| e.to_string())
+        let project: Self = serde_json::from_value(value)
+            .map_err(|e| trf!("Missing or invalid data: {e}", "필수 항목이 없거나 형식이 잘못되었습니다: {e}"))?;
+        project.validate()?;
+        Ok(project)
+    }
+
+    /// 파일 내용의 무결성 검사. 고치지 않고 원인만 알려 준다.
+    pub fn validate(&self) -> Result<(), String> {
+        let mut problems = self.problems();
+        if problems.is_empty() {
+            return Ok(());
+        }
+        let more = problems.len().saturating_sub(3);
+        problems.truncate(3);
+        let mut text = problems.join(" / ");
+        if more > 0 {
+            text += &trf!(" (and {more} more)", " (외 {more}건)");
+        }
+        Err(trf!("The file is damaged: {text}", "손상된 파일입니다: {text}"))
+    }
+
+    fn problems(&self) -> Vec<String> {
+        // 모델 좌표의 한계(mm). 1,000km를 넘으면 잘못된 값으로 본다.
+        const LIMIT: f64 = 1e9;
+        let number = |v: f64| v.is_finite() && v.abs() <= LIMIT;
+        let point = |p: &DVec2| number(p.x) && number(p.y);
+        let size = |v: f64| number(v) && v >= 0.0;
+        let mut out = Vec::new();
+
+        let mut seen = std::collections::HashSet::new();
+        let ids = (self.levels.iter().map(|x| x.id))
+            .chain(self.types.iter().map(|x| x.id))
+            .chain(self.families.iter().map(|x| x.id))
+            .chain(self.elements.iter().map(|x| x.id))
+            .chain(self.grids.iter().map(|x| x.id))
+            .chain(self.sections.iter().map(|x| x.id))
+            .chain(self.dimensions.iter().map(|x| x.id))
+            .chain(self.rooms.iter().map(|x| x.id))
+            .chain(self.notes.iter().map(|x| x.id))
+            .chain(self.sheets.iter().map(|x| x.id))
+            .chain(self.underlays.iter().map(|x| x.id))
+            .chain(self.holes.iter().map(|x| x.id))
+            .chain(self.lines.iter().map(|x| x.id))
+            .chain(self.spots.iter().map(|x| x.id))
+            .chain(self.regions.iter().map(|x| x.id))
+            // 0번은 레벨의 원래 평면 뷰다.
+            .chain(self.plan_views.iter().map(|x| x.id).filter(|id| *id != 0));
+        let mut highest = 0;
+        for id in ids {
+            highest = highest.max(id);
+            if !seen.insert(id) {
+                out.push(trf!("Duplicate ID {id}", "ID {id} 중복"));
+            }
+        }
+        if self.next_id <= highest {
+            out.push(trf!("next_id {} collides with ID {highest}", "next_id {} 값이 ID {highest}와 충돌", self.next_id));
+        }
+
+        if self.levels.is_empty() {
+            out.push(tr("The file has no levels", "레벨이 없는 파일입니다").into());
+        }
+        if self.levels.iter().any(|l| !number(l.elevation)) {
+            out.push(tr("Invalid level elevation", "레벨 높이 값 오류").into());
+        }
+        let level = |id: u64| self.levels.iter().any(|l| l.id == id);
+
+        for t in &self.types {
+            let id = t.id;
+            let solid = matches!(t.category, Category::Wall | Category::Floor | Category::Roof | Category::Pad | Category::Ceiling);
+            if ![t.thickness, t.width, t.height].into_iter().all(size) || !number(t.sill) || (solid && t.thickness <= 0.0) {
+                out.push(trf!("Type {id}: invalid size", "유형 {id}: 치수 오류"));
+            }
+            if !t.layers.is_empty() {
+                if t.layers.iter().any(|l| !size(l.thickness) || l.thickness <= 0.0) {
+                    out.push(trf!("Type {id}: layer thickness must be positive", "유형 {id}: 층 두께는 0보다 커야 합니다"));
+                } else if (t.layers.iter().map(|l| l.thickness).sum::<f64>() - t.thickness).abs() > 0.5 {
+                    out.push(trf!("Type {id}: layers do not add up to the thickness", "유형 {id}: 층 두께의 합이 전체 두께와 다릅니다"));
+                }
+            }
+            if t.source != 0 && !self.families.iter().any(|f| f.id == t.source) {
+                out.push(trf!("Type {id}: family is missing", "유형 {id}: 패밀리가 없습니다"));
+            }
+        }
+        for f in &self.families {
+            if f.family.planes.iter().any(|p| p.axis > 2) {
+                out.push(trf!("Family {}: invalid reference plane", "패밀리 {}: 참조 평면 오류", f.family.name));
+            }
+        }
+
+        for e in &self.elements {
+            let id = e.id;
+            let Some(category) = self.ty(e.type_id).map(|t| t.category) else {
+                out.push(trf!("Element {id}: type is missing", "객체 {id}: 유형이 없습니다"));
+                continue;
+            };
+            use Category as C;
+            let (fits, levels, values, points): (bool, Vec<u64>, Vec<f64>, Vec<DVec2>) = match &e.kind {
+                Kind::Wall { a, b, base, base_offset, top, bulge, .. } => {
+                    let mut levels = vec![*base];
+                    let height = match top {
+                        WallTop::Unconnected(h) => *h,
+                        WallTop::Level { level, offset } => {
+                            levels.push(*level);
+                            *offset
+                        }
+                    };
+                    (category == C::Wall, levels, vec![*base_offset, *bulge, height], vec![*a, *b])
+                }
+                Kind::Opening { host, along, sill, .. } => {
+                    if !matches!(self.element(*host).map(|h| &h.kind), Some(Kind::Wall { .. })) {
+                        out.push(trf!("Element {id}: host wall is missing", "객체 {id}: 호스트 벽이 없습니다"));
+                    }
+                    (matches!(category, C::Door | C::Window), vec![], vec![*along, *sill], vec![])
+                }
+                Kind::Floor { level, offset, points } => {
+                    (matches!(category, C::Floor | C::Ceiling), vec![*level], vec![*offset], points.clone())
+                }
+                Kind::Roof { level, offset, points, slope, .. } => {
+                    (category == C::Roof, vec![*level], vec![*offset, *slope], points.clone())
+                }
+                Kind::Pad { level, offset, points } => (category == C::Pad, vec![*level], vec![*offset], points.clone()),
+                Kind::Component { level, offset, position, angle } => {
+                    (category == C::Component, vec![*level], vec![*offset, *angle], vec![*position])
+                }
+                Kind::Column { level, offset, position, angle } => {
+                    (category == C::Column, vec![*level], vec![*offset, *angle], vec![*position])
+                }
+                Kind::Stair { level, offset, start, end, turns } => {
+                    (category == C::Stair, vec![*level], vec![*offset], [*start, *end].into_iter().chain(turns.iter().copied()).collect())
+                }
+                Kind::Railing { level, offset, points } => (category == C::Railing, vec![*level], vec![*offset], points.clone()),
+            };
+            if !fits {
+                out.push(trf!("Element {id}: wrong type category", "객체 {id}: 유형의 분류가 다릅니다"));
+            }
+            if levels.into_iter().any(|l| !level(l)) {
+                out.push(trf!("Element {id}: level is missing", "객체 {id}: 레벨이 없습니다"));
+            }
+            let needed = match e.kind {
+                Kind::Floor { .. } | Kind::Roof { .. } | Kind::Pad { .. } => 3,
+                Kind::Railing { .. } => 2,
+                _ => 0,
+            };
+            if !values.into_iter().all(number) || !points.iter().all(point) || points.len() < needed {
+                out.push(trf!("Element {id}: invalid shape", "객체 {id}: 형상 좌표 오류"));
+            }
+        }
+
+        let annotations = (self.dimensions.iter().map(|x| (x.id, x.level)))
+            .chain(self.rooms.iter().map(|x| (x.id, x.level)))
+            .chain(self.notes.iter().map(|x| (x.id, x.level)))
+            .chain(self.underlays.iter().map(|x| (x.id, x.level)))
+            .chain(self.lines.iter().map(|x| (x.id, x.level)))
+            .chain(self.spots.iter().map(|x| (x.id, x.level)))
+            .chain(self.regions.iter().map(|x| (x.id, x.level)));
+        for (id, l) in annotations {
+            if !level(l) {
+                out.push(trf!("Annotation {id}: level is missing", "주석 {id}: 레벨이 없습니다"));
+            }
+        }
+        if self.plan_views.iter().any(|v| !level(v.level) || !number(v.cut) || !number(v.scale) || v.scale <= 0.0) {
+            out.push(tr("Invalid plan view", "평면 뷰 설정 오류").into());
+        }
+        if self.grids.iter().any(|g| !point(&g.a) || !point(&g.b)) || self.sections.iter().any(|s| !point(&s.a) || !point(&s.b)) {
+            out.push(tr("Invalid grid or section line", "그리드·단면선 좌표 오류").into());
+        }
+        if self.holes.iter().any(|h| !point(&h.min) || !point(&h.max)) {
+            out.push(tr("Invalid floor opening", "바닥 개구부 좌표 오류").into());
+        }
+        if self.sheets.iter().flat_map(|s| &s.viewports).any(|v| !point(&v.position) || !number(v.scale) || v.scale <= 0.0) {
+            out.push(tr("Invalid sheet viewport", "시트 뷰포트 값 오류").into());
+        }
+        if self.terrain.as_ref().is_some_and(|t| !t.valid()) {
+            out.push(tr("Invalid terrain data", "지형 데이터 오류").into());
+        }
+        out
     }
 }
 
@@ -2376,7 +2572,7 @@ mod tests {
         let mut p = Project::new();
         let a = wall(&mut p, v(0.0, 0.0), v(4000.0, 0.0));
         let b = wall(&mut p, v(4000.0, 0.0), v(4000.0, 3000.0));
-        p.set_wall_length(a, 5000.0);
+        p.set_wall_length(a, 5000.0).unwrap();
         assert!(matches!(p.element(b).unwrap().kind, Kind::Wall { a, .. } if a == v(5000.0, 0.0)));
     }
 
@@ -2523,5 +2719,108 @@ mod tests {
         }
         // 원본 지형은 바뀌지 않는다.
         assert_eq!(p.terrain, Some(Terrain::generate(5, 6000.0)));
+    }
+
+    #[test]
+    fn damaged_files_are_reported_and_left_untouched() {
+        let mut p = Project::new();
+        let w = wall(&mut p, v(0.0, 0.0), v(4000.0, 0.0));
+        let door = type_id(&p, Category::Door);
+        p.add(door, Kind::Opening { host: w, along: 2000.0, sill: 0.0, flip: false, hand: false });
+        p.validate().unwrap();
+        let damage: [(&str, fn(&mut Project)); 8] = [
+            ("Duplicate", |p| p.types[1].id = p.types[0].id),
+            ("next_id", |p| p.next_id = 1),
+            ("type is missing", |p| p.elements[0].type_id = 0),
+            ("host wall", |p| {
+                p.elements.remove(0);
+            }),
+            ("level is missing", |p| {
+                if let Kind::Wall { base, .. } = &mut p.elements[0].kind {
+                    *base = 9999;
+                }
+            }),
+            ("invalid shape", |p| {
+                if let Kind::Wall { b, .. } = &mut p.elements[0].kind {
+                    b.x = 1e30;
+                }
+            }),
+            ("invalid size", |p| p.types[0].thickness = -1.0),
+            ("layer", |p| p.types[0].layers = vec![Layer { function: 0, thickness: 0.0 }]),
+        ];
+        let path = std::env::temp_dir().join(format!("giteul-damaged-{}.gtl", std::process::id()));
+        for (expected, change) in damage {
+            let mut bad = p.clone();
+            change(&mut bad);
+            bad.save(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let error = Project::load(&path).unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::write(&path, r#"{"format":"giteul-project","format_version":1}"#).unwrap();
+        assert!(Project::load(&path).unwrap_err().contains("Missing"));
+        let _ = std::fs::remove_file(&path);
+        assert!(p.types[0].layer_lines().is_empty());
+    }
+
+    #[test]
+    fn failed_or_repeated_family_reload_keeps_data() {
+        let mut p = Project::new();
+        for c in FamilyCategory::ALL {
+            p.load_family(&Family::template(c)).unwrap();
+        }
+        p.validate().unwrap();
+        let before = p.clone();
+        let mut bad = Family::template(FamilyCategory::Component);
+        bad.types[1].name = bad.types[0].name.clone();
+        assert!(p.load_family(&bad).is_err());
+        bad.types.clear();
+        assert!(p.load_family(&bad).is_err());
+        assert_eq!(p, before);
+    }
+
+    /// 프로그램이 만들 수 있는 상태는 손상으로 판정하지 않는다.
+    #[test]
+    fn everything_the_app_creates_stays_valid() {
+        let mut p = Project::new();
+        let level = p.levels[0].id;
+        let mut walls = vec![];
+        for (a, b) in [(v(0.0, 0.0), v(6000.0, 0.0)), (v(6000.0, 0.0), v(6000.0, 4000.0))] {
+            walls.push(wall(&mut p, a, b));
+        }
+        let square = vec![v(0.0, 0.0), v(6000.0, 0.0), v(6000.0, 4000.0), v(0.0, 4000.0)];
+        for (category, kind) in [
+            (Category::Floor, Kind::Floor { level, offset: 0.0, points: square.clone() }),
+            (Category::Ceiling, Kind::Floor { level, offset: 2600.0, points: square.clone() }),
+            (Category::Roof, Kind::Roof { level, offset: 3000.0, points: square.clone(), slope: 30.0, gables: vec![] }),
+            (Category::Pad, Kind::Pad { level, offset: 0.0, points: square.clone() }),
+            (Category::Column, Kind::Column { level, offset: 0.0, position: v(100.0, 100.0), angle: 0.0 }),
+            (Category::Stair, Kind::Stair { level, offset: 0.0, start: v(0.0, 0.0), end: v(3000.0, 0.0), turns: vec![] }),
+            (Category::Railing, Kind::Railing { level, offset: 0.0, points: square[..2].to_vec() }),
+        ] {
+            let t = type_id(&p, category);
+            p.add(t, kind);
+        }
+        p.add_grid(v(0.0, -1000.0), v(0.0, 5000.0));
+        p.add_section(v(0.0, 2000.0), v(6000.0, 2000.0));
+        p.add_hole(level, v(500.0, 500.0), v(1500.0, 1500.0)).unwrap();
+        p.add_room(level, v(3000.0, 2000.0));
+        p.add_note(level, v(0.0, 0.0));
+        p.add_line(level, v(0.0, 0.0), v(100.0, 0.0), true);
+        p.add_spot(level, v(0.0, 0.0));
+        let copy = p.duplicate_plan(level, 0);
+        let sheet = p.add_sheet();
+        p.sheets[0].viewports.push(Viewport { view: SheetView::PlanCopy(level, copy), position: v(100.0, 100.0), scale: 100.0 });
+        assert!(p.attach_to_roof(walls[0]));
+        p.group(&walls);
+        let source = p.clone();
+        p.paste(&source, &walls, v(0.0, 8000.0), None);
+        p.duplicate(&walls);
+        p.split_wall(walls[1], v(6000.0, 2000.0)).unwrap();
+        p.transform(&walls, |q| v(-q.x, q.y));
+        p.delete(&[walls[0], sheet]);
+        p.purge_unused();
+        p.validate().unwrap();
     }
 }

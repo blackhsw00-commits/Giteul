@@ -153,7 +153,10 @@ impl App {
                     let points: Vec<Pos2> = v.iter().map(|p| at(*p)).collect();
                     match fill {
                         Some(g) if *g > 1.0 => {
-                            painter.add(Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE));
+                            // 개구부를 뺀 바닥 조각은 오목할 수 있다.
+                            for t in triangulate(v) {
+                                painter.add(Shape::convex_polygon(t.iter().map(|p| at(*p)).collect(), Color32::WHITE, Stroke::NONE));
+                            }
                         }
                         Some(g) => {
                             let gray = Color32::from_gray((g * 255.0) as u8);

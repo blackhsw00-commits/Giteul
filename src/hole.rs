@@ -32,6 +32,54 @@ pub fn subtract(poly: &[DVec2], min: DVec2, max: DVec2) -> Vec<Vec<DVec2>> {
 }
 
 impl Project {
+    /// 개구부를 뺀 바닥의 실제 외곽선. 겹친 개구부 안쪽과 바닥 밖의 선은 뺀다.
+    pub fn floor_outline(&self, floor: u64, points: &[DVec2]) -> Vec<[DVec2; 2]> {
+        let holes: Vec<(DVec2, DVec2)> = self.holes_of(floor).map(|h| (h.min, h.max)).collect();
+        let ring = |p: &[DVec2]| (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).collect::<Vec<_>>();
+        let mut edges = ring(points);
+        for &(lo, hi) in &holes {
+            edges.extend(ring(&[lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]));
+        }
+        let remaining = |q: DVec2| point_in_polygon(q, points) && !holes.iter().any(|(lo, hi)| q.cmpgt(*lo).all() && q.cmplt(*hi).all());
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for &(a, b) in &edges {
+            let d = b - a;
+            let length = d.length();
+            if length < 0.5 {
+                continue;
+            }
+            // 다른 선과 만나는 곳에서 잘게 나눈다.
+            let mut cuts = vec![0.0, 1.0];
+            for &(c, e) in &edges {
+                let other = e - c;
+                let det = d.perp_dot(other);
+                if det.abs() > 1e-6 * length * other.length() {
+                    let (t, u) = ((c - a).perp_dot(other) / det, (c - a).perp_dot(d) / det);
+                    if (-1e-9..=1.0 + 1e-9).contains(&u) {
+                        cuts.push(t);
+                    }
+                } else if (c - a).perp_dot(d).abs() / length < 0.5 {
+                    cuts.extend([c, e].map(|p| (p - a).dot(d) / (length * length)));
+                }
+            }
+            cuts.retain(|t| (0.0..=1.0).contains(t));
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup_by(|x, y| (*x - *y) * length < 0.5);
+            let side = d.perp() / length;
+            for w in cuts.windows(2) {
+                let (from, to) = (a + d * w[0], a + d * w[1]);
+                let middle = from.lerp(to, 0.5);
+                let key = |p: DVec2| (p.x.round() as i64, p.y.round() as i64);
+                let pair = (key(from).min(key(to)), key(from).max(key(to)));
+                if remaining(middle + side) != remaining(middle - side) && seen.insert(pair) {
+                    out.push([from, to]);
+                }
+            }
+        }
+        out
+    }
+
     pub fn holes_of(&self, floor: u64) -> impl Iterator<Item = &Hole> {
         self.holes.iter().filter(move |h| h.floor == floor)
     }
@@ -58,6 +106,9 @@ impl Project {
             })
             .map(|e| e.id)
             .ok_or_else(|| tr("Draw the opening inside a floor", "바닥 안쪽에 개구부를 그리십시오").to_string())?;
+        if self.pinned.contains(&floor) {
+            return Err(tr("The element is pinned", "고정된 객체입니다").into());
+        }
         let id = self.take_id();
         self.holes.push(Hole { id, floor, min, max });
         Ok(id)
@@ -95,5 +146,26 @@ mod tests {
         let volume: f64 = p.prisms().iter().filter(|s| s.owner == id).map(Prism::volume).sum();
         let expected = 36_000.0 * 1200.0 * p.rise(level) / 2.0;
         assert!((volume - expected).abs() / expected < 0.001, "{volume} {expected}");
+    }
+
+    #[test]
+    fn outline_merges_overlapping_openings() {
+        let mut p = Project::new();
+        let level = p.levels[0].id;
+        let t = p.types_of(Category::Floor).next().unwrap().id;
+        let points = vec![DVec2::ZERO, DVec2::new(10000.0, 0.0), DVec2::new(10000.0, 8000.0), DVec2::new(0.0, 8000.0)];
+        let floor = p.add(t, Kind::Floor { level, offset: 0.0, points: points.clone() });
+        p.add_hole(level, DVec2::new(1000.0, 1000.0), DVec2::new(4000.0, 4000.0)).unwrap();
+        p.add_hole(level, DVec2::new(3000.0, 3000.0), DVec2::new(6000.0, 6000.0)).unwrap();
+        let length = |p: &Project| p.floor_outline(floor, &points).iter().map(|[a, b]| a.distance(*b)).sum::<f64>();
+        // 바깥 둘레 36m + 겹친 두 정사각형을 합친 둘레 20m
+        assert!((length(&p) - 56000.0).abs() < 1.0, "{}", length(&p));
+        let area: f64 = p.floor_pieces(floor, &points).iter().map(|s| polygon_area(s).abs()).sum();
+        assert!((area - (80.0e6 - 17.0e6)).abs() < 1.0);
+        // 바닥 밖으로 걸친 개구부는 안쪽 부분만 남는다.
+        p.holes[0].min = DVec2::new(-1000.0, 1000.0);
+        p.holes[0].max = DVec2::new(2000.0, 4000.0);
+        p.holes.truncate(1);
+        assert!((length(&p) - 40000.0).abs() < 1.0, "{}", length(&p));
     }
 }

@@ -99,11 +99,7 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         if *l != level || !cut(e.id) {
             continue;
         }
-        let rings = std::iter::once(points.clone())
-            .chain(p.holes_of(e.id).map(|h| vec![h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)]));
-        for ring in rings {
-            out.extend((0..ring.len()).map(|i| Prim::Line(ring[i], ring[(i + 1) % ring.len()], 0.25)));
-        }
+        out.extend(p.floor_outline(e.id, points).into_iter().map(|[a, b]| Prim::Line(a, b, 0.25)));
     }
     // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
     for e in &p.elements {

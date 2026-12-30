@@ -795,6 +795,7 @@ impl App {
                             // 저장하지 않은 상태로 표시해 다시 저장하게 한다.
                             self.saved = Project::new();
                         }
+                        Err(e) if output_dir().join(AUTOSAVE_FILE).exists() => self.message = trf!("Recover failed: {e}", "복구 실패: {e}"),
                         _ => self.message = tr("No autosave file", "자동 저장 파일이 없습니다").into(),
                     }
                 }
@@ -1082,8 +1083,10 @@ impl App {
 
     /// 패밀리를 로드하고 바로 배치할 수 있게 해당 도구를 선택한다.
     fn load_family(&mut self, f: &Family) {
+        let before: Vec<u64> = self.project.elements.iter().map(|e| e.type_id).collect();
         match self.edit(|p| p.load_family(f)) {
             Ok(type_id) => {
+                let switched = self.project.elements.iter().zip(&before).filter(|(e, old)| e.type_id != **old).count();
                 let Some(category) = self.project.ty(type_id).map(|t| t.category) else { return };
                 self.chosen[category as usize] = type_id;
                 self.set_tool(match category {
@@ -1092,6 +1095,12 @@ impl App {
                     _ => Tool::Component,
                 });
                 self.message = trf!("'{}' loaded", "'{}' 로드됨", f.name);
+                if switched > 0 {
+                    self.message += &trf!(
+                        ". {switched} elements used a removed type and now use the first type",
+                        ". 없어진 유형을 쓰던 객체 {switched}개를 첫 번째 유형으로 바꿨습니다"
+                    );
+                }
             }
             Err(e) => self.message = e,
         }
@@ -1900,18 +1909,7 @@ impl App {
                         self.angle = (self.angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU;
                     } else {
                         let ids = self.selection.clone();
-                        self.edit(|p| {
-                            for id in ids {
-                                match p.element_mut(id).map(|e| &mut e.kind) {
-                                    Some(Kind::Opening { flip, .. }) => *flip = !*flip,
-                                    Some(Kind::Component { angle, .. } | Kind::Column { angle, .. }) => {
-                                        *angle = (*angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU
-                                    }
-                                    Some(Kind::Wall { .. }) => p.flip_wall(id),
-                                    _ => {}
-                                }
-                            }
-                        });
+                        self.edit(|p| ids.into_iter().for_each(|id| p.turn(id)));
                     }
                 }
                 _ => {
@@ -2601,18 +2599,14 @@ impl App {
                     let parsed = model::parse_length(&text).filter(|v| *v > 0.0);
                     self.dim_edit = None;
                     if let (true, Some(v)) = (enter, parsed) {
-                        self.edit(|p| match p.element(id).map(|e| (e.type_id, e.kind.clone())) {
-                            Some((_, Kind::Wall { .. })) => p.set_wall_length(id, v),
-                            Some((type_id, Kind::Opening { host, .. })) => {
-                                let width = p.ty(type_id).map_or(0.0, |t| t.width);
-                                if let Some(n) = p.fit_opening(host, v, width, id) {
-                                    if let Some(Element { kind: Kind::Opening { along, .. }, .. }) = p.element_mut(id) {
-                                        *along = n;
-                                    }
-                                }
-                            }
-                            _ => {}
+                        let result = self.edit(|p| match p.element(id).map(|e| e.kind.clone()) {
+                            Some(Kind::Wall { .. }) => p.set_wall_length(id, v),
+                            Some(Kind::Opening { .. }) => p.set_opening_along(id, v),
+                            _ => Ok(()),
                         });
+                        if let Err(e) = result {
+                            self.message = e;
+                        }
                     }
                 } else {
                     response.request_focus();
@@ -3390,6 +3384,10 @@ impl App {
             e.type_id = type_id;
             ui.separator();
             ui.label(tr("Instance properties", "인스턴스 특성"));
+            // 고정한 객체는 값을 바꿀 수 없다.
+            if self.project.pinned.contains(&id) {
+                ui.disable();
+            }
             let levels = self.project.levels.clone();
             let level_combo = |ui: &mut egui::Ui, label: &str, value: &mut u64| {
                 ui.horizontal(|ui| {
@@ -3507,16 +3505,12 @@ impl App {
                     ui.label(trf!("Area: {:.2} m²", "면적: {:.2} m²", polygon_area(points).abs() / 1e6));
                 }
             }
-            self.edit(|p| {
-                if let Some(old) = p.element_mut(id) {
-                    *old = e;
-                }
-            });
+            self.edit(|p| p.replace_element(e));
             self.identity_data(ui, id);
             if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {
                 if self.project.attached.contains_key(&id) {
                     if ui.button(tr("Detach Top", "상단 분리")).clicked() {
-                        self.edit(|p| p.attached.remove(&id));
+                        self.edit(|p| p.detach_from_roof(id));
                     }
                 } else if ui.button(tr("Attach Top to Roof", "상단을 지붕에 부착")).clicked() && !self.edit(|p| p.attach_to_roof(id))
                 {
