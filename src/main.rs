@@ -3195,6 +3195,18 @@ impl App {
                 return;
             }
             let label = ui.selectable_label(self.view == v, name);
+            // 시트를 열어 둔 상태에서는 뷰를 끌어다 놓을 수 있다.
+            if matches!(self.view, ViewId::Sheet(_)) {
+                let view = match v {
+                    ViewId::Plan(level, 0) => Some(SheetView::Plan(level)),
+                    ViewId::Elevation(i) => Some(SheetView::Elevation(i)),
+                    ViewId::Section(id) => Some(SheetView::Section(id)),
+                    _ => None,
+                };
+                if let Some(view) = view {
+                    label.interact(egui::Sense::click_and_drag()).dnd_set_drag_payload(view);
+                }
+            }
             if label.clicked() {
                 actions.push(Action::OpenView(v));
             }

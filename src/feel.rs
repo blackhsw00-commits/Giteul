@@ -228,6 +228,10 @@ impl App {
             });
         }
         let index = self.tab_pick.map_or(0, |t| t.1);
+        // 메뉴가 열려 있으면 설명 풍선을 띄우지 않는다.
+        if egui::Popup::is_any_open(ui.ctx()) {
+            return false;
+        }
         if let (Some(id), count) = self.pick(level, cam.to_world(rect, pointer), tol, index) {
             draw(outlines(&self.project, id), DVec2::ZERO, Stroke::new(2.0, HOVER));
             let mut text = self.describe(id);
@@ -257,7 +261,7 @@ impl App {
         for &id in &self.revealed {
             draw_edges(&magenta, rect, cam, prisms, id, REVEAL);
         }
-        if self.tool != crate::Tool::Select || ui.input(|i| i.pointer.any_down()) || !response.contains_pointer() {
+        if self.tool != crate::Tool::Select || ui.input(|i| i.pointer.any_down()) || !response.contains_pointer() || egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
         let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) else { return };

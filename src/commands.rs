@@ -183,6 +183,12 @@ impl App {
                     self.selection = self.project.wall_chain(id);
                 }
             }
+            let section = self.selection.first().filter(|id| self.project.sections.iter().any(|x| x.id == **id)).copied();
+            if let Some(id) = section {
+                if item(ui, tr("Go to View", "뷰로 이동"), "") {
+                    chosen = Some(Action::OpenView(ViewId::Section(id)));
+                }
+            }
             if self.instance_family().is_some() && item(ui, tr("Edit Family", "패밀리 편집"), "") {
                 chosen = Some(Action::EditInstanceFamily);
             }
@@ -192,14 +198,17 @@ impl App {
             if item(ui, tr("Hide in View", "뷰에서 숨기기"), &shortcut_label("HH")) {
                 chosen = Some(Action::Hide);
             }
-            if item(ui, tr("Hide Category", "분류 숨기기"), &shortcut_label("HC")) {
-                chosen = Some(Action::HideCategory);
-            }
-            if item(ui, tr("Isolate Category", "분류 격리"), &shortcut_label("IC")) {
-                chosen = Some(Action::IsolateCategory);
-            }
-            if item(ui, tr("Hide Category in View", "뷰에서 분류 숨기기"), &shortcut_label("VH")) {
-                chosen = Some(Action::HideCategoryInView);
+            // 분류 명령은 객체에만 적용된다.
+            if self.selection.iter().any(|id| self.project.element(*id).is_some()) {
+                if item(ui, tr("Hide Category", "분류 숨기기"), &shortcut_label("HC")) {
+                    chosen = Some(Action::HideCategory);
+                }
+                if item(ui, tr("Isolate Category", "분류 격리"), &shortcut_label("IC")) {
+                    chosen = Some(Action::IsolateCategory);
+                }
+                if item(ui, tr("Hide Category in View", "뷰에서 분류 숨기기"), &shortcut_label("VH")) {
+                    chosen = Some(Action::HideCategoryInView);
+                }
             }
             if self.selection.iter().any(|id| self.revealed.contains(id)) && item(ui, tr("Unhide Element", "선택 숨김 해제"), &shortcut_label("EU")) {
                 chosen = Some(Action::UnhideElement);

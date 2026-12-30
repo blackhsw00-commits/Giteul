@@ -207,6 +207,18 @@ impl App {
             }),
             None => {}
         }
+        if let Some(view) = response.dnd_release_payload::<SheetView>() {
+            if let Some(position) = response.hover_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).map(back) {
+                let position = position.clamp(DVec2::ZERO, size);
+                let scale = match *view { SheetView::Plan(level) => self.project.plan_settings(level, 0).scale, _ => 100.0 };
+                self.edit(|p| {
+                    if let Some(o) = p.sheets.iter_mut().find(|o| o.id == id) {
+                        o.viewports.push(Viewport { view: *view, position, scale });
+                    }
+                });
+                return;
+            }
+        }
         if response.drag_started_by(egui::PointerButton::Primary) {
             self.dragged = ui.input(|i| i.pointer.press_origin()).map(back)
                 .and_then(|p| boxes.iter().position(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
