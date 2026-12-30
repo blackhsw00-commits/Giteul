@@ -143,6 +143,10 @@ PropertySet:	My_Pset	I	IfcWall,IfcSlab
 
 형식은 Text, Length, Real, Integer, Boolean입니다. 원본은 Mark, Comments, Type Name, Family, Thickness, Width, Height 또는 패밀리 매개변수 이름입니다.
 
+### DWG
+
+File → Import DXF/DWG: DWG를 평면 밑그림으로 가져옵니다. Export Plan DXF/DWG: 저장 창에서 DWG를 고르면 AutoCAD 2018 형식으로 저장합니다. 변환에는 acadrust(MPL-2.0)를 씁니다.
+
 ### 모델 추가
 
 File → Append Model (IFC, GTL)…: IFC 파일이나 다른 기틀 프로젝트의 형상을 참조용으로 불러옵니다(수정 불가). 기틀 프로젝트는 측량 좌표를 맞춰 놓습니다. Clash Detective의 검사 대상으로 고를 수 있습니다. 평면에는 선으로, 3D와 렌더링에는 입체로 표시합니다. IFC는 원점끼리 맞추며, 벽의 문·창 구멍 빼기는 적용하지 않습니다.

@@ -9,6 +9,7 @@ mod curve;
 mod cut;
 mod depend;
 mod docs;
+mod dwg;
 mod dxf;
 mod editor;
 mod extras;
@@ -683,7 +684,11 @@ impl App {
     }
 
     fn import_dxf(&mut self, level: u64, path: &std::path::Path) {
-        let result = std::fs::read(path).map_err(|e| e.to_string()).and_then(|d| dxf::parse(&d).map_err(str::to_string));
+        let is_dwg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|d| if is_dwg { dwg::to_dxf(&d) } else { Ok(d) })
+            .and_then(|d| dxf::parse(&d).map_err(str::to_string));
         match result {
             Ok(mut r) => {
                 // 모델이 있으면 모델 중심에, 없으면 원점에 맞춘다.
@@ -871,7 +876,7 @@ impl App {
                     ViewId::Plan(l, _) => l,
                     _ => self.project.levels[0].id,
                 };
-                if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf", "DXF"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("DXF, DWG", &["dxf", "DXF", "dwg", "DWG"]).pick_file() {
                     self.import_dxf(level, &path);
                 }
             }
@@ -880,8 +885,13 @@ impl App {
                     ViewId::Plan(l, _) => l,
                     _ => self.project.levels[0].id,
                 };
-                if let Some(path) = rfd::FileDialog::new().add_filter("DXF", &["dxf"]).set_file_name("plan.dxf").save_file() {
-                    self.message = match std::fs::write(&path, annotate::plan_dxf(&self.project, level)) {
+                if let Some(path) =
+                    rfd::FileDialog::new().add_filter("DXF", &["dxf"]).add_filter("DWG", &["dwg"]).set_file_name("plan.dxf").save_file()
+                {
+                    let text = annotate::plan_dxf(&self.project, level);
+                    let is_dwg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+                    let data = if is_dwg { dwg::from_dxf(&text) } else { Ok(text.into_bytes()) };
+                    self.message = match data.and_then(|d| std::fs::write(&path, d).map_err(|e| e.to_string())) {
                         Ok(()) => trf!("Saved: {}", "저장: {}", path.display()),
                         Err(e) => trf!("Save failed: {e}", "저장 실패: {e}"),
                     };
@@ -3226,8 +3236,8 @@ impl App {
                     (tr("Save", "저장"), Action::Save),
                     (tr("Save As…", "다른 이름으로…"), Action::SaveAs),
                     (tr("Open Sample", "예제 열기"), Action::Sample),
-                    (tr("Import DXF (Underlay)…", "DXF 가져오기(밑그림)…"), Action::ImportDxf),
-                    (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf),
+                    (tr("Import DXF/DWG (Underlay)…", "DXF·DWG 가져오기(밑그림)…"), Action::ImportDxf),
+                    (tr("Export Plan DXF/DWG…", "평면 DXF·DWG 내보내기…"), Action::ExportDxf),
                     (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj),
                     (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc),
                     (tr("Append Model (IFC, GTL)…", "모델 추가(IFC, GTL)…"), Action::ImportIfc),
