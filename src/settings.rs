@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::RwLock;
 
 /// (기본 단축키, 영어 이름, 한국어 이름). 기본 단축키가 명령의 ID다.
-pub const COMMANDS: [(&str, &str, &str); 57] = [
+pub const COMMANDS: [(&str, &str, &str); 62] = [
     ("MD", "Select", "선택"), ("WA", "Wall", "벽"), ("DR", "Door", "문"), ("WN", "Window", "창"), ("SB", "Floor", "바닥"), ("CG", "Ceiling", "천장"),
     ("RF", "Roof", "지붕"), ("BP", "Building Pad", "건물 패드"), ("TE", "Edit Terrain", "지형 편집"), ("GR", "Grid", "그리드"), ("CM", "Component", "구성요소"),
     ("CL", "Column", "기둥"), ("ST", "Stair", "계단"), ("RL", "Railing", "난간"), ("DI", "Dimension", "치수"), ("RM", "Room", "룸"), ("MV", "Move", "이동"),
@@ -21,6 +21,7 @@ pub const COMMANDS: [(&str, &str, &str); 57] = [
     ("ET", "Trim/Extend Single", "단일 연장/자르기"), ("PU", "Purge Unused", "사용하지 않는 항목 제거"),
     ("SA", "Select All Instances", "모든 인스턴스 선택"), ("CS", "Create Similar", "유사 작성"), ("VV", "Visibility/Graphics", "가시성/그래픽"),
     ("DL", "Detail Line", "상세선"), ("RP", "Reference Plane", "참조 평면"), ("EL", "Spot Elevation", "지정점 표고"),
+    ("HC", "Hide Category", "분류 숨기기"), ("IC", "Isolate Category", "분류 격리"), ("VH", "Hide Category in View", "뷰에서 분류 숨기기"), ("ZO", "Zoom Out 2x", "2배 축소"), ("ZP", "Previous Zoom", "이전 확대 상태"),
 ];
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

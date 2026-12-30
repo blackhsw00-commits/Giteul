@@ -519,6 +519,70 @@ impl App {
         self.drop_missing_views();
     }
 
+    pub(crate) fn remember_zoom(&mut self) {
+        if let ViewId::Plan(level, _) = self.view {
+            if let Some(&cam) = self.cam2.get(&level) {
+                self.zoom_history.push((level, cam));
+                let extra = self.zoom_history.len().saturating_sub(20);
+                self.zoom_history.drain(..extra);
+            }
+        }
+    }
+
+    pub(crate) fn zoom_out(&mut self) {
+        match self.view {
+            ViewId::Plan(level, _) => {
+                self.remember_zoom();
+                if let Some(cam) = self.cam2.get_mut(&level) {
+                    cam.scale /= 2.0;
+                }
+            }
+            _ => self.cam3.zoom(0.5),
+        }
+    }
+
+    pub(crate) fn zoom_previous(&mut self) {
+        let ViewId::Plan(level, _) = self.view else { return };
+        if let Some(i) = self.zoom_history.iter().rposition(|z| z.0 == level) {
+            let (_, cam) = self.zoom_history.remove(i);
+            self.cam2.insert(level, cam);
+        }
+    }
+
+    /// HC는 선택한 분류를 임시로 숨기고, IC는 그 분류만 남긴다.
+    pub(crate) fn hide_category(&mut self, isolate: bool) {
+        let (same, other) = split_by_category(&self.project, &self.selection);
+        if same.is_empty() {
+            return;
+        }
+        if isolate {
+            // 문·창은 호스트 벽 위에 그려지므로 벽을 남긴다.
+            let p = &self.project;
+            let hosts: Vec<u64> = same.iter().filter_map(|id| p.element(*id)).filter_map(|e| match e.kind {
+                crate::model::Kind::Opening { host, .. } => Some(host),
+                _ => None,
+            }).collect();
+            self.hidden = other.into_iter().filter(|id| !hosts.contains(id)).collect();
+        } else {
+            self.hidden.extend(same);
+            self.selection.clear();
+        }
+    }
+
+    /// VH: 선택한 분류를 이 뷰의 가시성에서 끈다.
+    pub(crate) fn hide_category_in_view(&mut self) {
+        let Some(key) = self.view_key() else { return };
+        let mut view = self.project.view_settings.get(&key).copied().unwrap_or_default();
+        for e in self.selection.iter().filter_map(|id| self.project.element(*id)) {
+            let category = self.project.category_of(e);
+            if let Some(i) = crate::commands::CATEGORIES.iter().position(|c| *c == category) {
+                view.hidden |= 1 << i;
+            }
+        }
+        self.edit(|p| p.view_settings.insert(key, view));
+        self.selection.clear();
+    }
+
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {
         if copy {
             self.selection = self.edit(|p| {
@@ -603,6 +667,21 @@ pub(crate) fn name_field(ui: &mut egui::Ui, salt: (&'static str, u64), current: 
     Some(if taken(&text) { original } else { text })
 }
 
+/// (선택한 객체와 같은 분류의 객체, 나머지 객체)
+pub(crate) fn split_by_category(project: &Project, selection: &[u64]) -> (Vec<u64>, Vec<u64>) {
+    let chosen: Vec<_> = selection.iter().filter_map(|id| project.element(*id)).map(|e| project.category_of(e)).collect();
+    if chosen.is_empty() {
+        return (vec![], vec![]);
+    }
+    let (same, other): (Vec<_>, Vec<_>) = project.elements.iter().partition(|e| chosen.contains(&project.category_of(e)));
+    (same.iter().map(|e| e.id).collect(), other.iter().map(|e| e.id).collect())
+}
+
+/// 배경 격자 간격(mm). 화면에서 40px 이상 벌어지게 한다.
+pub(crate) fn grid_step(scale: f64) -> f64 {
+    [100.0, 500.0, 1000.0, 5000.0, 10000.0, 50000.0].into_iter().find(|s| s * scale >= 40.0).unwrap_or(100000.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,5 +721,13 @@ mod unit_tests {
         assert_eq!(parse_length("2.5 m"), Some(2500.0));
         assert_eq!(parse_length("30cm"), Some(300.0));
         assert_eq!(parse_length("abc"), None);
+    }
+
+    #[test]
+    fn grid_spacing_follows_zoom() {
+        use super::grid_step;
+        assert_eq!(grid_step(0.06), 1000.0);
+        assert_eq!(grid_step(0.5), 100.0);
+        assert_eq!(grid_step(0.005), 10000.0);
     }
 }

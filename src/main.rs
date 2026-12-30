@@ -206,7 +206,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style), SelectPrevious }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style), SelectPrevious, HideCategory, IsolateCategory, HideCategoryInView, ZoomOut, ZoomPrevious }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -228,6 +228,8 @@ struct App {
     cut: f64,
     last_tool: Option<Tool>,
     previous: Vec<u64>,
+    /// ZP로 돌아갈 평면 뷰의 (레벨, 카메라)
+    zoom_history: Vec<(u64, Camera2D)>,
     by_category: std::collections::HashSet<u64>,
     visibility_open: bool,
     settings: settings::Settings,
@@ -355,6 +357,7 @@ impl App {
             chain: None,
             last_tool: None,
             previous: vec![],
+            zoom_history: vec![],
             by_category: Default::default(),
             visibility_open: false,
             settings: settings::Settings::load(&output_dir()),
@@ -706,7 +709,15 @@ impl App {
                 let id = self.edit(|p| p.add_level(&name, top + 3000.0));
                 self.open_view(ViewId::Plan(id, 0));
             }
-            Action::Fit => self.need_fit = true,
+            Action::Fit => {
+                self.remember_zoom();
+                self.need_fit = true;
+            }
+            Action::ZoomOut => self.zoom_out(),
+            Action::ZoomPrevious => self.zoom_previous(),
+            Action::HideCategory => self.hide_category(false),
+            Action::IsolateCategory => self.hide_category(true),
+            Action::HideCategoryInView => self.hide_category_in_view(),
             Action::ZoomRegion => {
                 if matches!(self.view, ViewId::Plan(..)) {
                     self.set_tool(Tool::Select);
@@ -1619,6 +1630,11 @@ impl App {
                                 "LL" => Some(Action::AddLevel),
                                 "ZF" | "ZE" => Some(Action::Fit),
                                 "ZR" => Some(Action::ZoomRegion),
+                                "ZO" => Some(Action::ZoomOut),
+                                "ZP" => Some(Action::ZoomPrevious),
+                                "HC" => Some(Action::HideCategory),
+                                "IC" => Some(Action::IsolateCategory),
+                                "VH" => Some(Action::HideCategoryInView),
                                 "WF" => Some(Action::ViewStyle(Style::Wireframe)),
                                 "HL" => Some(Action::ViewStyle(Style::HiddenLine)),
                                 "SD" => Some(Action::ViewStyle(Style::Shaded)),
@@ -1688,7 +1704,7 @@ impl App {
         let painter = ui.painter_at(crop.map_or(rect, |c| c.intersect(rect)));
 
         // 배경 격자
-        let step = if cam.scale > 0.02 { 1000.0 } else { 10000.0 };
+        let step = feel::grid_step(cam.scale);
         let (lo, hi) = (cam.to_world(rect, rect.left_bottom()), cam.to_world(rect, rect.right_top()));
         let faint = Stroke::new(1.0, theme::grid());
         let mut x = (lo.x / step).floor() * step;
@@ -1991,6 +2007,7 @@ impl App {
                             let corners = [cam.to_world(rect, area.min), cam.to_world(rect, area.max)];
                             let mut zoomed = cam;
                             zoomed.fit(rect, &corners);
+                            self.remember_zoom();
                             self.cam2.insert(level, zoomed);
                             self.message.clear();
                         }
