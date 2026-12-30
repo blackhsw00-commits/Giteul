@@ -507,6 +507,18 @@ impl App {
         });
     }
 
+    /// 탐색기에서 단면·시트·복제한 평면 뷰를 지운다.
+    pub(crate) fn delete_view(&mut self, view: ViewId) {
+        match view {
+            ViewId::Plan(_, id) if id != 0 => self.edit(|p| p.plan_views.retain(|v| v.id != id)),
+            ViewId::Section(id) => self.edit(|p| p.delete(&[id])),
+            ViewId::Sheet(id) => self.edit(|p| p.sheets.retain(|s| s.id != id)),
+            _ => return,
+        }
+        self.selection.retain(|s| view != ViewId::Section(*s));
+        self.drop_missing_views();
+    }
+
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {
         if copy {
             self.selection = self.edit(|p| {
@@ -566,6 +578,29 @@ impl App {
             }
         });
     }
+}
+
+/// 이름 입력란. 겹치는 이름을 입력하면 편집 전 이름으로 되돌리고 알려 준다.
+pub(crate) fn name_field(ui: &mut egui::Ui, salt: (&'static str, u64), current: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    let id = ui.make_persistent_id(salt);
+    let (mut text, original) = ui
+        .memory(|m| m.has_focus(id))
+        .then(|| ui.data(|d| d.get_temp::<(String, String)>(id)))
+        .flatten()
+        .unwrap_or_else(|| (current.to_string(), current.to_string()));
+    // 경고는 입력란 아래에 둔다. 옆에 두면 패널이 넓어진다.
+    let response = ui.vertical(|ui| {
+        let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(150.0));
+        if text != original && taken(&text) {
+            ui.colored_label(Color32::from_rgb(255, 159, 10), tr("Name already used", "이미 있는 이름"));
+        }
+        response
+    }).inner;
+    ui.data_mut(|d| d.insert_temp(id, (text.clone(), original.clone())));
+    if !response.changed() || text.trim().is_empty() {
+        return None;
+    }
+    Some(if taken(&text) { original } else { text })
 }
 
 #[cfg(test)]

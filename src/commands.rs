@@ -166,7 +166,7 @@ impl App {
                 chosen = Some(Action::SetTool(tool));
             }
         }
-        if !self.previous.is_empty() && item(ui, tr("Select Previous", "이전 선택"), "") {
+        if !self.previous.is_empty() && item(ui, tr("Select Previous", "이전 선택"), "Ctrl+←") {
             self.selection = std::mem::take(&mut self.previous);
         }
         if !self.selection.is_empty() {

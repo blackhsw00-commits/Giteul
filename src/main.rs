@@ -206,7 +206,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style) }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style), SelectPrevious }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -734,6 +734,11 @@ impl App {
                 }
             }
             Action::OpenView(v) => self.open_view(v),
+            Action::SelectPrevious => {
+                if !self.previous.is_empty() {
+                    std::mem::swap(&mut self.selection, &mut self.previous);
+                }
+            }
             Action::Finish => {
                 // 레빗처럼 선택 상태에서 Enter는 마지막 명령을 반복한다.
                 match self.last_tool.filter(|_| self.tool == Tool::Select && self.points.is_empty()) {
@@ -1513,6 +1518,7 @@ impl App {
                 match key {
                     Key::Z if modifiers.shift => actions.push(Action::Redo),
                     Key::Z => actions.push(Action::Undo),
+                    Key::ArrowLeft => actions.push(Action::SelectPrevious),
                     Key::Y => actions.push(Action::Redo),
                     Key::S if modifiers.shift => actions.push(Action::SaveAs),
                     Key::S => actions.push(Action::Save),
@@ -2775,7 +2781,11 @@ impl App {
                 ui.label(tr("Grid", "그리드"));
                 ui.horizontal(|ui| {
                     ui.label(tr("Name", "이름"));
-                    ui.text_edit_singleline(&mut grid.name);
+                    let grids = &self.project.grids;
+                    let taken = |name: &str| grids.iter().any(|g| g.id != id && g.name == name);
+                    if let Some(name) = feel::name_field(ui, ("grid", id), &grid.name, taken) {
+                        grid.name = name;
+                    }
                 });
                 self.edit(|p| {
                     if let Some(g) = p.grids.iter_mut().find(|g| g.id == id) {
@@ -2788,7 +2798,11 @@ impl App {
                 ui.label(tr("Section", "단면"));
                 ui.horizontal(|ui| {
                     ui.label(tr("Name", "이름"));
-                    ui.text_edit_singleline(&mut x.name);
+                    let sections = &self.project.sections;
+                    let taken = |name: &str| sections.iter().any(|s| s.id != id && s.name == name);
+                    if let Some(name) = feel::name_field(ui, ("section", id), &x.name, taken) {
+                        x.name = name;
+                    }
                 });
                 if ui.button(tr("Flip direction", "방향 반전")).clicked() {
                     std::mem::swap(&mut x.a, &mut x.b);
@@ -3028,7 +3042,11 @@ impl App {
                 ui.label(tr("Level of this plan view", "평면 뷰의 레벨"));
                 ui.horizontal(|ui| {
                     ui.label(tr("Name", "이름"));
-                    ui.text_edit_singleline(&mut l.name);
+                    let levels = &self.project.levels;
+                    let taken = |name: &str| levels.iter().any(|o| o.id != level && o.name == name);
+                    if let Some(name) = feel::name_field(ui, ("level", level), &l.name, taken) {
+                        l.name = name;
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Elevation", "입면도"));
@@ -3117,6 +3135,7 @@ impl App {
         ui.heading(tr("Project Browser", "프로젝트 탐색기"));
         let mut renaming = self.renaming.take();
         let mut renamed = None;
+        let mut command = None;
         let mut item = |ui: &mut egui::Ui, v: ViewId, name: String| {
             if let Some((_, text)) = renaming.as_mut().filter(|r| r.0 == v) {
                 let response = ui.text_edit_singleline(text);
@@ -3138,6 +3157,15 @@ impl App {
                 label.context_menu(|ui| {
                     if ui.button(tr("Rename", "이름 바꾸기")).clicked() {
                         renaming = Some((v, current));
+                        ui.close();
+                    }
+                    if matches!(v, ViewId::Plan(..)) && ui.button(tr("Duplicate View", "뷰 복제")).clicked() {
+                        command = Some((v, false));
+                        ui.close();
+                    }
+                    // 레벨의 기본 평면도는 지우지 않는다.
+                    if !matches!(v, ViewId::Plan(_, 0)) && ui.button(tr("Delete", "삭제")).clicked() {
+                        command = Some((v, true));
                         ui.close();
                     }
                 });
@@ -3186,6 +3214,14 @@ impl App {
         self.renaming = renaming;
         if let Some((view, name)) = renamed {
             self.rename_view(view, &name);
+        }
+        match command {
+            Some((view, true)) => self.delete_view(view),
+            Some((ViewId::Plan(level, variant), false)) => {
+                let id = self.edit(|p| p.duplicate_plan(level, variant));
+                self.open_view(ViewId::Plan(level, id));
+            }
+            _ => {}
         }
     }
 
@@ -3402,10 +3438,23 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(8))).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let mut close = None;
+                let mut only = None;
                 for v in self.tabs.clone() {
                     let tab = theme::tool(ui, self.view == v, &self.view_name(v));
                     if tab.clicked() {
                         actions.push(Action::OpenView(v));
+                    }
+                    if self.tabs.len() > 1 {
+                        tab.context_menu(|ui| {
+                            if ui.button(tr("Close", "닫기")).clicked() {
+                                close = Some(v);
+                                ui.close();
+                            }
+                            if ui.button(tr("Close Inactive Views", "비활성 뷰 닫기")).clicked() {
+                                only = Some(self.view);
+                                ui.close();
+                            }
+                        });
                     }
                     if self.tabs.len() > 1 && tab.middle_clicked() {
                         close = Some(v);
@@ -3414,6 +3463,9 @@ impl eframe::App for App {
                         close = Some(v);
                     }
                     ui.add_space(8.0);
+                }
+                if let Some(v) = only {
+                    self.tabs.retain(|t| *t == v);
                 }
                 if let Some(v) = close {
                     self.tabs.retain(|t| *t != v);
