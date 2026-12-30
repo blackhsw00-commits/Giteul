@@ -22,13 +22,16 @@ impl Panel {
     }
 }
 
-fn selector_label(s: &Selector) -> String {
+fn selector_label(p: &crate::model::Project, s: &Selector) -> String {
     match s {
         Selector::All => tr("All", "전체").into(),
         Selector::Category(c) => c.label().into(),
         Selector::Elements(ids) => {
             let count = ids.len();
             trf!("Selected items ({count})", "선택한 객체 ({count})")
+        }
+        Selector::Set(id) => {
+            p.sets.iter().find(|s| s.id == *id).map_or_else(|| tr("<deleted set>", "<삭제된 세트>").into(), |s| s.name.clone())
         }
     }
 }
@@ -84,17 +87,23 @@ impl App {
                 ui.end_row();
                 for (salt, label, selector) in [("clash a", "Selection A", &mut test.a), ("clash b", "Selection B", &mut test.b)] {
                     ui.label(label);
-                    egui::ComboBox::from_id_salt(salt).selected_text(selector_label(selector)).height(420.0).show_ui(ui, |ui| {
-                        ui.selectable_value(selector, Selector::All, tr("All", "전체"));
-                        if !self.selection.is_empty() {
-                            let now = Selector::Elements(self.selection.clone());
-                            let text = selector_label(&now);
-                            ui.selectable_value(selector, now, text);
-                        }
-                        for c in crate::commands::CATEGORIES {
-                            ui.selectable_value(selector, Selector::Category(c), c.label());
-                        }
-                    });
+                    egui::ComboBox::from_id_salt(salt).selected_text(selector_label(&self.project, selector)).height(420.0).show_ui(
+                        ui,
+                        |ui| {
+                            ui.selectable_value(selector, Selector::All, tr("All", "전체"));
+                            if !self.selection.is_empty() {
+                                let now = Selector::Elements(self.selection.clone());
+                                let text = selector_label(&self.project, &now);
+                                ui.selectable_value(selector, now, text);
+                            }
+                            for set in &self.project.sets {
+                                ui.selectable_value(selector, Selector::Set(set.id), &set.name);
+                            }
+                            for c in crate::commands::CATEGORIES {
+                                ui.selectable_value(selector, Selector::Category(c), c.label());
+                            }
+                        },
+                    );
                     ui.end_row();
                 }
                 ui.label(tr("Type", "유형"));

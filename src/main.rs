@@ -28,6 +28,7 @@ mod roof;
 #[cfg(test)]
 mod scenario;
 mod schedule;
+mod sets;
 mod settings;
 mod sheet;
 mod terrain;
@@ -497,6 +498,7 @@ struct App {
     clash_open: bool,
     clash: clash_ui::Panel,
     viewpoints: viewpoint::Panel,
+    sets: sets::Panel,
     coordinates_open: bool,
     settings: settings::Settings,
     options_open: bool,
@@ -637,6 +639,7 @@ impl App {
             clash_open: false,
             clash: Default::default(),
             viewpoints: Default::default(),
+            sets: Default::default(),
             coordinates_open: false,
             settings: settings::Settings::load(&output_dir()),
             options_open: false,
@@ -3319,6 +3322,9 @@ impl App {
                     if theme::tool(ui, self.viewpoints.open, tr("Viewpoints", "뷰포인트")).clicked() {
                         self.viewpoints.open = !self.viewpoints.open;
                     }
+                    if theme::tool(ui, self.sets.open, tr("Sets", "세트")).clicked() {
+                        self.sets.open = !self.sets.open;
+                    }
                     tool_button(ui, Tool::Measure, actions);
                     tool_button(ui, Tool::Section, actions);
                     if theme::tool(ui, false, tr("New Sheet", "새 시트")).clicked() {
@@ -4549,6 +4555,7 @@ impl eframe::App for App {
         self.visibility_window(&ctx);
         self.clash_window(&ctx);
         self.viewpoint_window(&ctx);
+        self.sets_window(&ctx);
         self.coordinates_window(&ctx);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));

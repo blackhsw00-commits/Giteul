@@ -16,6 +16,8 @@ pub enum Selector {
     Category(Category),
     /// 직접 고른 객체
     Elements(Vec<u64>),
+    /// 선택 세트·검색 세트 번호
+    Set(u64),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
@@ -276,6 +278,10 @@ fn compare(x: &[Solid], y: &[Solid], kind: ClashType, tolerance: f64) -> Option<
 
 fn members(p: &Project, selector: &Selector) -> Vec<u64> {
     let visible = |e: &&Element| !p.hidden_categories.contains(&p.category_of(e));
+    let set = match selector {
+        Selector::Set(id) => p.sets.iter().find(|s| s.id == *id).map_or_else(Vec::new, |s| crate::sets::members(p, s)),
+        _ => vec![],
+    };
     p.elements
         .iter()
         .filter(visible)
@@ -283,6 +289,7 @@ fn members(p: &Project, selector: &Selector) -> Vec<u64> {
             Selector::All => true,
             Selector::Category(c) => p.category_of(e) == *c,
             Selector::Elements(ids) => ids.contains(&e.id),
+            Selector::Set(_) => set.contains(&e.id),
         })
         .map(|e| e.id)
         .collect()
