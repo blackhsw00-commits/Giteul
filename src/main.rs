@@ -28,6 +28,7 @@ mod sheet;
 mod terrain;
 mod theme;
 mod view;
+mod walls;
 
 use crate::i18n::{tr, trf};
 use curve::Curve;
@@ -116,6 +117,36 @@ fn system_line() -> String {
 fn write_failure(message: String) {
     let text = build_report(&[system_line()], &[Check { name: tr("Run", "실행"), result: Err(message) }]);
     let _ = write_report(&output_dir(), &text);
+}
+
+/// 탐색기에서 순서를 바꾸려고 끄는 뷰의 키
+struct BrowserDrag(String);
+
+/// 폴더가 없는 항목을 먼저, 그다음 폴더별로 묶어 그린다.
+fn in_folders(
+    ui: &mut egui::Ui,
+    folders: &std::collections::BTreeMap<String, String>,
+    list: Vec<(ViewId, String, String)>,
+    open: Option<bool>,
+    item: &mut dyn FnMut(&mut egui::Ui, ViewId, String),
+) {
+    let mut grouped = std::collections::BTreeMap::<&String, Vec<(ViewId, String)>>::new();
+    for (view, key, name) in list {
+        match folders.get(&key) {
+            Some(folder) => grouped.entry(folder).or_default().push((view, name)),
+            None => item(ui, view, name),
+        }
+    }
+    for (folder, members) in grouped {
+        let header = egui::CollapsingHeader::new(folder.as_str()).id_salt(folder).default_open(true).open(open).show(ui, |ui| {
+            for (view, name) in members {
+                item(ui, view, name);
+            }
+        });
+        if let Some(drag) = header.header_response.dnd_release_payload::<BrowserDrag>() {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("folder drop"), (drag.0.clone(), folder.clone())));
+        }
+    }
 }
 
 /// 점검용이자 처음 살펴볼 수 있는 예제 주택
@@ -2205,11 +2236,9 @@ impl App {
                 for side in 0..2 {
                     painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5 * weight(e.id), color(e.id))));
                 }
-                // 복합 구조의 층 경계
-                for share in self.project.ty(e.type_id).map_or_else(Vec::new, |t| t.detail_lines(graphics.detail)) {
-                    let line = sections.iter().map(|c| at(c[0].lerp(c[1], share))).collect();
-                    painter.add(Shape::line(line, Stroke::new(0.75 * weight(e.id), color(e.id))));
-                }
+            }
+            for [a, b] in self.project.layer_segments(e.id, cut_z, graphics.detail) {
+                painter.line_segment([at(a), at(b)], Stroke::new(0.75 * weight(e.id), color(e.id)));
             }
             // 다른 벽과 결합되지 않은 끝에만 마감선을 그린다.
             let Kind::Wall { a: ea, b: eb, .. } = e.kind else { continue };
@@ -3356,6 +3385,9 @@ impl App {
             }
             if matches!(category, Category::Wall | Category::Floor | Category::Ceiling | Category::Roof) && t.family != model::CURTAIN {
                 layer_editor(ui, &mut t);
+                if category == Category::Wall && t.layers.len() > 1 {
+                    ui.checkbox(&mut t.wrap, tr("Wrap finishes at openings and ends", "개구부·끝에서 마감층 감싸기"));
+                }
             }
             let mut save = false;
             ui.horizontal(|ui| {
@@ -3928,6 +3960,8 @@ impl App {
         let mut renaming = self.renaming.take();
         let mut renamed = None;
         let mut command = None;
+        let (mut moved, mut filed) = (None::<(String, String)>, None::<(String, Option<String>)>);
+        let folders = self.project.folders.clone();
         let mut item = |ui: &mut egui::Ui, v: ViewId, name: String| {
             if !found(&name) {
                 return;
@@ -3958,6 +3992,30 @@ impl App {
                     label.interact(egui::Sense::click_and_drag()).dnd_set_drag_payload(view);
                 }
             }
+            let order_key = match v {
+                ViewId::Plan(level, variant) if variant != 0 => Some(format!("plan{level}-{variant}")),
+                ViewId::Section(id) => Some(format!("sec{id}")),
+                ViewId::Sheet(id) => Some(format!("sheet{id}")),
+                _ => None,
+            };
+            if let Some(key) = &order_key {
+                // 시트를 연 상태에서 뷰를 끄는 것은 시트 배치용이다.
+                if !matches!(self.view, ViewId::Sheet(_)) || matches!(v, ViewId::Sheet(_)) {
+                    label.interact(egui::Sense::click_and_drag()).dnd_set_drag_payload(BrowserDrag(key.clone()));
+                }
+                if let Some(from) = label.dnd_release_payload::<BrowserDrag>() {
+                    moved = Some((from.0.clone(), key.clone()));
+                }
+                if let Some(folder) = folders.get(key) {
+                    label.context_menu(|ui| {
+                        if ui.button(tr("Remove from Folder", "폴더에서 빼기")).clicked() {
+                            filed = Some((key.clone(), None));
+                            ui.close();
+                        }
+                        ui.label(folder);
+                    });
+                }
+            }
             if label.clicked() {
                 actions.push(Action::OpenView(v));
             }
@@ -3970,6 +4028,16 @@ impl App {
                     if matches!(v, ViewId::Plan(..)) && ui.button(tr("Duplicate View", "뷰 복제")).clicked() {
                         command = Some((v, false));
                         ui.close();
+                    }
+                    if let Some(key) = &order_key {
+                        if ui.button(tr("Move to New Folder", "새 폴더에 넣기")).clicked() {
+                            filed = Some((key.clone(), Some(self.project.new_folder_name())));
+                            ui.close();
+                        }
+                        if folders.contains_key(key) && ui.button(tr("Remove from Folder", "폴더에서 빼기")).clicked() {
+                            filed = Some((key.clone(), None));
+                            ui.close();
+                        }
                     }
                     // 레벨의 기본 평면도는 지우지 않는다.
                     if !matches!(v, ViewId::Plan(_, 0)) && ui.button(tr("Delete", "삭제")).clicked() {
@@ -4009,9 +4077,8 @@ impl App {
             if sort {
                 sections.sort_by_key(|x| x.name.to_lowercase());
             }
-            for x in sections {
-                item(ui, ViewId::Section(x.id), x.name.clone());
-            }
+            let list = sections.iter().map(|x| (ViewId::Section(x.id), format!("sec{}", x.id), x.name.clone())).collect();
+            in_folders(ui, &folders, list, open, &mut item);
         });
         egui::CollapsingHeader::new(tr("Schedules", "일람표")).open(open).show(ui, |ui| {
             item(ui, ViewId::RoomSchedule, tr("Room", "룸").into());
@@ -4025,10 +4092,19 @@ impl App {
             if sort {
                 sheets.sort_by_key(|x| x.name.to_lowercase());
             }
-            for x in sheets {
-                item(ui, ViewId::Sheet(x.id), format!("{} {}", x.number, x.name));
-            }
+            let list = sheets.iter().map(|x| (ViewId::Sheet(x.id), format!("sheet{}", x.id), format!("{} {}", x.number, x.name))).collect();
+            in_folders(ui, &folders, list, open, &mut item);
         });
+        // 폴더 머리글에 끌어다 놓으면 그 폴더로 들어간다.
+        if let Some((key, folder)) = ui.ctx().data_mut(|d| d.remove_temp::<(String, String)>(egui::Id::unique("folder drop"))) {
+            filed = Some((key, Some(folder)));
+        }
+        if let Some((from, to)) = moved {
+            self.edit(|p| p.move_view(&from, &to));
+        }
+        if let Some((key, folder)) = filed {
+            self.edit(|p| p.set_folder(&key, folder.as_deref()));
+        }
         let mut renaming_type = self.renaming_type.take();
         let (mut renamed_type, mut picked) = (None, None);
         egui::CollapsingHeader::new(tr("Family", "패밀리")).open(open).show(ui, |ui| {

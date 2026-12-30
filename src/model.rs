@@ -110,6 +110,9 @@ pub struct FamilyType {
     /// 난간 단면. 없으면 기본 단면.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rail: Option<crate::extras::Rail>,
+    /// 개구부·자유 끝에서 마감층 감싸기
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap: bool,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -358,6 +361,9 @@ pub struct Project {
     pub panels: Vec<crate::extras::Panel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<crate::extras::Preset>,
+    /// 탐색기 폴더: 뷰 키 -> 폴더 이름
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub folders: std::collections::BTreeMap<String, String>,
     /// 프로젝트 좌표: 원점의 실제 위치
     #[serde(default, skip_serializing_if = "Location::is_default")]
     pub location: Location,
@@ -1127,6 +1133,7 @@ impl Project {
             unjoined: Default::default(),
             locks: vec![],
             location: Default::default(),
+            folders: Default::default(),
             slopes: vec![],
             panels: vec![],
             materials: vec![],
@@ -1166,6 +1173,7 @@ impl Project {
                 layers: vec![],
                 grid: 0.0,
                 rail: None,
+                wrap: false,
             });
         }
         p.ensure_types();
@@ -2103,6 +2111,7 @@ impl Project {
                     layers: vec![],
                     grid: 0.0,
                     rail: None,
+                    wrap: false,
                 });
             }
         }
@@ -2362,6 +2371,7 @@ impl Project {
                 color: previous.iter().find(|t| t.id == id).and_then(|t| t.color),
                 grid: 0.0,
                 rail: None,
+                wrap: false,
             });
             ids.push(id);
         }

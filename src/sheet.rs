@@ -72,12 +72,12 @@ fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
         SheetView::Elevation(i) => {
             // 0=남, 1=동, 2=북, 3=서에서 바라본다.
             let right = [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y][i % 4];
-            projected(p, DVec2::ZERO, right, None)
+            projected(p, &format!("elev{}", i % 4), DVec2::ZERO, right, None)
         }
         SheetView::Section(id) => match p.sections.iter().find(|s| s.id == id) {
             Some(s) => {
                 let right = (s.b - s.a).normalize_or(DVec2::X);
-                projected(p, s.a, right, Some(s.a.distance(s.b)))
+                projected(p, &format!("sec{id}"), s.a, right, Some(s.a.distance(s.b)))
             }
             None => vec![],
         },
@@ -125,12 +125,7 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
                     let ring = run.iter().map(|c| c[1]).chain(run.iter().rev().map(|c| c[0])).collect();
                     out.push(Prim::Polygon(ring, Some(0.75)));
                 }
-                for at in p.ty(e.type_id).map_or_else(Vec::new, |t| t.detail_lines(graphics.detail)) {
-                    for run in p.wall_runs(e.id, &w, cut_z) {
-                        let line: Vec<DVec2> = run.iter().map(|[a, b]| a.lerp(*b, at)).collect();
-                        out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
-                    }
-                }
+                out.extend(p.layer_segments(e.id, cut_z, graphics.detail).into_iter().map(|[a, b]| Prim::Line(a, b, 0.09)));
                 for (from, to, low, _, _) in p.openings(e.id) {
                     if low <= cut_z {
                         let ([a, b], [c, d]) = (w.cross_section(from), w.cross_section(to));
@@ -240,12 +235,21 @@ fn outline(edges: &[(DVec2, DVec2)]) -> Vec<(DVec2, DVec2)> {
 }
 
 /// 면을 먼 것부터 흰색으로 덮어 가려진 선을 지운다. length가 있으면 단면.
-fn projected(p: &Project, origin: DVec2, right: DVec2, length: Option<f64>) -> Vec<Prim> {
+fn projected(p: &Project, key: &str, origin: DVec2, right: DVec2, length: Option<f64>) -> Vec<Prim> {
+    let graphics = p.graphics_of(key);
+    let hidden: std::collections::HashSet<u64> = p.elements.iter().filter(|e| p.hidden_in(key, e)).map(|e| e.id).collect();
+    // 선 설정이 있는 분류만 따로 묶어 그 색·두께로 그린다.
+    let style = |owner: u64| {
+        let Some(e) = p.element(owner) else { return ([0u8; 3], 1000u64) };
+        let line = graphics.line(p.category_of(e));
+        (line.color.unwrap_or([0, 0, 0]), line.weight.map_or(1000, |w| (w * 1000.0).round() as u64))
+    };
     // depth: 보는 방향으로 멀어지는 거리
     let forward = right.perp();
     // 같은 평면의 삼각형을 한 묶음으로: (깊이 합, 삼각형)
-    let mut planes: std::collections::BTreeMap<[i64; 4], (f64, Vec<Vec<DVec2>>)> = Default::default();
-    for s in p.prisms() {
+    type Key = (([u8; 3], u64), [i64; 4]);
+    let mut planes: std::collections::BTreeMap<Key, (f64, Vec<Vec<DVec2>>)> = Default::default();
+    for s in p.prisms().into_iter().filter(|s| !hidden.contains(&s.owner)) {
         for (_, triangle) in s.triangles() {
             let depth = |v: DVec3| (v.truncate() - origin).dot(forward);
             let d: Vec<f64> = triangle.iter().map(|v| depth(*v)).collect();
@@ -267,21 +271,25 @@ fn projected(p: &Project, origin: DVec2, right: DVec2, length: Option<f64>) -> V
                 (n.z * 1000.0).round() as i64,
                 n.dot(triangle[0]).round() as i64,
             ];
-            let group = planes.entry(key).or_default();
+            let group = planes.entry((style(s.owner), key)).or_default();
             group.0 += d.iter().sum::<f64>() / 3.0;
             group.1.push(flat);
         }
     }
-    let mut groups: Vec<(f64, Vec<Vec<DVec2>>)> = planes.into_values().map(|(sum, f)| (sum / f.len() as f64, f)).collect();
+    let mut groups: Vec<(f64, ([u8; 3], u64), Vec<Vec<DVec2>>)> =
+        planes.into_iter().map(|((style, _), (sum, f))| (sum / f.len() as f64, style, f)).collect();
     groups.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut out = Vec::new();
-    for (_, faces) in groups {
+    for (_, (color, width), faces) in groups {
+        out.push(Prim::Pen(color, width as f64 / 1000.0));
         let edges: Vec<(DVec2, DVec2)> = faces.iter().flat_map(|f| (0..3).map(|k| (f[k], f[(k + 1) % 3]))).collect();
         out.extend(faces.into_iter().map(|f| Prim::Polygon(f, Some(1.0 + 1e-9))));
         out.extend(outline(&edges).into_iter().map(|(a, b)| Prim::Line(a, b, 0.18)));
     }
     if let Some(length) = length {
-        for s in p.prisms() {
+        for s in p.prisms().into_iter().filter(|s| !hidden.contains(&s.owner)) {
+            let (color, width) = style(s.owner);
+            out.push(Prim::Pen(color, width as f64 / 1000.0));
             for quad in crate::docs::cut_quads(&s, origin, right) {
                 out.push(Prim::Polygon(quad.iter().map(|(t, z)| DVec2::new(*t, *z)).collect(), Some(0.6)));
             }
@@ -294,6 +302,7 @@ fn projected(p: &Project, origin: DVec2, right: DVec2, length: Option<f64>) -> V
             }
         }
     }
+    out.push(PLAIN);
     for l in &p.levels {
         let xs = out.iter().flat_map(|q| match q {
             Prim::Polygon(v, _) => v.clone(),

@@ -80,6 +80,37 @@ impl Project {
         }
     }
 
+    /// 탐색기에서 뷰 `from`을 `to`의 자리로 옮기고 같은 폴더에 넣는다. 같은 종류끼리만.
+    pub fn move_view(&mut self, from: &str, to: &str) -> bool {
+        fn reorder<T>(list: &mut Vec<T>, key: impl Fn(&T) -> String, from: &str, to: &str) -> bool {
+            let find = |k: &str| list.iter().position(|x| key(x) == k);
+            let (Some(a), Some(b)) = (find(from), find(to)) else { return false };
+            let item = list.remove(a);
+            list.insert(b, item);
+            a != b
+        }
+        let moved = reorder(&mut self.sheets, |x| format!("sheet{}", x.id), from, to)
+            | reorder(&mut self.sections, |x| format!("sec{}", x.id), from, to)
+            | reorder(&mut self.plan_views, |x| format!("plan{}-{}", x.level, x.id), from, to);
+        if moved {
+            let folder = self.folders.get(to).cloned();
+            self.set_folder(from, folder.as_deref());
+        }
+        moved
+    }
+
+    pub fn set_folder(&mut self, key: &str, folder: Option<&str>) {
+        match folder.map(str::trim).filter(|f| !f.is_empty()) {
+            Some(f) => self.folders.insert(key.to_string(), f.to_string()),
+            None => self.folders.remove(key),
+        };
+    }
+
+    /// 아직 쓰지 않는 새 폴더 이름
+    pub fn new_folder_name(&self) -> String {
+        (1..).map(|n| format!("{} {n}", tr("Folder", "폴더"))).find(|name| !self.folders.values().any(|f| f == name)).unwrap_or_default()
+    }
+
     /// 커튼월의 (열, 행) 수
     pub fn curtain_cells(&self, wall: u64) -> Option<(usize, usize)> {
         let t = self.ty(self.element(wall)?.type_id).filter(|t| t.family == CURTAIN)?;
@@ -106,6 +137,21 @@ mod tests {
         assert_eq!(p.slope_of(copy), DVec2::new(0.1, 0.0));
         p.transform(&[copy], |q| q.perp());
         assert!(p.slope_of(copy).distance(DVec2::new(0.0, 0.1)) < 1e-9);
+    }
+
+    #[test]
+    fn views_reorder_and_move_into_folders() {
+        let mut p = Project::new();
+        for (id, name) in [(901, "A"), (902, "B")] {
+            p.sheets.push(Sheet { id, number: name.into(), name: name.into(), large: false, viewports: vec![] });
+        }
+        p.set_folder("sheet901", Some("Plans"));
+        assert!(p.move_view("sheet902", "sheet901"));
+        assert_eq!(p.sheets[0].id, 902);
+        assert_eq!(p.folders["sheet902"], "Plans");
+        assert!(!p.move_view("sheet902", "sec1"));
+        p.set_folder("sheet902", None);
+        assert!(!p.folders.contains_key("sheet902"));
     }
 
     #[test]
