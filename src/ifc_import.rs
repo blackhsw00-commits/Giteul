@@ -401,12 +401,8 @@ impl Model {
     }
 }
 
-/// 모든 객체의 형상을 mm 단위 삼각형으로 읽는다.
-pub fn parse(text: &str) -> Result<Vec<[DVec3; 3]>, String> {
-    if !text.trim_start().starts_with("ISO-10303-21") {
-        return Err(tr("Not an IFC file", "IFC 파일이 아닙니다").into());
-    }
-    let mut model = Model { entities: entities(text), out: vec![] };
+/// 형상 표현을 가진 객체: (번호, 배치, 형상)
+fn products(model: &Model) -> Vec<(u64, Value, Value)> {
     let mut products: Vec<(u64, Value, Value)> = model
         .entities
         .iter()
@@ -417,25 +413,149 @@ pub fn parse(text: &str) -> Result<Vec<[DVec3; 3]>, String> {
         })
         .collect();
     products.sort_by_key(|p| p.0);
-    for (_, place, shape) in products {
-        let m = model.placement(&place, 0);
-        let Some(representations) = model.get(&shape).map(|s| Model::arg(s, 2).list().to_vec()) else { continue };
-        for r in &representations {
-            let Some(r) = model.get(r) else { continue };
-            // 축선, 외곽 상자 표현은 건너뛴다.
-            if matches!(Model::arg(r, 1), Value::Text(n) if n != "Body" && n != "Facetation") {
-                continue;
-            }
-            for item in Model::arg(r, 3).list().to_vec() {
-                model.item(&item, m, 0);
-            }
+    products
+}
+
+fn body(model: &mut Model, place: &Value, shape: &Value) {
+    let m = model.placement(place, 0);
+    let Some(representations) = model.get(shape).map(|s| Model::arg(s, 2).list().to_vec()) else { return };
+    for r in &representations {
+        let Some(r) = model.get(r) else { continue };
+        // 축선, 외곽 상자 표현은 건너뛴다.
+        if matches!(Model::arg(r, 1), Value::Text(n) if n != "Body" && n != "Facetation") {
+            continue;
         }
+        for item in Model::arg(r, 3).list().to_vec() {
+            model.item(&item, m, 0);
+        }
+    }
+}
+
+fn open(text: &str) -> Result<Model, String> {
+    if !text.trim_start().starts_with("ISO-10303-21") {
+        return Err(tr("Not an IFC file", "IFC 파일이 아닙니다").into());
+    }
+    Ok(Model { entities: entities(text), out: vec![] })
+}
+
+/// 모든 객체의 형상을 mm 단위 삼각형으로 읽는다.
+pub fn parse(text: &str) -> Result<Vec<[DVec3; 3]>, String> {
+    let mut model = open(text)?;
+    for (_, place, shape) in products(&model) {
+        body(&mut model, &place, &shape);
     }
     if model.out.is_empty() {
         return Err(tr("No supported geometry in the file", "읽을 수 있는 형상이 없습니다").into());
     }
     let scale = model.scale();
     Ok(model.out.into_iter().map(|t| t.map(|p| p * scale)).collect())
+}
+
+/// 비교에 쓰는 객체 하나
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Object {
+    pub guid: String,
+    pub class: String,
+    pub name: String,
+    pub type_name: String,
+    pub properties: std::collections::BTreeMap<String, String>,
+    pub mesh: Vec<[DVec3; 3]>,
+}
+
+/// \X2\....\X0\ 로 적은 유니코드를 되돌린다.
+fn decode(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("\\X2\\") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 4..];
+        let end = tail.find("\\X0\\").unwrap_or(tail.len());
+        let units: Vec<u16> =
+            tail.as_bytes()[..end].chunks(4).filter_map(|c| u16::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect();
+        out.push_str(&String::from_utf16_lossy(&units));
+        rest = tail.get(end + 4..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out.replace("\\\\", "\\")
+}
+
+fn shown(v: &Value) -> String {
+    match v {
+        Value::Text(t) => decode(t),
+        Value::Number(n) => format!("{}", (n * 1000.0).round() / 1000.0),
+        Value::Enum(e) => e.clone(),
+        Value::List(l) => l.iter().map(shown).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    }
+}
+
+/// 객체별 GlobalId, 분류, 유형, 속성, 형상(mm)
+pub fn parse_objects(text: &str) -> Result<Vec<Object>, String> {
+    let mut model = open(text)?;
+    let scale = model.scale();
+    // 객체 번호 -> 속성, 유형 이름
+    let mut properties: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+    let mut types: HashMap<u64, String> = HashMap::new();
+    let references = |v: &Value| v.list().iter().filter_map(|r| if let Value::Ref(id) = r { Some(*id) } else { None }).collect::<Vec<_>>();
+    let mut relations: Vec<(&u64, &Entity)> = model.entities.iter().filter(|(_, e)| e.kind.starts_with("IFCREL")).collect();
+    relations.sort_by_key(|r| *r.0);
+    for (_, e) in relations {
+        match e.kind.as_str() {
+            "IFCRELDEFINESBYPROPERTIES" => {
+                let Some(set) = model.get(Model::arg(e, 5)).filter(|s| s.kind == "IFCPROPERTYSET") else { continue };
+                let set_name = shown(Model::arg(set, 2));
+                let values: Vec<(String, String)> = Model::arg(set, 4)
+                    .list()
+                    .iter()
+                    .filter_map(|p| model.get(p))
+                    .filter(|p| p.kind == "IFCPROPERTYSINGLEVALUE")
+                    .map(|p| (format!("{set_name}.{}", shown(Model::arg(p, 0))), shown(Model::arg(p, 2))))
+                    .collect();
+                for id in references(Model::arg(e, 4)) {
+                    properties.entry(id).or_default().extend(values.clone());
+                }
+            }
+            "IFCRELDEFINESBYTYPE" => {
+                let name = model.get(Model::arg(e, 5)).map(|t| shown(Model::arg(t, 2))).unwrap_or_default();
+                for id in references(Model::arg(e, 4)) {
+                    types.insert(id, name.clone());
+                }
+            }
+            "IFCRELCONTAINEDINSPATIALSTRUCTURE" => {
+                let name = model.get(Model::arg(e, 5)).map(|t| shown(Model::arg(t, 2))).unwrap_or_default();
+                for id in references(Model::arg(e, 4)) {
+                    properties.entry(id).or_default().push(("Level".into(), name.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (id, place, shape) in products(&model) {
+        body(&mut model, &place, &shape);
+        let mesh = std::mem::take(&mut model.out).into_iter().map(|t| t.map(|p| p * scale)).collect();
+        let Some(e) = model.entities.get(&id) else { continue };
+        let name = shown(Model::arg(e, 2));
+        let object_type = shown(Model::arg(e, 4));
+        let type_name = match types.get(&id) {
+            Some(t) if !t.is_empty() => t.clone(),
+            // "패밀리 : 유형" 이름이면 패밀리까지 유형으로 본다.
+            _ if !object_type.is_empty() && name.ends_with(&format!(": {object_type}")) => name.clone(),
+            _ => object_type,
+        };
+        out.push(Object {
+            guid: shown(Model::arg(e, 0)),
+            class: e.kind.clone(),
+            name,
+            type_name,
+            properties: properties.remove(&id).unwrap_or_default().into_iter().collect(),
+            mesh,
+        });
+    }
+    if out.is_empty() {
+        return Err(tr("No supported objects in the file", "읽을 수 있는 객체가 없습니다").into());
+    }
+    Ok(out)
 }
 
 /// 각진 모서리와 열린 모서리

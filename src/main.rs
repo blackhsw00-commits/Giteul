@@ -7,6 +7,8 @@ mod bcf_ui;
 mod clash_ui;
 mod clip;
 mod commands;
+mod compare;
+mod compare_ui;
 mod curve;
 mod cut;
 mod depend;
@@ -511,6 +513,7 @@ struct App {
     clash: clash_ui::Panel,
     quality: quality_ui::Panel,
     issues: bcf_ui::Panel,
+    compare: compare_ui::Panel,
     viewpoints: viewpoint::Panel,
     sets: sets::Panel,
     walk: walk::Walk,
@@ -657,6 +660,7 @@ impl App {
             clash: Default::default(),
             quality: Default::default(),
             issues: Default::default(),
+            compare: Default::default(),
             viewpoints: Default::default(),
             sets: Default::default(),
             walk: Default::default(),
@@ -3152,7 +3156,7 @@ impl App {
                 unseen.extend(gone);
                 Some(paint)
             }
-            None => self.clash.paint(),
+            None => self.clash.paint().or_else(|| self.compare.paint()),
         };
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
             rect,
@@ -3162,6 +3166,7 @@ impl App {
             self.issues.view_rect = Some(crop);
         }
         if !flat {
+            self.compare.overlay(ui, crop, &cam);
             self.redline_overlay(ui, crop, &response);
         }
         match settings.section_box {
@@ -3403,6 +3408,9 @@ impl App {
                     }
                     if theme::tool(ui, self.issues.open, tr("Issues", "이슈")).clicked() {
                         self.issues.open = !self.issues.open;
+                    }
+                    if theme::tool(ui, self.compare.open, tr("Compare", "비교")).clicked() {
+                        self.compare.open = !self.compare.open;
                     }
                     if theme::tool(ui, self.viewpoints.open, tr("Viewpoints", "뷰포인트")).clicked() {
                         self.viewpoints.open = !self.viewpoints.open;
@@ -4661,6 +4669,7 @@ impl eframe::App for App {
             self.clash_window(&ctx);
             self.quality_window(&ctx);
             self.issue_window(&ctx);
+            self.compare_window(&ctx);
             self.viewpoint_window(&ctx);
             self.sets_window(&ctx);
             self.timeliner_window(&ctx);
