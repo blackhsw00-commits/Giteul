@@ -328,6 +328,9 @@ pub struct Project {
     pub attached: std::collections::BTreeMap<u64, u64>,
     #[serde(default)]
     pub regions: Vec<Region>,
+    /// 결합을 막은 벽 끝 (벽 id, 0=시작 1=끝)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub unjoined: std::collections::BTreeSet<(u64, u8)>,
     /// 요소의 마크·주석
     #[serde(default)]
     pub remarks: std::collections::BTreeMap<u64, Remark>,
@@ -911,7 +914,103 @@ impl WallShape {
     }
 }
 
+/// 다른 벽이 관통해서 비워야 하는 구간. a, b는 구간 양 끝의 [왼쪽, 오른쪽].
+#[derive(Debug, Clone, Copy)]
+pub struct Gap {
+    pub from: f64,
+    pub to: f64,
+    pub a: [DVec2; 2],
+    pub b: [DVec2; 2],
+    pub z0: f64,
+    pub z1: f64,
+}
+
 impl Project {
+    /// 결합 우선순위: 구조층(없으면 전체)이 두꺼운 벽이 앞서고, 같으면 먼저 만든 벽이 앞선다.
+    pub fn join_priority(&self, wall: u64) -> (u64, std::cmp::Reverse<u64>) {
+        let core = self.element(wall).and_then(|e| self.ty(e.type_id)).map_or(0.0, |t| {
+            let structure: f64 = t.layers.iter().filter(|l| l.function == 0).map(|l| l.thickness).sum();
+            if t.layers.is_empty() { t.thickness } else { structure }
+        });
+        ((core * 1000.0) as u64, std::cmp::Reverse(wall))
+    }
+
+    /// 벽 끝의 결합 허용 여부를 바꾼다.
+    pub fn set_joinable(&mut self, wall: u64, end: u8, allow: bool) {
+        if self.pinned.contains(&wall) {
+            return;
+        }
+        if allow {
+            self.unjoined.remove(&(wall, end));
+        } else {
+            self.unjoined.insert((wall, end));
+        }
+    }
+
+    /// 우선순위가 높은 직선 벽이 가운데를 가로지르는 구간 (십자 교차).
+    pub fn wall_gaps(&self, id: u64) -> Vec<Gap> {
+        let straight = |e: &Element| {
+            let curve = self.centerline(e).filter(|(c, _)| !c.is_arc())?;
+            (self.ty(e.type_id)?.family != CURTAIN).then_some(curve)
+        };
+        let Some(e) = self.element(id) else { return vec![] };
+        let (Some((mine, half)), Some((z0, z1))) = (straight(e), self.wall_z(id)) else { return vec![] };
+        let (dir, length) = (mine.tangent(0.0), mine.length());
+        let normal = dir.perp() * half;
+        let mut out = Vec::new();
+        for o in &self.elements {
+            if o.id == id || !matches!(o.kind, Kind::Wall { .. }) || self.join_priority(o.id) <= self.join_priority(id) {
+                continue;
+            }
+            let (Some((other, ohalf)), Some((oz0, oz1))) = (straight(o), self.wall_z(o.id)) else { continue };
+            let odir = other.tangent(0.0);
+            let (olength, sine) = (other.length(), dir.perp_dot(odir));
+            if sine.abs() < 0.1 || oz1.min(z1) - oz0.max(z0) <= 0.5 {
+                continue;
+            }
+            let t = (other.a - mine.a).perp_dot(odir) / sine;
+            let u = (other.a - mine.a).perp_dot(dir) / sine;
+            // 끝이 닿는 경우(L·T)는 벽 끝 결합에서 처리한다.
+            if t <= ohalf + 1.0 || t >= length - ohalf - 1.0 || u <= half + 1.0 || u >= olength - half - 1.0 {
+                continue;
+            }
+            let face = |side: f64| other.a + odir.perp() * ohalf * side;
+            let cut = |offset: DVec2| {
+                let hit = |side: f64| (line_intersection(mine.a + offset, dir, face(side), odir).unwrap_or(mine.a) - mine.a).dot(dir);
+                (hit(1.0).min(hit(-1.0)), hit(1.0).max(hit(-1.0)))
+            };
+            let (left, right) = (cut(normal), cut(-normal));
+            let section = |l: f64, r: f64| [mine.a + normal + dir * (l - normal.dot(dir)), mine.a - normal + dir * (r + normal.dot(dir))];
+            let from = ((left.0 + right.0) / 2.0).clamp(0.0, length);
+            let to = ((left.1 + right.1) / 2.0).clamp(0.0, length);
+            out.push(Gap { from, to, a: section(left.0, right.0), b: section(left.1, right.1), z0: oz0, z1: oz1 });
+        }
+        out.sort_by(|a, b| a.from.total_cmp(&b.from));
+        out
+    }
+
+    /// 높이 z의 평면에서 벽이 이어지는 구간들. 각 구간은 [왼쪽, 오른쪽] 단면의 나열이다.
+    pub fn wall_runs(&self, id: u64, shape: &WallShape, z: f64) -> Vec<Vec<[DVec2; 2]>> {
+        let mut runs = Vec::new();
+        let mut run = Vec::new();
+        let mut at = 0.0;
+        let stations = shape.curve.stations();
+        for gap in self.wall_gaps(id).into_iter().filter(|g| g.z0 <= z && z <= g.z1) {
+            if gap.from < at {
+                continue;
+            }
+            run.extend(stations.iter().filter(|s| **s >= at && **s < gap.from).map(|s| shape.cross_section(*s)));
+            run.push(gap.a);
+            runs.push(std::mem::take(&mut run));
+            run.push(gap.b);
+            at = gap.to;
+        }
+        run.extend(stations.iter().filter(|s| **s >= at && (at == 0.0 || **s > at)).map(|s| shape.cross_section(*s)));
+        runs.push(run);
+        runs.retain(|r| r.len() > 1);
+        runs
+    }
+
     pub fn new() -> Self {
         let mut p = Project {
             format: "giteul-project".into(),
@@ -940,6 +1039,7 @@ impl Project {
             attached: Default::default(),
             plan_views: vec![],
             regions: vec![],
+            unjoined: Default::default(),
             remarks: Default::default(),
             hidden_categories: vec![],
         };
@@ -1388,6 +1488,9 @@ impl Project {
             let out = away(&curve, !is_end);
             let endpoint = if is_end { b } else { a };
             let corner = |side: f64| endpoint + out.perp() * half * side;
+            if self.unjoined.contains(&(id, is_end as u8)) {
+                continue;
+            }
             let mut meets = Vec::new();
             let mut tee = None;
             for o in &self.elements {
@@ -1396,16 +1499,63 @@ impl Project {
                     continue;
                 }
                 if oa.distance(joint) < JOIN_TOL {
-                    meets.push((o, true));
+                    if !self.unjoined.contains(&(o.id, 0)) {
+                        meets.push((o, true));
+                    }
                 } else if ob.distance(joint) < JOIN_TOL {
-                    meets.push((o, false));
+                    if !self.unjoined.contains(&(o.id, 1)) {
+                        meets.push((o, false));
+                    }
                 } else if (Curve { a: oa, b: ob, bulge: obulge }).project(joint).1 < JOIN_TOL {
                     tee = Some(o);
                 }
             }
+            // 셋 이상이 만나면 주 벽 두 개를 잇고 나머지는 그 면에 맞댄다.
+            let mut butt = Vec::new();
+            if meets.len() > 1 {
+                let mut ends: Vec<(u64, DVec2)> = vec![(id, out)];
+                ends.extend(meets.iter().filter_map(|&(o, at_start)| Some((o.id, away(&self.centerline(o)?.0, at_start)))));
+                let score = |x: usize, y: usize| {
+                    let (p, q) = (self.join_priority(ends[x].0), self.join_priority(ends[y].0));
+                    // 일직선으로 이어지는 쌍을 먼저, 그다음 우선순위가 높은 쌍
+                    (ends[x].1.dot(ends[y].1) < -0.999, p.max(q), p.min(q))
+                };
+                let pairs = (0..ends.len()).flat_map(|x| (x + 1..ends.len()).map(move |y| (x, y)));
+                if let Some((x, y)) = pairs.max_by_key(|&(x, y)| score(x, y)) {
+                    let primary = [ends[x].0, ends[y].0];
+                    if primary.contains(&id) {
+                        meets.retain(|(o, _)| primary.contains(&o.id));
+                    } else {
+                        butt = meets.iter().filter(|(o, _)| primary.contains(&o.id)).copied().collect();
+                        meets.clear();
+                        tee = None;
+                    }
+                }
+            }
             // result[0] = out 기준 왼쪽, result[1] = 오른쪽
             let mut result = None;
-            if meets.len() == 1 {
+            if !butt.is_empty() {
+                // 내 쪽을 향한 주 벽 면에서 가장 뒤로 물러난 곳까지
+                let limit = 6.0 * half;
+                let cut = |side: f64| {
+                    let hits = butt.iter().filter_map(|&(o, at_start)| {
+                        let (other, ohalf) = self.centerline(o)?;
+                        let odir = away(&other, at_start);
+                        let oend = if at_start { other.a } else { other.b };
+                        let mut on = odir.perp();
+                        if on.dot(out) < 0.0 {
+                            on = -on;
+                        }
+                        let hit = line_intersection(corner(side), out, oend + on * ohalf, odir)?;
+                        let back = (hit - corner(side)).dot(out);
+                        (on.dot(out) > 1e-3 && back.abs() < limit + ohalf * 6.0).then_some((back, hit))
+                    });
+                    hits.max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
+                };
+                if let (Some(l), Some(r)) = (cut(1.0), cut(-1.0)) {
+                    result = Some([l, r]);
+                }
+            } else if meets.len() == 1 {
                 let (o, at_start) = meets[0];
                 if let Some((other, ohalf)) = self.centerline(o) {
                     let odir = away(&other, at_start);
@@ -1480,7 +1630,9 @@ impl Project {
         let along = along.clamp(width / 2.0, s.length - width / 2.0);
         let overlaps =
             self.openings(wall).iter().any(|o| o.4 != ignore && along - width / 2.0 < o.1 - 0.5 && along + width / 2.0 > o.0 + 0.5);
-        (!overlaps).then_some(along)
+        // 다른 벽이 관통하는 곳에는 놓지 않는다.
+        let crossed = self.wall_gaps(wall).iter().any(|g| along - width / 2.0 < g.to - 0.5 && along + width / 2.0 > g.from + 0.5);
+        (!overlaps && !crossed).then_some(along)
     }
 
     /// 화면에 그릴 모든 3D 형상
@@ -1494,12 +1646,22 @@ impl Project {
                 Kind::Wall { .. } => {
                     let (Some(s), Some((z0, z1))) = (self.wall_shape(e.id), self.wall_z(e.id)) else { continue };
                     let openings = self.openings(e.id);
+                    let gaps = self.wall_gaps(e.id);
                     let mut cuts = s.curve.stations();
+                    cuts.extend(gaps.iter().flat_map(|g| [g.from, g.to]));
                     cuts.extend(openings.iter().flat_map(|o| [o.0.clamp(0.0, s.length), o.1.clamp(0.0, s.length)]));
                     cuts.sort_by(f64::total_cmp);
                     cuts.dedup_by(|a, b| (*a - *b).abs() <= 0.5);
                     for w in cuts.windows(2) {
-                        let (from, to) = (s.cross_section(w[0]), s.cross_section(w[1]));
+                        let section = |at: f64| {
+                            let exact = gaps.iter().find_map(|g| match () {
+                                _ if (g.from - at).abs() <= 0.5 => Some(g.a),
+                                _ if (g.to - at).abs() <= 0.5 => Some(g.b),
+                                _ => None,
+                            });
+                            exact.unwrap_or_else(|| s.cross_section(at))
+                        };
+                        let (from, to) = (section(w[0]), section(w[1]));
                         let normals = s.curve.is_arc().then(|| {
                             let n = |at: f64| {
                                 let n = s.normal(at);
@@ -1531,10 +1693,12 @@ impl Project {
                             }
                         };
                         let middle = (w[0] + w[1]) / 2.0;
-                        match openings.iter().find(|o| o.0 < middle && middle < o.1) {
-                            Some(&(_, _, low, high, _)) => {
-                                push(z0, low);
-                                push(high, z1);
+                        let hole = openings.iter().find(|o| o.0 < middle && middle < o.1).map(|o| (o.2, o.3));
+                        let hole = hole.or_else(|| gaps.iter().find(|g| g.from < middle && middle < g.to).map(|g| (g.z0, g.z1)));
+                        match hole {
+                            Some((low, high)) => {
+                                push(z0, low.min(z1));
+                                push(high.max(z0), z1);
                             }
                             None => push(z0, z1),
                         }
@@ -2005,6 +2169,7 @@ impl Project {
         }
         self.groups.retain(|g| g.len() > 1);
         self.remarks.retain(|id, _| elements.iter().any(|e| e.id == *id));
+        self.unjoined.retain(|(wall, _)| elements.iter().any(|e| e.id == *wall));
         self.attached.retain(|wall, roof| elements.iter().any(|e| e.id == *wall) && elements.iter().any(|e| e.id == *roof));
     }
 
@@ -2141,17 +2306,24 @@ impl Project {
             return Ok(());
         }
         let new_b = a + (b - a).normalize_or_zero() * length;
-        for e in &mut self.elements {
-            if self.pinned.contains(&e.id) {
-                continue;
-            }
-            if let Kind::Wall { a, b: wb, .. } = &mut e.kind {
-                if a.distance(b) < JOIN_TOL {
-                    *a = new_b;
+        let joined: Vec<(u64, DVec2, DVec2, f64)> = self
+            .elements
+            .iter()
+            .filter(|e| !self.pinned.contains(&e.id))
+            .filter_map(|e| match e.kind {
+                Kind::Wall { a, b: wb, bulge, .. } if a.distance(b) < JOIN_TOL || wb.distance(b) < JOIN_TOL => {
+                    let moved = |p: DVec2| if p.distance(b) < JOIN_TOL { new_b } else { p };
+                    Some((e.id, moved(a), moved(wb), bulge))
                 }
-                if wb.distance(b) < JOIN_TOL {
-                    *wb = new_b;
-                }
+                _ => None,
+            })
+            .collect();
+        for (other, na, nb, bulge) in joined {
+            // 직선 벽은 문·창이 제자리를 지키고, 벽 밖으로 나가면 지워진다.
+            if bulge == 0.0 {
+                self.set_ends(other, na, nb);
+            } else if let Some(Kind::Wall { a, b, .. }) = self.element_mut(other).map(|e| &mut e.kind) {
+                (*a, *b) = (na, nb);
             }
         }
         Ok(())
@@ -2822,5 +2994,68 @@ mod tests {
         p.delete(&[walls[0], sheet]);
         p.purge_unused();
         p.validate().unwrap();
+    }
+
+    fn footprint_area(p: &Project, id: u64) -> f64 {
+        polygon_area(&p.wall_shape(id).unwrap().footprint()).abs()
+    }
+
+    #[test]
+    fn three_and_four_wall_joints_do_not_overlap() {
+        // T: 세 벽의 끝이 한 점에서 만난다. 일직선 두 벽이 이어지고 나머지가 맞댄다.
+        let mut p = Project::new();
+        let left = wall(&mut p, v(-3000.0, 0.0), v(0.0, 0.0));
+        let right = wall(&mut p, v(0.0, 0.0), v(3000.0, 0.0));
+        let stem = wall(&mut p, v(0.0, 0.0), v(0.0, 3000.0));
+        assert!((footprint_area(&p, left) - 3000.0 * 200.0).abs() < 1.0);
+        assert!((footprint_area(&p, stem) - 2900.0 * 200.0).abs() < 1.0);
+        // 십자: 네 번째 벽도 주 벽의 면에서 멈춘다.
+        let down = wall(&mut p, v(0.0, -3000.0), v(0.0, 0.0));
+        for id in [stem, down] {
+            assert!((footprint_area(&p, id) - 2900.0 * 200.0).abs() < 1.0);
+        }
+        assert!((footprint_area(&p, right) - 3000.0 * 200.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn crossing_walls_are_cut_and_thicker_one_wins() {
+        let mut p = Project::new();
+        let thin = wall(&mut p, v(-3000.0, 0.0), v(3000.0, 0.0));
+        let thick = wall(&mut p, v(0.0, -3000.0), v(0.0, 3000.0));
+        let wider = p.types_of(Category::Wall).nth(2).unwrap().id;
+        p.element_mut(thick).unwrap().type_id = wider;
+        assert!(p.wall_gaps(thick).is_empty());
+        let gap = p.wall_gaps(thin)[0];
+        assert!((gap.from - 2850.0).abs() < 1e-6 && (gap.to - 3150.0).abs() < 1e-6);
+        assert!((volume(&p, thin) - 5700.0 * 200.0 * 3000.0).abs() < 1.0);
+        assert!((volume(&p, thick) - 6000.0 * 300.0 * 3000.0).abs() < 1.0);
+        let shape = p.wall_shape(thin).unwrap();
+        assert_eq!(p.wall_runs(thin, &shape, 1200.0).len(), 2);
+        assert!(p.fit_opening(thin, 3000.0, 900.0, 0).is_none());
+    }
+
+    #[test]
+    fn disallowed_join_stays_square() {
+        let mut p = Project::new();
+        let a = wall(&mut p, v(0.0, 0.0), v(4000.0, 0.0));
+        let b = wall(&mut p, v(4000.0, 0.0), v(4000.0, 3000.0));
+        assert!((p.wall_shape(a).unwrap().end[0].x - 3900.0).abs() < 1e-6);
+        p.set_joinable(a, 1, false);
+        for id in [a, b] {
+            let s = p.wall_shape(id).unwrap();
+            assert!(((s.start[0] - s.start[1]).dot(s.tangent(0.0))).abs() < 1e-6);
+            assert!(((s.end[0] - s.end[1]).dot(s.tangent(s.length))).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn shortening_a_wall_removes_openings_left_outside() {
+        let mut p = Project::new();
+        let w = wall(&mut p, v(0.0, 0.0), v(6000.0, 0.0));
+        let t = type_id(&p, Category::Door);
+        let near = p.add(t, Kind::Opening { host: w, along: 1000.0, sill: 0.0, flip: false, hand: false });
+        let far = p.add(t, Kind::Opening { host: w, along: 5000.0, sill: 0.0, flip: false, hand: false });
+        p.set_wall_length(w, 3000.0).unwrap();
+        assert!(p.element(near).is_some() && p.element(far).is_none());
     }
 }

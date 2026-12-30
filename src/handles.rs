@@ -56,6 +56,12 @@ impl Project {
         let Some(Kind::Wall { a, b, bulge, .. }) = self.element_mut(id).map(|e| &mut e.kind) else { return };
         std::mem::swap(a, b);
         *bulge = -*bulge;
+        let ends = [self.unjoined.remove(&(id, 0)), self.unjoined.remove(&(id, 1))];
+        for (end, blocked) in [(1, ends[0]), (0, ends[1])] {
+            if blocked {
+                self.unjoined.insert((id, end));
+            }
+        }
         for e in &mut self.elements {
             if let Kind::Opening { host, along, flip, hand, .. } = &mut e.kind {
                 if *host == id {
@@ -97,6 +103,28 @@ impl Project {
                     };
                     changes.push((other, other_end, to));
                     changes.push((id, end, to));
+                }
+            }
+        }
+        // 옮기는 벽의 가운데에 맞닿은 벽은 자기 방향을 지키며 따라간다.
+        for &(other, c, d, other_base) in walls.iter().filter(|w| !moved.contains(&w.0) && !self.pinned.contains(&w.0)) {
+            let direction = (d - c).normalize_or_zero();
+            for (end, corner) in [c, d].into_iter().enumerate() {
+                let host = walls.iter().find(|w| {
+                    let (a, b) = (w.1, w.2);
+                    let along = (b - a).normalize_or_zero();
+                    let t = (corner - a).dot(along);
+                    moved.contains(&w.0)
+                        && w.3 == other_base
+                        && (corner - a).perp_dot(along).abs() < 1.0
+                        && t > 1.0
+                        && t < a.distance(b) - 1.0
+                });
+                let Some(&(_, a, b, _)) = host else { continue };
+                let along = (b - a).normalize_or_zero();
+                let cross = direction.perp_dot(along);
+                if cross.abs() > 1e-3 {
+                    changes.push((other, end, corner + direction * (offset.perp_dot(along) / cross)));
                 }
             }
         }

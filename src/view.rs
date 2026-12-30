@@ -484,10 +484,23 @@ pub fn build_scene(
         let edge =
             if selection.contains(&e.id) { if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] } } else { ink };
         let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
-        let f = w.footprint();
-        for i in 0..f.len() {
-            let (a, b) = (f[i], f[(i + 1) % f.len()]);
-            scene.lines.extend([at(a, z0), at(b, z0), at(a, z1), at(b, z1)]);
+        for z in [z0, z1] {
+            let runs = project.wall_runs(e.id, &w, z);
+            if runs.len() == 1 {
+                let f = w.footprint();
+                for i in 0..f.len() {
+                    scene.lines.extend([at(f[i], z), at(f[(i + 1) % f.len()], z)]);
+                }
+                continue;
+            }
+            // 관통 부분에는 선을 긋지 않는다.
+            for (i, run) in runs.iter().enumerate() {
+                for side in 0..2 {
+                    scene.lines.extend(run.windows(2).flat_map(|p| [at(p[0][side], z), at(p[1][side], z)]));
+                }
+                let ends = [(i == 0).then(|| run[0]), (i + 1 == runs.len()).then(|| run[run.len() - 1])];
+                scene.lines.extend(ends.into_iter().flatten().flat_map(|[l, r]| [at(l, z), at(r, z)]));
+            }
         }
         for c in w.start.into_iter().chain(w.end) {
             scene.lines.extend([at(c, z0), at(c, z1)]);

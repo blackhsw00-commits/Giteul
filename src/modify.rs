@@ -279,6 +279,9 @@ impl Project {
             (*a, *bulge) = (x, second);
         }
         self.elements.push(wall);
+        if self.unjoined.remove(&(id, 1)) {
+            self.unjoined.insert((new, 1));
+        }
         for e in &mut self.elements {
             if let Kind::Opening { host, along, .. } = &mut e.kind {
                 if *host == id && *along > s {

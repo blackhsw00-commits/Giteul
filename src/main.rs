@@ -2140,17 +2140,20 @@ impl App {
             }
             let Some(s) = self.project.wall_shape(e.id) else { continue };
             let fill = if selected(e.id) { Color32::from_rgb(52, 96, 150) } else { Color32::from_gray(96) };
-            let sections: Vec<[DVec2; 2]> = s.curve.stations().into_iter().map(|d| s.cross_section(d)).collect();
-            for w in sections.windows(2) {
-                painter.add(Shape::convex_polygon(vec![at(w[0][1]), at(w[1][1]), at(w[1][0]), at(w[0][0])], fill, Stroke::NONE));
-            }
-            for side in 0..2 {
-                painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5, color(e.id))));
-            }
-            // 복합 구조의 층 경계
-            for share in self.project.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
-                let line = sections.iter().map(|c| at(c[0].lerp(c[1], share))).collect();
-                painter.add(Shape::line(line, Stroke::new(0.75, color(e.id))));
+            // 다른 벽이 관통하는 곳에서 끊어 그린다.
+            let cut_z = self.project.elevation(level) + self.project.plan_settings(level, variant).cut;
+            for sections in self.project.wall_runs(e.id, &s, cut_z) {
+                for w in sections.windows(2) {
+                    painter.add(Shape::convex_polygon(vec![at(w[0][1]), at(w[1][1]), at(w[1][0]), at(w[0][0])], fill, Stroke::NONE));
+                }
+                for side in 0..2 {
+                    painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5, color(e.id))));
+                }
+                // 복합 구조의 층 경계
+                for share in self.project.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
+                    let line = sections.iter().map(|c| at(c[0].lerp(c[1], share))).collect();
+                    painter.add(Shape::line(line, Stroke::new(0.75, color(e.id))));
+                }
             }
             // 다른 벽과 결합되지 않은 끝에만 마감선을 그린다.
             let Kind::Wall { a: ea, b: eb, .. } = e.kind else { continue };
@@ -3507,6 +3510,14 @@ impl App {
             }
             self.edit(|p| p.replace_element(e));
             self.identity_data(ui, id);
+            if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {
+                for (end, label) in [(0, tr("Join at start", "시작점 결합")), (1, tr("Join at end", "끝점 결합"))] {
+                    let mut allow = !self.project.unjoined.contains(&(id, end));
+                    if ui.checkbox(&mut allow, label).changed() {
+                        self.edit(|p| p.set_joinable(id, end, allow));
+                    }
+                }
+            }
             if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {
                 if self.project.attached.contains_key(&id) {
                     if ui.button(tr("Detach Top", "상단 분리")).clicked() {

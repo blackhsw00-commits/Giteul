@@ -67,12 +67,13 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                 let (Some(s), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) else { continue };
                 let holes: f64 =
                     p.openings(e.id).iter().map(|(from, to, low, high, _)| (to - from) * (high.min(z1) - low.max(z0)).max(0.0)).sum();
+                let crossed: f64 = p.wall_gaps(e.id).iter().map(|g| (g.to - g.from) * (g.z1.min(z1) - g.z0.max(z0)).max(0.0)).sum();
                 row.push(level(*base));
                 add(&mut row, s.length);
                 // 길이는 mm 정수로 표시한다.
                 *row.last_mut().unwrap() = mm(s.length);
                 row.push(mm(z1 - z0));
-                add(&mut row, (s.length * (z1 - z0) + p.gable_area(e.id) - holes) / 1e6);
+                add(&mut row, (s.length * (z1 - z0) + p.gable_area(e.id) - holes - crossed) / 1e6);
                 add(&mut row, volume(e.id));
             }
             Kind::Opening { host, sill, .. } => {

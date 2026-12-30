@@ -105,18 +105,15 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     for e in &p.elements {
         if let (Some(w), Some((z0, z1))) = (p.wall_shape(e.id), p.wall_z(e.id)) {
             if z0 <= cut_z && z1 > z + 1.0 {
-                out.push(Prim::Polygon(w.footprint(), Some(0.75)));
+                for run in p.wall_runs(e.id, &w, cut_z) {
+                    let ring = run.iter().map(|c| c[1]).chain(run.iter().rev().map(|c| c[0])).collect();
+                    out.push(Prim::Polygon(ring, Some(0.75)));
+                }
                 for at in p.ty(e.type_id).map_or_else(Vec::new, |t| t.layer_lines()) {
-                    let line: Vec<DVec2> = w
-                        .curve
-                        .stations()
-                        .into_iter()
-                        .map(|d| {
-                            let [a, b] = w.cross_section(d);
-                            a.lerp(b, at)
-                        })
-                        .collect();
-                    out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
+                    for run in p.wall_runs(e.id, &w, cut_z) {
+                        let line: Vec<DVec2> = run.iter().map(|[a, b]| a.lerp(*b, at)).collect();
+                        out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
+                    }
                 }
                 for (from, to, low, _, _) in p.openings(e.id) {
                     if low <= cut_z {
