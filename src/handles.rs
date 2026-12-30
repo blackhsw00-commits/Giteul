@@ -29,6 +29,26 @@ impl Project {
         else { self.set_ends(id, a, b); }
     }
 
+    /// 벽의 안팎을 뒤집는다 (레빗의 Space). 위치선은 그대로 두고 문·창은 제자리에 남는다.
+    pub fn flip_wall(&mut self, id: u64) {
+        if self.pinned.contains(&id) {
+            return;
+        }
+        let Some(length) = self.wall_shape(id).map(|s| s.length) else { return };
+        let Some(Kind::Wall { a, b, bulge, .. }) = self.element_mut(id).map(|e| &mut e.kind) else { return };
+        std::mem::swap(a, b);
+        *bulge = -*bulge;
+        for e in &mut self.elements {
+            if let Kind::Opening { host, along, flip, hand, .. } = &mut e.kind {
+                if *host == id {
+                    *along = length - *along;
+                    *flip = !*flip;
+                    *hand = !*hand;
+                }
+            }
+        }
+    }
+
     /// 이동. 옮기는 벽의 끝에 붙어 있던 다른 직선 벽은 따라 늘어난다(레빗의 결합 유지).
     pub fn move_joined(&mut self, ids: &[u64], offset: DVec2) {
         let moved = self.movable(ids);
@@ -181,6 +201,17 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flipping_a_wall_keeps_openings_in_place() {
+        use super::*;
+        let mut p = crate::sample_project();
+        let (opening, host, along) = p.elements.iter().find_map(|e| match e.kind { Kind::Opening { host, along, .. } => Some((e.id, host, along)), _ => None }).unwrap();
+        let before = p.wall_shape(host).unwrap().point(along);
+        p.flip_wall(host);
+        let Some(Kind::Opening { along, .. }) = p.element(opening).map(|e| &e.kind) else { panic!() };
+        assert!(p.wall_shape(host).unwrap().point(*along).distance(before) < 1.0);
+    }
+
     #[test]
     fn floor_edges_follow_moved_walls() {
         use super::*;

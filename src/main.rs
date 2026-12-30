@@ -206,7 +206,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style) }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -707,6 +707,14 @@ impl App {
                 }
             }
             Action::SelectionBox => self.selection_box(),
+            Action::ViewStyle(style) => {
+                // 평면은 표시 스타일이 하나뿐이다.
+                if let Some(key) = self.view_key().filter(|_| !matches!(self.view, ViewId::Plan(..))) {
+                    let mut view = self.project.view_settings.get(&key).copied().unwrap_or_default();
+                    view.style = style;
+                    self.edit(|p| p.view_settings.insert(key, view));
+                }
+            }
             // 방향키: 100mm씩, Shift는 1000mm씩
             Action::Nudge(x, y, big) => {
                 if self.tool == Tool::Select && matches!(self.view, ViewId::Plan(..)) && !self.selection.is_empty() {
@@ -1525,6 +1533,7 @@ impl App {
                                 match p.element_mut(id).map(|e| &mut e.kind) {
                                     Some(Kind::Opening { flip, .. }) => *flip = !*flip,
                                     Some(Kind::Component { angle, .. } | Kind::Column { angle, .. }) => *angle = (*angle + std::f64::consts::FRAC_PI_2) % std::f64::consts::TAU,
+                                    Some(Kind::Wall { .. }) => p.flip_wall(id),
                                     _ => {}
                                 }
                             }
@@ -1586,6 +1595,9 @@ impl App {
                                 "LL" => Some(Action::AddLevel),
                                 "ZF" | "ZE" => Some(Action::Fit),
                                 "ZR" => Some(Action::ZoomRegion),
+                                "WF" => Some(Action::ViewStyle(Style::Wireframe)),
+                                "HL" => Some(Action::ViewStyle(Style::HiddenLine)),
+                                "SD" => Some(Action::ViewStyle(Style::Shaded)),
                                 "BX" => Some(Action::SelectionBox),
                                 "RR" => Some(Action::Render),
                                 "SA" => Some(Action::SelectAll),
@@ -1596,7 +1608,7 @@ impl App {
                                 "PU" => Some(Action::Purge),
                                 "RP" => Some(Action::SetTool(Tool::RefPlane)),
                                 "EL" => Some(Action::SetTool(Tool::Spot)),
-                                "KS" | "OP" => Some(Action::Options),
+                                "KS" | "OP" | "UN" => Some(Action::Options),
                                 _ => None,
                             });
                         }
@@ -2072,7 +2084,9 @@ impl App {
                 pts.push(at(c));
                 let from = *self.points.last().unwrap();
                 let length = from.distance(c);
+                let d = c - from;
                 let text = if self.typed.is_empty() { model::format_length(length) } else { format!("{}_", self.typed) };
+                let text = if length > 1.0 { format!("{text}  ∠{:.0}°", d.y.atan2(d.x).to_degrees().abs()) } else { text };
                 painter.text(at((from + c) / 2.0) - Vec2::new(0.0, 8.0), Align2::CENTER_BOTTOM, text, FontId::proportional(14.0), BLUE);
             }
             painter.add(Shape::line(pts, Stroke::new(1.5, BLUE)));
