@@ -1910,6 +1910,7 @@ impl App {
                     }
                 }
                 response.context_menu(|ui| self.context_actions(ui));
+                let flipped = self.flip_handle(ui, &painter, rect, &cam, &response);
                 let holding = self.end_handles(ui, &painter, rect, &cam, &response);
                 let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
                 if self.zoom_region {
@@ -1972,7 +1973,7 @@ impl App {
                         self.box_start = None;
                     }
                 }
-                if response.clicked() {
+                if response.clicked() && !flipped {
                     self.dim_edit = None;
                     let found = raw.and_then(|p| self.under_cursor(level, p, tol));
                     let members = found.map(|id| self.project.expand(&[id]));
@@ -2054,8 +2055,12 @@ impl App {
                         painter.text(c + Vec2::new(12.0, 12.0), Align2::LEFT_TOP, label, FontId::proportional(12.0), BLUE);
                     }
                 }
-                if response.secondary_clicked() {
-                    self.apply(Action::Cancel);
+                if self.points.is_empty() {
+                    if response.secondary_clicked() {
+                        self.apply(Action::Cancel);
+                    }
+                } else {
+                    response.context_menu(|ui| self.drawing_actions(ui));
                 }
             }
         }
@@ -3343,8 +3348,12 @@ impl eframe::App for App {
             ui.horizontal_wrapped(|ui| {
                 let mut close = None;
                 for v in self.tabs.clone() {
-                    if theme::tool(ui, self.view == v, &self.view_name(v)).clicked() {
+                    let tab = theme::tool(ui, self.view == v, &self.view_name(v));
+                    if tab.clicked() {
                         actions.push(Action::OpenView(v));
+                    }
+                    if self.tabs.len() > 1 && tab.middle_clicked() {
+                        close = Some(v);
                     }
                     if self.tabs.len() > 1 && ui.add(egui::Button::new("×").frame_when_inactive(false)).clicked() {
                         close = Some(v);

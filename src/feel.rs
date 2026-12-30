@@ -261,6 +261,66 @@ impl App {
         }
     }
 
+    /// 선택한 직선 벽 바깥쪽의 뒤집기 아이콘. 눌렀으면 true.
+    pub(crate) fn flip_handle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, response: &egui::Response) -> bool {
+        let [id] = self.selection[..] else { return false };
+        if self.project.pinned.contains(&id) || !matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {
+            return false;
+        }
+        let Some(s) = self.project.wall_shape(id) else { return false };
+        let middle = s.length / 2.0;
+        // 그리는 방향의 왼쪽이 외부. 임시 치수와 겹치지 않게 1/4 지점에 둔다.
+        let at = cam.to_screen(rect, s.point(s.length / 4.0));
+        let ahead = cam.to_screen(rect, s.point(s.length / 4.0 + middle.min(100.0)));
+        let along = (ahead - at).normalized();
+        let outward = Vec2::new(along.y, -along.x);
+        let at = at + outward * 22.0;
+        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(at) < 11.0) && response.contains_pointer();
+        let color = if over { HOVER } else { Color32::from_rgb(10, 132, 255) };
+        painter.circle_filled(at, 10.0, Color32::from_rgb(44, 44, 46));
+        // 마주 보는 두 화살표
+        for side in [-1.0_f32, 1.0] {
+            let base = at + along * side * 3.0;
+            let tip = base + outward * side * 6.0;
+            let tail = base - outward * side * 6.0;
+            painter.line_segment([tail, tip], Stroke::new(1.5, color));
+            painter.line_segment([tip, tip - outward * side * 4.0 + along * 2.5], Stroke::new(1.5, color));
+            painter.line_segment([tip, tip - outward * side * 4.0 - along * 2.5], Stroke::new(1.5, color));
+        }
+        if over {
+            ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+            tooltip(painter, at, tr("Flip wall (Space)", "벽 뒤집기 (Space)").to_string());
+        }
+        if over && response.clicked() {
+            self.edit(|p| p.flip_wall(id));
+            return true;
+        }
+        false
+    }
+
+    /// 그리는 중의 우클릭 메뉴
+    pub(crate) fn drawing_actions(&mut self, ui: &mut egui::Ui) {
+        use crate::{Action, Tool};
+        ui.set_min_width(200.0);
+        let item = |ui: &mut egui::Ui, label: &str, key: &str| {
+            let clicked = ui.add(egui::Button::new(label).shortcut_text(key)).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        if item(ui, tr("Undo Last Point", "마지막 점 취소"), "Backspace") {
+            self.points.pop();
+            self.typed.clear();
+        }
+        if matches!(self.tool, Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad | Tool::FilledRegion | Tool::Cloud | Tool::Railing | Tool::Measure) && item(ui, tr("Finish", "완료"), "Enter") {
+            self.apply(Action::Finish);
+        }
+        if item(ui, tr("Cancel", "취소"), "Esc") {
+            self.apply(Action::Cancel);
+        }
+    }
+
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {
         if copy {
             self.selection = self.edit(|p| {
