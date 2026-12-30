@@ -65,6 +65,52 @@ pub struct Param {
     pub name: String,
     pub value: f64,
     pub formula: String,
+    /// 값의 단위. 저장 값은 mm, mm², mm³이다.
+    #[serde(default, skip_serializing_if = "ParamKind::is_length")]
+    pub kind: ParamKind,
+    /// 배치한 객체마다 값을 바꿀 수 있는 매개변수
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instance: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum ParamKind {
+    #[default]
+    Length,
+    Area,
+    Volume,
+    Number,
+}
+
+impl ParamKind {
+    pub const ALL: [ParamKind; 4] = [ParamKind::Length, ParamKind::Area, ParamKind::Volume, ParamKind::Number];
+    fn is_length(&self) -> bool {
+        *self == ParamKind::Length
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ParamKind::Length => tr("Length", "길이"),
+            ParamKind::Area => tr("Area", "면적"),
+            ParamKind::Volume => tr("Volume", "체적"),
+            ParamKind::Number => tr("Number", "숫자"),
+        }
+    }
+    pub fn unit(self) -> &'static str {
+        match self {
+            ParamKind::Length => "mm",
+            ParamKind::Area => "m²",
+            ParamKind::Volume => "m³",
+            ParamKind::Number => "",
+        }
+    }
+    /// 저장 값 = 화면 값 x scale
+    pub fn scale(self) -> f64 {
+        match self {
+            ParamKind::Area => 1e6,
+            ParamKind::Volume => 1e9,
+            _ => 1.0,
+        }
+    }
 }
 
 /// 참조 평면. axis 0=X(좌우), 1=Y(앞뒤), 2=Z(높이). expr은 원점에서의 거리 수식.
@@ -204,8 +250,15 @@ pub fn sphere() -> Vec<[f64; 2]> {
         .collect()
 }
 
+fn no_id(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TypeDef {
+    /// 이름을 바꿔도 배치한 객체가 유형을 잃지 않게 하는 번호. 0이면 아직 없음.
+    #[serde(default, skip_serializing_if = "no_id")]
+    pub id: u64,
     pub name: String,
     pub values: Vec<(String, f64)>,
 }
@@ -527,31 +580,76 @@ pub fn evaluate(text: &str, lookup: &mut dyn FnMut(&str) -> Result<f64, String>)
     if p.peek().is_some() {
         return Err(tr("Formula error", "수식 오류").into());
     }
-    if !v.is_finite() || v.abs() > 1e7 {
+    if !v.is_finite() || v.abs() > 1e16 {
         return Err(tr("Value out of range", "값의 범위를 벗어났습니다").into());
     }
     Ok(v)
 }
 
 impl Family {
-    fn resolve(&self, name: &str, ty: Option<&TypeDef>, stack: &mut Vec<String>) -> Result<f64, String> {
+    /// done에는 계산을 마친 값을 넣어, 서로 여러 번 참조하는 수식도 한 번씩만 계산한다.
+    fn resolve(&self, name: &str, ty: Option<&TypeDef>, stack: &mut Vec<String>, done: &mut HashMap<String, f64>) -> Result<f64, String> {
+        if let Some(v) = done.get(name) {
+            return Ok(*v);
+        }
         let p =
             self.params.iter().find(|p| p.name == name).ok_or_else(|| trf!("Parameter '{name}' not found", "파라미터 '{name}' 없음"))?;
-        if p.formula.trim().is_empty() {
-            return Ok(ty.and_then(|t| t.values.iter().find(|v| v.0 == name)).map_or(p.value, |v| v.1));
-        }
-        if stack.iter().any(|n| n == name) {
-            return Err(trf!("Formula of '{name}' refers to itself", "'{name}' 수식이 자기 자신을 참조합니다"));
-        }
-        stack.push(name.to_string());
-        let v = evaluate(&p.formula, &mut |n| self.resolve(n, ty, stack));
-        stack.pop();
-        v
+        let v = if p.formula.trim().is_empty() {
+            ty.and_then(|t| t.values.iter().find(|v| v.0 == name)).map_or(p.value, |v| v.1)
+        } else {
+            if stack.iter().any(|n| n == name) {
+                return Err(trf!("Formula of '{name}' refers to itself", "'{name}' 수식이 자기 자신을 참조합니다"));
+            }
+            if stack.len() >= 200 {
+                return Err(tr("Formula chain is too long", "수식의 연결이 너무 깁니다").into());
+            }
+            stack.push(name.to_string());
+            let v = evaluate(&p.formula, &mut |n| self.resolve(n, ty, stack, done));
+            stack.pop();
+            v?
+        };
+        done.insert(name.to_string(), v);
+        Ok(v)
     }
 
     /// 유형의 모든 파라미터 값
     pub fn values(&self, ty: Option<&TypeDef>) -> Result<HashMap<String, f64>, String> {
-        self.params.iter().map(|p| Ok((p.name.clone(), self.resolve(&p.name, ty, &mut Vec::new())?))).collect()
+        let mut done = HashMap::new();
+        for p in &self.params {
+            self.resolve(&p.name, ty, &mut Vec::new(), &mut done)?;
+        }
+        Ok(done)
+    }
+
+    /// 유형 값 위에 객체별 값을 덮어쓴다. 인스턴스 매개변수만 받는다.
+    pub fn with_instance(&self, ty: Option<&TypeDef>, values: &std::collections::BTreeMap<String, f64>) -> TypeDef {
+        let mut out = ty.cloned().unwrap_or(TypeDef { id: 0, name: String::new(), values: vec![] });
+        for (name, value) in values {
+            if !self.is_instance(name) {
+                continue;
+            }
+            match out.values.iter_mut().find(|v| v.0 == *name) {
+                Some(v) => v.1 = *value,
+                None => out.values.push((name.clone(), *value)),
+            }
+        }
+        out
+    }
+
+    /// 객체별로 바꿀 수 있는지. 문·창의 폭과 높이는 벽 개구부와 맞아야 하므로 유형 값만 쓴다.
+    pub fn is_instance(&self, name: &str) -> bool {
+        let opening = self.category != FamilyCategory::Component && ["Width", "Height", "폭", "높이"].contains(&name);
+        !opening && self.params.iter().any(|p| p.name == name && p.instance && p.formula.trim().is_empty())
+    }
+
+    /// 번호가 없는 유형에 번호를 붙인다.
+    pub fn ensure_type_ids(&mut self) {
+        for i in 0..self.types.len() {
+            if self.types[i].id == 0 {
+                self.next_id += 1;
+                self.types[i].id = self.next_id;
+            }
+        }
     }
 
     pub fn plane_positions(&self, ty: Option<&TypeDef>) -> Result<HashMap<u64, f64>, String> {
@@ -563,6 +661,9 @@ impl Family {
                     values.get(n).copied().ok_or_else(|| trf!("Parameter '{n}' not found", "파라미터 '{n}' 없음"))
                 })
                 .map_err(|e| format!("{}: {e}", pl.name))?;
+                if v.abs() > 1e7 {
+                    return Err(format!("{}: {}", pl.name, tr("Value out of range", "값의 범위를 벗어났습니다")));
+                }
                 Ok((pl.id, v))
             })
             .collect()
@@ -603,6 +704,7 @@ impl Family {
                 b.max[i] = a.max(c);
             }
             if (0..3).any(|i| b.max[i] - b.min[i] < 0.5) {
+                warnings.push(trf!("{}: thickness is zero, so it was left out", "{}: 두께가 0이라 생략했습니다", s.name));
                 continue;
             }
             b.frame = [b.min, b.max];
@@ -663,6 +765,11 @@ impl Family {
         self.next_id
     }
 
+    /// 겹치지 않는 평면 이름
+    pub fn free_plane_name(&self) -> String {
+        (self.planes.len() + 1..).map(|n| format!("Plane {n}")).find(|n| self.planes.iter().all(|p| p.name != *n)).unwrap_or_default()
+    }
+
     pub fn add_plane(&mut self, axis: usize, name: &str, expr: &str) -> u64 {
         let id = self.take_id();
         self.planes.push(Plane { id, axis, name: name.into(), expr: expr.into() });
@@ -692,7 +799,9 @@ impl Family {
 
     /// 사용 중인 평면은 지우지 않는다.
     pub fn plane_in_use(&self, id: u64) -> bool {
-        self.solids.iter().any(|s| s.min.contains(&id) || s.max.contains(&id))
+        self.solids
+            .iter()
+            .any(|s| s.min.contains(&id) || s.max.contains(&id) || s.section.as_ref().is_some_and(|x| x.locks.iter().any(|l| l.2 == id)))
     }
 
     fn empty(name: &str, category: FamilyCategory) -> Self {
@@ -710,7 +819,7 @@ impl Family {
     }
 
     fn param(&mut self, name: &str, value: f64) {
-        self.params.push(Param { name: name.into(), value, formula: String::new() });
+        self.params.push(Param { name: name.into(), value, formula: String::new(), kind: ParamKind::Length, instance: false });
     }
 
     /// 분류별 기본 틀
@@ -737,8 +846,8 @@ impl Family {
                     f.add_solid(&format!("Leg {}", i + 1), lx, ly, (floor, under), false, Material::Metal);
                 }
                 f.types = vec![
-                    TypeDef { name: "1200 x 700".into(), values: vec![("Width".into(), 1200.0), ("Depth".into(), 700.0)] },
-                    TypeDef { name: "1800 x 900".into(), values: vec![("Width".into(), 1800.0), ("Depth".into(), 900.0)] },
+                    TypeDef { id: 0, name: "1200 x 700".into(), values: vec![("Width".into(), 1200.0), ("Depth".into(), 700.0)] },
+                    TypeDef { id: 0, name: "1800 x 900".into(), values: vec![("Width".into(), 1800.0), ("Depth".into(), 900.0)] },
                 ];
                 f
             }
@@ -769,7 +878,11 @@ impl Family {
                 let sizes: &[(f64, f64)] = if door { &[(900.0, 2100.0), (1000.0, 2300.0)] } else { &[(1500.0, 1200.0), (2400.0, 1500.0)] };
                 f.types = sizes
                     .iter()
-                    .map(|(w, h)| TypeDef { name: format!("{w:.0} x {h:.0}"), values: vec![("Width".into(), *w), ("Height".into(), *h)] })
+                    .map(|(w, h)| TypeDef {
+                        id: 0,
+                        name: format!("{w:.0} x {h:.0}"),
+                        values: vec![("Width".into(), *w), ("Height".into(), *h)],
+                    })
                     .collect();
                 f
             }
@@ -1039,7 +1152,7 @@ mod tests {
         let y = f.add_symmetric(1, "Size");
         let z = (f.add_plane(2, "Bottom", "0"), f.add_plane(2, "Top", "100"));
         f.add_solid("Slab", x, y, z, false, Material::Wood);
-        f.types = vec![TypeDef { name: "A".into(), values: vec![] }];
+        f.types = vec![TypeDef { id: 0, name: "A".into(), values: vec![] }];
         (f, x, y, z)
     }
 
@@ -1103,5 +1216,109 @@ mod tests {
         bow.profile = vec![[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]];
         f.solids[0].section = Some(bow);
         assert!(f.validate().is_err());
+    }
+
+    #[test]
+    fn formulas_handle_units_cycles_and_errors() {
+        let mut f = Family::template(FamilyCategory::Component);
+        let mut add = |name: &str, formula: &str, kind| {
+            f.params.push(Param { name: name.into(), value: 0.0, formula: formula.into(), kind, instance: false });
+        };
+        add("Top", "Width*Depth", ParamKind::Area);
+        add("Body", "Top*Height", ParamKind::Volume);
+        let v = f.values(None).unwrap();
+        assert_eq!(v["Top"], 1200.0 * 700.0);
+        assert_eq!(v["Body"], 1200.0 * 700.0 * 750.0);
+        // 간접 순환, 0으로 나누기, 없는 이름
+        f.params.push(Param { name: "A".into(), value: 0.0, formula: "B+1".into(), kind: ParamKind::Length, instance: false });
+        f.params.push(Param { name: "B".into(), value: 0.0, formula: "A+1".into(), kind: ParamKind::Length, instance: false });
+        assert!(f.values(None).unwrap_err().contains("itself") || f.values(None).unwrap_err().contains("자기"));
+        f.params.truncate(f.params.len() - 2);
+        for bad in ["1/(Width-Width)", "Nothing+1", "(1+2", "1e3"] {
+            f.params.last_mut().unwrap().formula = bad.into();
+            assert!(f.values(None).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn long_formula_chains_are_evaluated_once() {
+        let mut f = Family::template(FamilyCategory::Component);
+        let mut last = "Width".to_string();
+        for i in 0..60 {
+            let name = format!("p{i}");
+            let formula = format!("({last}+{last})/2");
+            f.params.push(Param { name: name.clone(), value: 0.0, formula, kind: ParamKind::Length, instance: false });
+            last = name;
+        }
+        assert_eq!(f.values(None).unwrap()["p59"], 1200.0);
+    }
+
+    #[test]
+    fn instance_values_change_one_element_only_and_survive_reload() {
+        use crate::model::{Kind, Project};
+        let mut f = Family::template(FamilyCategory::Component);
+        f.params.iter_mut().find(|p| p.name == "Width").unwrap().instance = true;
+        for t in &mut f.types {
+            t.values.retain(|v| v.0 != "Width");
+        }
+        f.ensure_type_ids();
+        let mut p = Project::new();
+        let t = p.load_family(&f).unwrap();
+        let level = p.levels[0].id;
+        let at = |x: f64| Kind::Component { level, offset: 0.0, position: DVec2::new(x, 0.0), angle: 0.0 };
+        let (a, b) = (p.add(t, at(0.0)), p.add(t, at(10000.0)));
+        let width = |p: &Project, id: u64| {
+            let x: Vec<f64> = p.prisms().iter().filter(|s| s.owner == id).flat_map(|s| s.poly.iter().map(|q| q.x)).collect();
+            x.iter().fold(f64::MIN, |m, v| m.max(*v)) - x.iter().fold(f64::MAX, |m, v| m.min(*v))
+        };
+        p.set_instance_value(a, "Width", Some(2000.0)).unwrap();
+        assert_eq!((width(&p, a), width(&p, b)), (2000.0, 1200.0));
+        assert!(p.set_instance_value(a, "Depth", Some(900.0)).is_err());
+        assert!(p.set_instance_value(a, "Width", Some(f64::NAN)).is_err());
+        let copy = p.duplicate(&[a])[0];
+        assert_eq!(width(&p, copy), 2000.0);
+        p.load_family(&f).unwrap();
+        assert_eq!(width(&p, a), 2000.0);
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+        p.set_instance_value(a, "Width", None).unwrap();
+        assert_eq!(width(&p, a), 1200.0);
+        p.delete(&[copy]);
+        assert!(p.instance_values.is_empty());
+    }
+
+    #[test]
+    fn renamed_types_keep_their_elements() {
+        use crate::model::Project;
+        let mut f = Family::template(FamilyCategory::Component);
+        f.ensure_type_ids();
+        let mut p = Project::new();
+        p.load_family(&f).unwrap();
+        let second = p.types.iter().find(|t| t.name == "1800 x 900").unwrap().id;
+        f.types[1].name = "Big".into();
+        p.load_family(&f).unwrap();
+        assert_eq!(p.ty(second).unwrap().name, "Big");
+        // 번호가 없던 예전 패밀리에서 이름을 바꿔도 유지된다.
+        let mut old = Family::template(FamilyCategory::Door);
+        let mut p = Project::new();
+        p.load_family(&old).unwrap();
+        let first = p.types.iter().find(|t| t.source != 0 && t.name == "900 x 2100").unwrap().id;
+        old.ensure_type_ids();
+        old.types[0].name = "Narrow".into();
+        p.load_family(&old).unwrap();
+        assert_eq!(p.ty(first).unwrap().name, "Narrow");
+    }
+
+    #[test]
+    fn editor_history_undoes_and_redoes_family_changes() {
+        let mut f = Family::template(FamilyCategory::Component);
+        let start = f.clone();
+        let mut history = crate::model::History::<Family>::default();
+        history.run(&mut f, |f| f.planes[1].expr = "Width".into());
+        let end = f.clone();
+        history.undo(&mut f);
+        assert_eq!(f, start);
+        history.redo(&mut f);
+        assert_eq!(f, end);
     }
 }

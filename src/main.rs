@@ -3450,6 +3450,43 @@ impl App {
         chosen
     }
 
+    fn instance_parameters(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some((family, def)) = self.project.element(id).and_then(|e| self.project.ty(e.type_id)).and_then(|t| {
+            let family = &self.project.families.iter().find(|f| f.id == t.source)?.family;
+            Some((family, family.types.iter().find(|d| d.name == t.name)))
+        }) else {
+            return;
+        };
+        let own = self.project.instance_values.get(&id).cloned().unwrap_or_default();
+        let values = family.values(Some(&family.with_instance(def, &own))).unwrap_or_default();
+        let rows: Vec<(String, f64, family::ParamKind, bool)> = family
+            .params
+            .iter()
+            .filter(|p| family.is_instance(&p.name))
+            .map(|p| (p.name.clone(), values.get(&p.name).copied().unwrap_or(p.value), p.kind, own.contains_key(&p.name)))
+            .collect();
+        let mut change = None;
+        for (name, value, kind, changed) in rows {
+            ui.horizontal(|ui| {
+                ui.label(&name);
+                let mut shown = value / kind.scale();
+                let speed = if kind.scale() > 1.0 { 0.05 } else { 5.0 };
+                let field = egui::DragValue::new(&mut shown).speed(speed).range(0.0..=100000.0).suffix(format!(" {}", kind.unit()));
+                if ui.add(field.update_while_editing(false)).changed() {
+                    change = Some((name.clone(), Some(shown * kind.scale())));
+                }
+                if changed && ui.small_button(tr("Reset", "유형 값")).clicked() {
+                    change = Some((name.clone(), None));
+                }
+            });
+        }
+        if let Some((name, value)) = change {
+            if let Err(e) = self.edit(|p| p.set_instance_value(id, &name, value)) {
+                self.message = e;
+            }
+        }
+    }
+
     fn properties(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr("Properties", "특성"));
         if self.tool == Tool::Sculpt {
@@ -3751,6 +3788,7 @@ impl App {
                 }
             }
             self.edit(|p| p.replace_element(e));
+            self.instance_parameters(ui, id);
             self.slope_and_panels(ui, id);
             self.identity_data(ui, id);
             if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {

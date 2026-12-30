@@ -245,7 +245,8 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(category: FamilyCategory) -> Self {
-        let family = Family::template(category);
+        let mut family = Family::template(category);
+        family.ensure_type_ids();
         Self {
             saved: family.clone(),
             family,
@@ -261,7 +262,8 @@ impl Editor {
     }
 
     /// 프로젝트에 들어 있는 패밀리를 편집한다.
-    pub fn edit(family: Family) -> Self {
+    pub fn edit(mut family: Family) -> Self {
+        family.ensure_type_ids();
         let category = family.category;
         Self { saved: family.clone(), family, ..Self::new(category) }
     }
@@ -310,7 +312,8 @@ impl Editor {
         }
     }
 
-    fn replace(&mut self, family: Family, path: Option<PathBuf>) {
+    fn replace(&mut self, mut family: Family, path: Option<PathBuf>) {
+        family.ensure_type_ids();
         self.saved = family.clone();
         self.family = family;
         self.path = path;
@@ -412,7 +415,7 @@ impl Editor {
                 });
             });
         egui::Panel::left("family_side")
-            .default_size(370.0)
+            .default_size(450.0)
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(16)))
             .show(ui, |ui| {
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
@@ -444,12 +447,14 @@ impl Editor {
                         ui.selectable_value(&mut self.current, i, &t.name);
                     }
                 });
-            if ui.button(tr("Add", "추가")).clicked() {
-                let mut t = f.types.get(self.current).cloned().unwrap_or(TypeDef { name: "Type".into(), values: vec![] });
+            if ui.button(tr("Duplicate", "복제")).clicked() {
+                let mut t = f.types.get(self.current).cloned().unwrap_or(TypeDef { id: 0, name: "Type".into(), values: vec![] });
                 while f.types.iter().any(|o| o.name == t.name) {
                     t.name += " 2";
                 }
+                t.id = 0;
                 f.types.push(t);
+                f.ensure_type_ids();
                 self.current = f.types.len() - 1;
             }
             if f.types.len() > 1 && ui.button(tr("Delete", "삭제")).clicked() {
@@ -472,17 +477,22 @@ impl Editor {
         ui.strong(tr("Parameters (mm)", "파라미터 (mm)"));
         let values = f.values(f.types.get(self.current)).unwrap_or_default();
         let mut remove = None;
-        egui::Grid::new("params").num_columns(4).striped(true).show(ui, |ui| {
+        egui::Grid::new("params").num_columns(6).striped(true).show(ui, |ui| {
             ui.label(tr("Name", "이름"));
             ui.label(tr("Value", "값"));
             ui.label(tr("Formula", "수식"));
+            ui.label(tr("Unit", "단위"));
+            ui.label(tr("Inst.", "객체별"));
             ui.end_row();
             for i in 0..f.params.len() {
                 let p = f.params[i].clone();
                 ui.label(&p.name);
                 if p.formula.trim().is_empty() {
-                    let mut v = values.get(&p.name).copied().unwrap_or(p.value);
-                    if ui.add(egui::DragValue::new(&mut v).speed(5.0).range(0.0..=100000.0).update_while_editing(false)).changed() {
+                    let scale = p.kind.scale();
+                    let mut shown = values.get(&p.name).copied().unwrap_or(p.value) / scale;
+                    let speed = if scale > 1.0 { 0.05 } else { 5.0 };
+                    if ui.add(egui::DragValue::new(&mut shown).speed(speed).range(0.0..=100000.0).update_while_editing(false)).changed() {
+                        let v = shown * scale;
                         match f.types.get_mut(self.current) {
                             Some(t) => match t.values.iter_mut().find(|x| x.0 == p.name) {
                                 Some(x) => x.1 = v,
@@ -492,9 +502,17 @@ impl Editor {
                         }
                     }
                 } else {
-                    ui.label(values.get(&p.name).map_or(tr("Error", "오류").into(), |v| format!("{v:.0}")));
+                    let digits = if p.kind.scale() > 1.0 { 2 } else { 0 };
+                    let shown = values.get(&p.name).map(|v| format!("{:.digits$}", v / p.kind.scale()));
+                    ui.label(shown.unwrap_or_else(|| tr("Error", "오류").into()));
                 }
-                ui.add(egui::TextEdit::singleline(&mut f.params[i].formula).desired_width(110.0));
+                ui.add(egui::TextEdit::singleline(&mut f.params[i].formula).desired_width(90.0));
+                egui::ComboBox::from_id_salt(("kind", i)).width(56.0).selected_text(p.kind.label()).show_ui(ui, |ui| {
+                    for k in ParamKind::ALL {
+                        ui.selectable_value(&mut f.params[i].kind, k, k.label());
+                    }
+                });
+                ui.add_enabled(p.formula.trim().is_empty(), egui::Checkbox::without_text(&mut f.params[i].instance));
                 if ui.small_button("×").clicked() {
                     remove = Some(i);
                 }
@@ -515,7 +533,7 @@ impl Editor {
                 && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                 && !f.params.iter().any(|p| p.name == name);
             if ui.add_enabled(valid, egui::Button::new(tr("Add", "추가"))).clicked() {
-                f.params.push(Param { name, value: 100.0, formula: String::new() });
+                f.params.push(Param { name, value: 100.0, formula: String::new(), kind: ParamKind::Length, instance: false });
                 self.new_param.clear();
             }
         });
@@ -554,7 +572,7 @@ impl Editor {
                     }
                 });
                 if ui.button(tr("Add Plane", "평면 추가")).clicked() {
-                    let n = format!("Plane {}", f.planes.len() + 1);
+                    let n = f.free_plane_name();
                     f.add_plane(self.new_plane_axis, &n, "0");
                 }
             });

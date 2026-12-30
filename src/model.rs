@@ -316,6 +316,9 @@ pub struct Project {
     pub elements: Vec<Element>,
     #[serde(default)]
     pub families: Vec<LoadedFamily>,
+    /// 객체 -> 인스턴스 매개변수 값
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub instance_values: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>,
     #[serde(default)]
     pub terrain: Option<Terrain>,
     #[serde(default)]
@@ -1207,6 +1210,7 @@ impl Project {
             grids: vec![],
             elements: vec![],
             families: vec![],
+            instance_values: Default::default(),
             terrain: None,
             sections: vec![],
             dimensions: vec![],
@@ -2261,12 +2265,56 @@ impl Project {
         out
     }
 
+    /// 객체에 적용할 유형 값. 인스턴스 값 때문에 형상을 만들 수 없으면 유형 값을 쓴다.
+    fn blocks_of(&self, owner: u64, loaded: &LoadedFamily, t: &FamilyType) -> Vec<crate::family::Block> {
+        let family = &loaded.family;
+        let def = family.types.iter().find(|d| d.name == t.name);
+        if let Some(values) = self.instance_values.get(&owner) {
+            if let Ok(blocks) = family.blocks(Some(&family.with_instance(def, values))) {
+                if !blocks.is_empty() {
+                    return blocks;
+                }
+            }
+        }
+        family.blocks(def).unwrap_or_default()
+    }
+
+    /// 객체의 인스턴스 값을 정한다. None이면 유형 값으로 되돌린다.
+    pub fn set_instance_value(&mut self, id: u64, name: &str, value: Option<f64>) -> Result<(), String> {
+        let loaded = self
+            .element(id)
+            .filter(|_| !self.pinned.contains(&id))
+            .and_then(|e| self.ty(e.type_id))
+            .and_then(|t| Some((self.families.iter().find(|f| f.id == t.source)?, t.name.clone())));
+        let Some((loaded, type_name)) = loaded else {
+            return Err(tr("This element has no editable parameter", "바꿀 수 있는 매개변수가 없는 객체입니다").into());
+        };
+        let family = &loaded.family;
+        if !family.is_instance(name) || value.is_some_and(|v| !v.is_finite()) {
+            return Err(tr("This element has no editable parameter", "바꿀 수 있는 매개변수가 없는 객체입니다").into());
+        }
+        let mut values = self.instance_values.get(&id).cloned().unwrap_or_default();
+        match value {
+            Some(v) => values.insert(name.to_string(), v),
+            None => values.remove(name),
+        };
+        let def = family.types.iter().find(|d| d.name == type_name);
+        if family.blocks(Some(&family.with_instance(def, &values)))?.is_empty() {
+            return Err(tr("The value leaves no geometry", "이 값으로는 형상이 없어집니다").into());
+        }
+        if values.is_empty() {
+            self.instance_values.remove(&id);
+        } else {
+            self.instance_values.insert(id, values);
+        }
+        Ok(())
+    }
+
     fn family_prisms(&self, owner: u64, t: &FamilyType, origin: DVec2, x: DVec2, y: DVec2, z: f64) -> Vec<Prism> {
         let Some(loaded) = self.families.iter().find(|f| f.id == t.source) else { return vec![] };
-        let def = loaded.family.types.iter().find(|d| d.name == t.name);
         let at = |px: f64, py: f64| origin + x * px + y * py;
         let mut out = Vec::new();
-        for b in loaded.family.blocks(def).unwrap_or_default() {
+        for b in self.blocks_of(owner, loaded, t) {
             let base = |poly| Prism { material: Some(b.material), ..Prism::new(owner, t.category, poly, z + b.min[2], z + b.max[2]) };
             let size = [0, 1, 2].map(|i| b.max[i] - b.min[i]);
             let chamfer = b.chamfer.min(size[0].min(size[1]).min(size[2]) / 2.0 - 0.5).max(0.0);
@@ -2455,6 +2503,17 @@ impl Project {
             Some(i) => self.families[i].id,
             None => self.take_id(),
         };
+        // 이름만 바뀐 유형: 새 이름 -> 옛 이름
+        let renamed: Vec<(String, String)> = old.map_or_else(Vec::new, |i| {
+            let mut was = self.families[i].family.clone();
+            was.ensure_type_ids();
+            family
+                .types
+                .iter()
+                .filter(|d| d.id != 0)
+                .filter_map(|d| was.types.iter().find(|o| o.id == d.id && o.name != d.name).map(|o| (d.name.clone(), o.name.clone())))
+                .collect()
+        });
         match old {
             Some(i) => self.families[i].family = family.clone(),
             None => self.families.push(LoadedFamily { id: fid, family: family.clone() }),
@@ -2464,7 +2523,8 @@ impl Project {
         let mut ids = Vec::new();
         for def in &family.types {
             let v = family.values(Some(def))?;
-            let id = match previous.iter().find(|t| t.name == def.name) {
+            let before = renamed.iter().find(|r| r.0 == def.name).map_or(def.name.as_str(), |r| r.1.as_str());
+            let id = match previous.iter().find(|t| t.name == before) {
                 Some(t) => t.id,
                 None => self.take_id(),
             };
@@ -2501,6 +2561,8 @@ impl Project {
     pub fn delete(&mut self, ids: &[u64]) {
         let ids = &self.movable(ids)[..];
         self.elements.retain(|e| !ids.contains(&e.id) && !matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)));
+        let kept = &self.elements;
+        self.instance_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.grids.retain(|g| !ids.contains(&g.id));
         self.sections.retain(|s| !ids.contains(&s.id));
         self.dimensions.retain(|d| !ids.contains(&d.id));
@@ -2631,6 +2693,9 @@ impl Project {
                 if let Some(n) = map.get(host) {
                     *host = *n;
                 }
+            }
+            if let Some(values) = self.instance_values.get(&e.id).cloned() {
+                self.instance_values.insert(map[&e.id], values);
             }
             e.id = map[&e.id];
             self.elements.push(e);
@@ -2807,6 +2872,9 @@ impl Project {
             if t.source != 0 && !self.families.iter().any(|f| f.id == t.source) {
                 out.push(trf!("Type {id}: family is missing", "유형 {id}: 패밀리가 없습니다"));
             }
+        }
+        if self.instance_values.values().flat_map(|v| v.values()).any(|v| !number(*v)) {
+            out.push(tr("Invalid instance parameter", "인스턴스 매개변수 값 오류").into());
         }
         for f in &self.families {
             if f.family.planes.iter().any(|p| p.axis > 2) {
