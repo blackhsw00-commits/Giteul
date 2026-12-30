@@ -55,7 +55,11 @@ impl App {
         views.extend(self.project.sections.iter().map(|x| SheetView::Section(x.id)));
         ui.horizontal(|ui| {
             ui.label(tr("Number", "번호"));
-            ui.text_edit_singleline(&mut s.number);
+            let sheets = &self.project.sheets;
+            let taken = |number: &str| sheets.iter().any(|o| o.id != id && o.number == number);
+            if let Some(number) = crate::feel::name_field(ui, ("sheet", id), &s.number, taken) {
+                s.number = number;
+            }
         });
         ui.horizontal(|ui| {
             ui.label(tr("Name", "이름"));
@@ -154,7 +158,56 @@ impl App {
                 sheet::Prim::Text(p, h, t) => { painter.text(at(*p), Align2::CENTER_CENTER, t, FontId::proportional((h * zoom * 1.3).max(6.0) as f32), Color32::BLACK); }
             }
         }
-        if response.drag_started() {
+        let under = |q: Pos2| {
+            let p = back(q);
+            boxes.iter().position(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)
+        };
+        let target = |i: usize| s.viewports.get(i).map(|v| match v.view {
+            SheetView::Plan(level) => ViewId::Plan(level, 0),
+            SheetView::Elevation(i) => ViewId::Elevation(i),
+            SheetView::Section(id) => ViewId::Section(id),
+        });
+        // 뷰포트를 두 번 클릭하면 그 뷰를 열고, 오른쪽 클릭하면 메뉴를 띄운다.
+        if response.double_clicked() {
+            if let Some(view) = response.interact_pointer_pos().and_then(under).and_then(target) {
+                self.open_view(view);
+                return;
+            }
+        }
+        let menu = ui.scope_id().with("viewport menu");
+        if response.secondary_clicked() {
+            let hit = response.interact_pointer_pos().and_then(under);
+            ui.data_mut(|d| d.insert_temp(menu, hit));
+        }
+        let mut chosen = None;
+        response.context_menu(|ui| {
+            let Some(i) = ui.data(|d| d.get_temp::<Option<usize>>(menu)).flatten() else { ui.close(); return };
+            if ui.button(tr("Open View", "뷰 열기")).clicked() {
+                chosen = Some((i, false));
+                ui.close();
+            }
+            if ui.button(tr("Remove from Sheet", "시트에서 제거")).clicked() {
+                chosen = Some((i, true));
+                ui.close();
+            }
+        });
+        match chosen {
+            Some((i, false)) => {
+                if let Some(view) = target(i) {
+                    self.open_view(view);
+                    return;
+                }
+            }
+            Some((i, true)) => self.edit(|p| {
+                if let Some(o) = p.sheets.iter_mut().find(|o| o.id == id) {
+                    if i < o.viewports.len() {
+                        o.viewports.remove(i);
+                    }
+                }
+            }),
+            None => {}
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
             self.dragged = ui.input(|i| i.pointer.press_origin()).map(back)
                 .and_then(|p| boxes.iter().position(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
         }
