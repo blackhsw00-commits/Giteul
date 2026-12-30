@@ -2287,7 +2287,12 @@ impl Project {
                     None => flat(&[[b.min[0], b.min[1]], [b.max[0], b.min[1]], [b.max[0], b.max[1]], [b.min[0], b.max[1]]]),
                 };
                 let holes: Vec<Vec<DVec2>> = b.cuts.iter().map(|c| flat(c)).collect();
-                for piece in crate::cut::difference(&subject, &holes) {
+                // 자를 수 없으면 원래 모양을 둔다. 사유는 패밀리 편집기에서 알린다.
+                let pieces = crate::cut::difference(&subject, &holes).unwrap_or_else(|_| {
+                    let posts = vec![true; subject.len()];
+                    vec![crate::cut::Piece { ring: subject.clone(), seams: vec![], posts }]
+                });
+                for piece in pieces {
                     let ring = piece.ring.iter().map(|p| at(p.x, p.y)).collect();
                     out.push(Prism { hidden: piece.seams, posts: Some(piece.posts), ..base(ring) });
                 }

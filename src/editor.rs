@@ -392,6 +392,7 @@ impl Editor {
         self.current = self.current.min(self.family.types.len().saturating_sub(1));
 
         let error = self.family.validate().err();
+        let warnings = self.family.warnings(self.family.types.get(self.current));
         egui::Panel::bottom("family_status")
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 4)))
             .show(ui, |ui| {
@@ -400,6 +401,10 @@ impl Editor {
                         Some(e) => ui.colored_label(Color32::from_rgb(255, 130, 110), e),
                         None => ui.label(format!("{}{}", self.family.name, if self.dirty() { " *" } else { "" })),
                     };
+                    for w in &warnings {
+                        ui.separator();
+                        ui.colored_label(Color32::from_rgb(255, 200, 90), w);
+                    }
                     if !self.message.is_empty() {
                         ui.separator();
                         ui.label(&self.message);

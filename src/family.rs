@@ -3,6 +3,7 @@
 //! 좌표: X 폭, Y 깊이(문·창은 벽 두께 방향), Z 높이. 원점은 바닥 중심.
 
 use crate::i18n::{tr, trf};
+use glam::DVec2;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -338,21 +339,28 @@ fn void_ring(s: &Solid, b: &Block) -> Option<Vec<[f64; 2]>> {
     Some((0..32).map(point).collect())
 }
 
+/// 이보다 얇게 겹치면 맞닿은 것으로 본다 (mm).
+const OVERLAP: f64 = 1e-6;
+
 impl Block {
+    fn overlaps(&self, cut: &Block) -> bool {
+        (0..3).all(|i| cut.max[i] > self.min[i] + OVERLAP && cut.min[i] < self.max[i] - OVERLAP)
+    }
+
     /// 수직 다각형 보이드로 뚫는다. 높이가 겹치는 마디에만 구멍을 남긴다.
     fn pierce(&self, cut: &Block, ring: &[[f64; 2]]) -> Vec<Block> {
-        if (self.round && self.outline.is_none()) || (0..3).any(|i| cut.max[i] <= self.min[i] || cut.min[i] >= self.max[i]) {
+        if (self.round && self.outline.is_none()) || !self.overlaps(cut) {
             return vec![self.clone()];
         }
         let mut out = Vec::new();
         let mut middle = Block { chamfer: 0.0, ..self.clone() };
-        if cut.min[2] > middle.min[2] {
+        if cut.min[2] > middle.min[2] + OVERLAP {
             let mut below = middle.clone();
             below.max[2] = cut.min[2];
             middle.min[2] = cut.min[2];
             out.push(below);
         }
-        if cut.max[2] < middle.max[2] {
+        if cut.max[2] < middle.max[2] - OVERLAP {
             let mut above = middle.clone();
             above.min[2] = cut.max[2];
             middle.max[2] = cut.max[2];
@@ -409,19 +417,19 @@ impl Block {
     /// 직육면체에서 cut을 뺀 나머지 (최대 6조각)
     fn subtract(&self, cut: &Block) -> Vec<Block> {
         // 곡면 형상은 보이드로 자르지 않는다.
-        if self.round || (0..3).any(|i| cut.max[i] <= self.min[i] || cut.min[i] >= self.max[i]) {
+        if self.round || !self.overlaps(cut) {
             return vec![self.clone()];
         }
         let mut out = Vec::new();
         let mut rest = Block { chamfer: 0.0, ..self.clone() };
         for i in 0..3 {
-            if cut.min[i] > rest.min[i] {
+            if cut.min[i] > rest.min[i] + OVERLAP {
                 let mut piece = rest.clone();
                 piece.max[i] = cut.min[i];
                 out.push(piece);
                 rest.min[i] = cut.min[i];
             }
-            if cut.max[i] < rest.max[i] {
+            if cut.max[i] < rest.max[i] - OVERLAP {
                 let mut piece = rest.clone();
                 piece.min[i] = cut.max[i];
                 out.push(piece);
@@ -562,6 +570,16 @@ impl Family {
 
     /// 보이드를 적용한 최종 형상
     pub fn blocks(&self, ty: Option<&TypeDef>) -> Result<Vec<Block>, String> {
+        self.build(ty).map(|x| x.0)
+    }
+
+    /// 형상에 반영하지 못한 보이드 등 사용자에게 알릴 내용
+    pub fn warnings(&self, ty: Option<&TypeDef>) -> Vec<String> {
+        self.build(ty).map(|x| x.1).unwrap_or_default()
+    }
+
+    fn build(&self, ty: Option<&TypeDef>) -> Result<(Vec<Block>, Vec<String>), String> {
+        let mut warnings: Vec<String> = Vec::new();
         let pos = self.plane_positions(ty)?;
         let mut out: Vec<Block> = Vec::new();
         for (index, s) in self.solids.iter().enumerate() {
@@ -601,12 +619,34 @@ impl Family {
             }
             if s.void {
                 let ring = void_ring(s, &b);
+                let boxed = s.section.is_none() && s.profile.is_empty();
+                // 지원하지 않는 모양을 외접 직육면체로 대신 자르지 않는다.
+                if ring.is_none() && !boxed {
+                    warnings.push(trf!(
+                        "{}: this void shape is not supported and was not applied",
+                        "{}: 지원하지 않는 보이드 모양이라 적용하지 않았습니다",
+                        s.name
+                    ));
+                    continue;
+                }
+                if let Some(ring) = &ring {
+                    let flat: Vec<DVec2> = ring.iter().map(|p| DVec2::from_array(*p)).collect();
+                    if let Err(e) = crate::cut::clean(&flat) {
+                        warnings.push(format!("{}: {e}", s.name));
+                        continue;
+                    }
+                }
                 let rect = vec![[b.min[0], b.min[1]], [b.max[0], b.min[1]], [b.max[0], b.max[1]], [b.min[0], b.max[1]]];
+                for o in out.iter().filter(|o| o.round && o.outline.is_none() && o.overlaps(&b)) {
+                    let name = &self.solids[o.solid].name;
+                    warnings.push(trf!("{name}: this shape cannot be cut by a void", "{name}: 이 모양은 보이드로 자를 수 없습니다"));
+                }
                 out = out
                     .iter()
                     .flat_map(|o| match &ring {
                         Some(ring) => o.pierce(&b, ring),
-                        None if o.outline.is_some() && !b.round => o.pierce(&b, &rect),
+                        // 다각형 솔리드나 이미 뚫린 조각은 직육면체 보이드도 다각형으로 뺀다.
+                        None if o.outline.is_some() || o.section.is_some() || !o.cuts.is_empty() => o.pierce(&b, &rect),
                         None => o.subtract(&b),
                     })
                     .collect();
@@ -614,7 +654,8 @@ impl Family {
                 out.push(b);
             }
         }
-        Ok(out)
+        warnings.dedup();
+        Ok((out, warnings))
     }
 
     fn take_id(&mut self) -> u64 {
@@ -768,6 +809,15 @@ impl Family {
         if self.solids.iter().any(|s| s.section.as_ref().is_some_and(|x| !x.valid())) {
             return Err(tr("Invalid solid profile", "솔리드 단면 오류").into());
         }
+        for s in &self.solids {
+            let Some(x) = &s.section else { continue };
+            for ring in [&x.profile, &x.top] {
+                if !ring.is_empty() {
+                    let points: Vec<DVec2> = ring.iter().map(|p| DVec2::from_array(*p)).collect();
+                    crate::cut::clean(&points).map_err(|e| format!("{}: {e}", s.name))?;
+                }
+            }
+        }
         for t in &self.types {
             if self.blocks(Some(t))?.is_empty() {
                 return Err(trf!("{}: no geometry", "{}: 형상이 없습니다", t.name));
@@ -879,9 +929,7 @@ mod tests {
         let x = (f.add_plane(0, "c", "500"), f.add_plane(0, "d", "1000"));
         let (y, z) = ((f.solids[0].min[1], f.solids[0].max[1]), (f.solids[0].min[2], f.solids[0].max[2]));
         f.add_solid("v", x, y, z, true, Material::Wood);
-        let blocks = f.blocks(None).unwrap();
-        let cut = blocks.iter().flat_map(|b| b.slices(&Section::extrusion())).flat_map(|s| s.0).fold(0.0f64, |m, p| m.max(p[0]));
-        assert!((cut - 500.0).abs() < 1e-6);
+        assert!((placed_max_x(&f) - 500.0).abs() < 1e-6);
         let json = serde_json::to_string(&f).unwrap();
         assert_eq!(serde_json::from_str::<Family>(&json).unwrap(), f);
     }
@@ -964,5 +1012,96 @@ mod tests {
         f.solids.push(void);
         let blocks = f.blocks(None).unwrap();
         assert!(blocks.iter().any(|b| b.outline.is_some() && b.cuts.len() == 1));
+    }
+
+    /// 프로젝트에 배치했을 때의 체적(mm³)
+    fn placed_volume(f: &Family) -> f64 {
+        let mut p = crate::model::Project::new();
+        let t = p.load_family(f).unwrap();
+        let level = p.levels[0].id;
+        p.add(t, crate::model::Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
+        p.prisms().iter().map(|s| s.volume()).sum()
+    }
+
+    fn placed_max_x(f: &Family) -> f64 {
+        let mut p = crate::model::Project::new();
+        let t = p.load_family(f).unwrap();
+        let level = p.levels[0].id;
+        p.add(t, crate::model::Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
+        p.prisms().iter().flat_map(|s| s.poly.iter()).fold(f64::MIN, |m, q| m.max(q.x))
+    }
+
+    /// 1000 x 1000 x 100 판 하나
+    fn slab() -> (Family, (u64, u64), (u64, u64), (u64, u64)) {
+        let mut f = Family::empty("Slab", FamilyCategory::Component);
+        f.param("Size", 1000.0);
+        let x = f.add_symmetric(0, "Size");
+        let y = f.add_symmetric(1, "Size");
+        let z = (f.add_plane(2, "Bottom", "0"), f.add_plane(2, "Top", "100"));
+        f.add_solid("Slab", x, y, z, false, Material::Wood);
+        f.types = vec![TypeDef { name: "A".into(), values: vec![] }];
+        (f, x, y, z)
+    }
+
+    #[test]
+    fn voids_change_volume_exactly() {
+        let (mut f, x, y, z) = slab();
+        let full = 1000.0 * 1000.0 * 100.0;
+        assert!((placed_volume(&f) - full).abs() < 1.0);
+        // 절반 높이만 파는 원기둥 보이드
+        let half = f.add_plane(2, "Mid", "50");
+        f.add_solid("Hole", x, y, (half, z.1), true, Material::Wood);
+        f.solids[1].profile = cylinder();
+        let circle = 32.0 / 2.0 * (std::f64::consts::TAU / 32.0).sin() * 500.0 * 500.0;
+        assert!((placed_volume(&f) - (full - circle * 50.0)).abs() < 1.0);
+        // 같은 자리에 겹친 보이드는 두 번 빼지 않는다.
+        f.solids.push(f.solids[1].clone());
+        assert!((placed_volume(&f) - (full - circle * 50.0)).abs() < 1.0);
+    }
+
+    #[test]
+    fn extruded_solid_with_box_void_keeps_exact_volume() {
+        let (mut f, x, _, z) = slab();
+        // ㄷ자 단면을 가로지르는 직육면체 보이드는 두 덩어리를 남긴다.
+        let mut u = Section::extrusion();
+        u.profile = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.7, 1.0], [0.7, 0.3], [0.3, 0.3], [0.3, 1.0], [0.0, 1.0]];
+        f.solids[0].section = Some(u);
+        let (a, b) = (f.add_plane(1, "A", "100"), f.add_plane(1, "B", "200"));
+        f.add_solid("Cut", x, (a, b), z, true, Material::Wood);
+        // 단면 넓이 720000, 보이드 띠(y 600~700)가 걸친 두 날개 300 x 100 x 2
+        assert!((placed_volume(&f) - (720_000.0 - 60_000.0) * 100.0).abs() < 1.0);
+        assert!(f.warnings(None).is_empty());
+    }
+
+    #[test]
+    fn unsupported_shapes_are_reported_not_silently_cut() {
+        let (mut f, x, y, z) = slab();
+        let full = placed_volume(&f);
+        f.add_solid("Ball", x, y, z, true, Material::Wood);
+        f.solids[1].profile = sphere();
+        assert!((placed_volume(&f) - full).abs() < 1.0);
+        assert_eq!(f.warnings(None).len(), 1);
+        f.solids[1].profile = Vec::new();
+        f.solids[1].section = Some(Section::swept_blend());
+        assert!((placed_volume(&f) - full).abs() < 1.0);
+        assert_eq!(f.warnings(None).len(), 1);
+        // 블렌드 솔리드는 직육면체 보이드로도 자르지 않고, 겹쳐서 늘어나지도 않는다.
+        f.solids[0].section = Some(Section::blend());
+        f.solids[1].section = None;
+        let mid = (f.add_plane(0, "L", "-100"), f.add_plane(0, "R", "100"));
+        f.solids[1].min[0] = mid.0;
+        f.solids[1].max[0] = mid.1;
+        let blocks = f.blocks(None).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(f.warnings(None).len(), 1);
+    }
+
+    #[test]
+    fn crossed_profile_is_rejected_on_load() {
+        let (mut f, ..) = slab();
+        let mut bow = Section::extrusion();
+        bow.profile = vec![[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]];
+        f.solids[0].section = Some(bow);
+        assert!(f.validate().is_err());
     }
 }
