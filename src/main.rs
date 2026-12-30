@@ -36,6 +36,7 @@ mod theme;
 mod timeliner;
 mod view;
 mod viewpoint;
+mod walk;
 mod walls;
 
 use crate::i18n::{tr, trf};
@@ -500,6 +501,7 @@ struct App {
     clash: clash_ui::Panel,
     viewpoints: viewpoint::Panel,
     sets: sets::Panel,
+    walk: walk::Walk,
     timeline: timeliner::Panel,
     coordinates_open: bool,
     settings: settings::Settings,
@@ -642,6 +644,7 @@ impl App {
             clash: Default::default(),
             viewpoints: Default::default(),
             sets: Default::default(),
+            walk: Default::default(),
             timeline: Default::default(),
             coordinates_open: false,
             settings: settings::Settings::load(&output_dir()),
@@ -2017,6 +2020,10 @@ impl App {
                 }
                 continue;
             }
+            // 보행 중에는 WASD와 방향키가 단축키나 객체 이동이 되지 않게 한다.
+            if self.walk.active() && self.view == ViewId::ThreeD {
+                continue;
+            }
             match key {
                 Key::Escape => actions.push(Action::Cancel),
                 Key::Delete => actions.push(Action::Delete),
@@ -2999,9 +3006,11 @@ impl App {
         self.need_fit = false;
         let (pointer, scroll, pinch, shift, delta) =
             ui.input(|i| (i.pointer.hover_pos(), i.smooth_scroll_delta.y, i.zoom_delta(), i.modifiers.shift, i.pointer.delta()));
+        let walking_now = !flat && self.walk.active();
         if response.contains_pointer() {
             let factor = pinch as f64 * (scroll as f64 * 0.003).exp();
             match pointer {
+                _ if walking_now => {}
                 Some(p) if factor != 1.0 => cam.zoom_at(rect, p, factor),
                 _ => cam.zoom(factor),
             }
@@ -3045,8 +3054,12 @@ impl App {
         // 레벨 손잡이를 잡았으면 화면을 옮기지 않는다.
         let held = flat && self.level_drag(ui, rect, &cam, &response);
         let redlining = !flat && self.viewpoints.redlining();
-        let dragging = !flat && !redlining && self.drag_3d(ui, rect, &cam, &prisms, &response);
-        if redlining {
+        let walking = !flat && self.walk.active() && !redlining;
+        if walking {
+            self.walk_step(ui, &response, &mut cam, &prisms);
+        }
+        let dragging = !flat && !redlining && !walking && self.drag_3d(ui, rect, &cam, &prisms, &response);
+        if redlining || walking {
         } else if flat {
             if middle || right || (left && !held) {
                 cam.pan(delta, rect.height());
@@ -3056,7 +3069,7 @@ impl App {
         } else if middle || (left && shift) {
             cam.pan(delta, rect.height());
         }
-        if response.clicked() && !sculpting && !dragging && !redlining {
+        if response.clicked() && !sculpting && !dragging && !redlining && !walking {
             // 단면 상자 밖의 객체는 고르지 않는다.
             let inside = |s: &Prism| {
                 settings.section_box.is_none_or(|[lo, hi]| {
@@ -3152,6 +3165,9 @@ impl App {
             });
             if !flat {
                 self.view_directions(ui);
+            }
+            if !flat {
+                self.walk_controls(ui);
             }
             if !flat && ui.button(tr("Render…", "렌더링…")).clicked() {
                 self.render.get_or_insert_with(render::Window::new);
