@@ -10,3 +10,7 @@ Revit 방식에 더해 Navisworks에서 하는 검토 작업을 기틀 안에서
 - [x] 모델 추가(Append): IFC·GTL
 - [x] Clash Detective에서 추가 모델 검사
 - [x] Clash Detective 결과 그룹
+- [x] 이슈(BCF 2.1·3.0): Clash 결과 연결 (대화상자와 상용 프로그램 호환은 미검증, [BCF.md](BCF.md))
+- [x] 모델 버전 비교(Compare): IFC·GTL, 색 표시와 목록 (평면 색 표시는 미구현)
+
+위 [x]는 구현했다는 뜻이다. Windows와 macOS 화면은 미검증이며, 상세 구분은 [REVIEW.md](REVIEW.md)에 있다.
