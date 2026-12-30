@@ -1,0 +1,564 @@
+{
+  "format": "giteul-project",
+  "format_version": 1,
+  "name": "Sample",
+  "next_id": 36,
+  "levels": [
+    {
+      "id": 1,
+      "name": "Level 1",
+      "elevation": 0.0
+    },
+    {
+      "id": 2,
+      "name": "Level 2",
+      "elevation": 3000.0
+    }
+  ],
+  "types": [
+    {
+      "id": 3,
+      "category": "Wall",
+      "family": "Basic Wall",
+      "name": "Generic 200mm",
+      "thickness": 200.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 4,
+      "category": "Wall",
+      "family": "Basic Wall",
+      "name": "Generic 100mm",
+      "thickness": 100.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 5,
+      "category": "Wall",
+      "family": "Basic Wall",
+      "name": "Exterior 300mm",
+      "thickness": 300.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 6,
+      "category": "Door",
+      "family": "Single Flush Door",
+      "name": "900 x 2100",
+      "thickness": 0.0,
+      "width": 900.0,
+      "height": 2100.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 7,
+      "category": "Door",
+      "family": "Single Flush Door",
+      "name": "800 x 2100",
+      "thickness": 0.0,
+      "width": 800.0,
+      "height": 2100.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 8,
+      "category": "Window",
+      "family": "Fixed Window",
+      "name": "1200 x 1200",
+      "thickness": 0.0,
+      "width": 1200.0,
+      "height": 1200.0,
+      "sill": 900.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 9,
+      "category": "Window",
+      "family": "Fixed Window",
+      "name": "600 x 600",
+      "thickness": 0.0,
+      "width": 600.0,
+      "height": 600.0,
+      "sill": 1500.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 10,
+      "category": "Floor",
+      "family": "Floor",
+      "name": "Generic 150mm",
+      "thickness": 150.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 11,
+      "category": "Roof",
+      "family": "Basic Roof",
+      "name": "Flat 250mm",
+      "thickness": 250.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 12,
+      "category": "Wall",
+      "family": "Curtain Wall",
+      "name": "1500 Grid",
+      "thickness": 100.0,
+      "width": 1500.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 13,
+      "category": "Pad",
+      "family": "Building Pad",
+      "name": "Generic 300mm",
+      "thickness": 300.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 14,
+      "category": "Column",
+      "family": "Rectangular Column",
+      "name": "400 x 400",
+      "thickness": 400.0,
+      "width": 400.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 15,
+      "category": "Column",
+      "family": "Round Column",
+      "name": "400 dia",
+      "thickness": 400.0,
+      "width": 400.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 16,
+      "category": "Beam",
+      "family": "Rectangular Beam",
+      "name": "300 x 600",
+      "thickness": 600.0,
+      "width": 300.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 17,
+      "category": "Stair",
+      "family": "Stair",
+      "name": "Width 1200",
+      "thickness": 0.0,
+      "width": 1200.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 18,
+      "category": "Railing",
+      "family": "Railing",
+      "name": "1100mm",
+      "thickness": 0.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 19,
+      "category": "Ceiling",
+      "family": "Ceiling",
+      "name": "30mm",
+      "thickness": 30.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 20,
+      "category": "Stair",
+      "family": "Ramp",
+      "name": "Width 1200",
+      "thickness": 0.0,
+      "width": 1200.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 21,
+      "category": "Stair",
+      "family": "Spiral Stair",
+      "name": "Width 1000",
+      "thickness": 0.0,
+      "width": 1000.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 22,
+      "category": "Component",
+      "family": "Ceiling Light",
+      "name": "300 dia",
+      "thickness": 60.0,
+      "width": 300.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": [
+        255,
+        236,
+        170
+      ],
+      "pattern": 0
+    }
+  ],
+  "grids": [
+    {
+      "id": 34,
+      "name": "1",
+      "a": [
+        -4000.0,
+        -5000.0
+      ],
+      "b": [
+        -4000.0,
+        5000.0
+      ]
+    },
+    {
+      "id": 35,
+      "name": "2",
+      "a": [
+        4000.0,
+        -5000.0
+      ],
+      "b": [
+        4000.0,
+        5000.0
+      ]
+    }
+  ],
+  "elements": [
+    {
+      "id": 23,
+      "type_id": 3,
+      "kind": {
+        "Wall": {
+          "a": [
+            -4000.0,
+            -3000.0
+          ],
+          "b": [
+            -4000.0,
+            3000.0
+          ],
+          "location": "Center",
+          "base": 1,
+          "base_offset": 0.0,
+          "top": {
+            "Level": {
+              "level": 2,
+              "offset": 0.0
+            }
+          },
+          "bulge": 0.0
+        }
+      }
+    },
+    {
+      "id": 24,
+      "type_id": 3,
+      "kind": {
+        "Wall": {
+          "a": [
+            -4000.0,
+            3000.0
+          ],
+          "b": [
+            4000.0,
+            3000.0
+          ],
+          "location": "Center",
+          "base": 1,
+          "base_offset": 0.0,
+          "top": {
+            "Level": {
+              "level": 2,
+              "offset": 0.0
+            }
+          },
+          "bulge": 0.0
+        }
+      }
+    },
+    {
+      "id": 25,
+      "type_id": 3,
+      "kind": {
+        "Wall": {
+          "a": [
+            4000.0,
+            3000.0
+          ],
+          "b": [
+            4000.0,
+            -3000.0
+          ],
+          "location": "Center",
+          "base": 1,
+          "base_offset": 0.0,
+          "top": {
+            "Level": {
+              "level": 2,
+              "offset": 0.0
+            }
+          },
+          "bulge": 0.0
+        }
+      }
+    },
+    {
+      "id": 26,
+      "type_id": 3,
+      "kind": {
+        "Wall": {
+          "a": [
+            4000.0,
+            -3000.0
+          ],
+          "b": [
+            -4000.0,
+            -3000.0
+          ],
+          "location": "Center",
+          "base": 1,
+          "base_offset": 0.0,
+          "top": {
+            "Level": {
+              "level": 2,
+              "offset": 0.0
+            }
+          },
+          "bulge": 0.0
+        }
+      }
+    },
+    {
+      "id": 27,
+      "type_id": 6,
+      "kind": {
+        "Opening": {
+          "host": 26,
+          "along": 2500.0,
+          "sill": 0.0,
+          "flip": true,
+          "hand": false
+        }
+      }
+    },
+    {
+      "id": 28,
+      "type_id": 8,
+      "kind": {
+        "Opening": {
+          "host": 26,
+          "along": 6000.0,
+          "sill": 900.0,
+          "flip": false,
+          "hand": false
+        }
+      }
+    },
+    {
+      "id": 29,
+      "type_id": 8,
+      "kind": {
+        "Opening": {
+          "host": 24,
+          "along": 2000.0,
+          "sill": 900.0,
+          "flip": false,
+          "hand": false
+        }
+      }
+    },
+    {
+      "id": 30,
+      "type_id": 8,
+      "kind": {
+        "Opening": {
+          "host": 24,
+          "along": 6000.0,
+          "sill": 900.0,
+          "flip": false,
+          "hand": false
+        }
+      }
+    },
+    {
+      "id": 31,
+      "type_id": 8,
+      "kind": {
+        "Opening": {
+          "host": 25,
+          "along": 3000.0,
+          "sill": 900.0,
+          "flip": false,
+          "hand": false
+        }
+      }
+    },
+    {
+      "id": 32,
+      "type_id": 10,
+      "kind": {
+        "Floor": {
+          "level": 1,
+          "offset": 0.0,
+          "points": [
+            [
+              -4000.0,
+              -3000.0
+            ],
+            [
+              -4000.0,
+              3000.0
+            ],
+            [
+              4000.0,
+              3000.0
+            ],
+            [
+              4000.0,
+              -3000.0
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": 33,
+      "type_id": 11,
+      "kind": {
+        "Roof": {
+          "level": 2,
+          "offset": 0.0,
+          "points": [
+            [
+              -4400.0,
+              -3400.0
+            ],
+            [
+              -4400.0,
+              3400.0
+            ],
+            [
+              4400.0,
+              3400.0
+            ],
+            [
+              4400.0,
+              -3400.0
+            ]
+          ],
+          "slope": 0.0,
+          "gables": []
+        }
+      }
+    }
+  ],
+  "families": [],
+  "terrain": null,
+  "sections": [],
+  "dimensions": [],
+  "rooms": [],
+  "sheets": [],
+  "underlays": [],
+  "view_settings": {},
+  "pinned": [],
+  "notes": [],
+  "tags": false,
+  "holes": [],
+  "groups": [],
+  "lines": [],
+  "spots": [],
+  "plan_views": [],
+  "regions": [],
+  "location": {
+    "east": 12000.0,
+    "north": -3000.0,
+    "elevation": 500.0,
+    "angle": 15.0
+  },
+  "remarks": {},
+  "hidden_categories": []
+}

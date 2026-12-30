@@ -84,6 +84,7 @@ impl App {
         let index = self.clash.test;
         let mut delete = false;
         let mut show = None;
+        let mut issue = None;
         if let Some(test) = tests.get_mut(index) {
             ui.separator();
             egui::Grid::new("clash settings").num_columns(2).show(ui, |ui| {
@@ -224,6 +225,10 @@ impl App {
                     ui.label(tr("Comment", "메모"));
                     ui.text_edit_singleline(&mut r.comment);
                 });
+                if ui.button(tr("Create BCF Issue", "BCF 이슈 만들기")).clicked() {
+                    issue = Some((test.name.clone(), r.name.clone(), r.a, r.b));
+                    show = Some((r.a, r.b, r.point));
+                }
             }
         }
         match run {
@@ -247,6 +252,9 @@ impl App {
         }
         if let Some((a, b, point)) = show {
             self.show_clash(a, b, point);
+        }
+        if let Some((test, name, a, b)) = issue {
+            self.issue_from_clash(&test, &name, a, b);
         }
     }
 

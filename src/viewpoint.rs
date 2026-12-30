@@ -45,7 +45,7 @@ impl Viewpoint {
             && self.ortho == camera.ortho
     }
 
-    fn apply(&self, camera: &mut Camera3D) {
+    pub(crate) fn apply(&self, camera: &mut Camera3D) {
         (camera.target, camera.yaw, camera.pitch, camera.distance, camera.ortho) =
             (self.target, self.yaw, self.pitch, self.distance, self.ortho);
     }
@@ -159,13 +159,25 @@ impl App {
         self.viewpoints.current = Some(index);
     }
 
+    /// 지금 화면에 보이는 레드라인의 주인: 이슈 뷰포인트(이슈 창) 또는 저장 뷰포인트
+    fn redline_target(&self) -> Option<(Option<(String, String)>, usize, &Viewpoint)> {
+        if let Some((topic, view)) = self.issues.shown() {
+            let found = self.project.issues.iter().find(|t| t.guid == topic).and_then(|t| t.views.iter().find(|v| v.guid == view));
+            if let Some(v) = found.filter(|v| v.view.matches(&self.cam3)) {
+                return Some((Some((topic.to_string(), view.to_string())), 0, &v.view));
+            }
+        }
+        let index = self.viewpoints.current.filter(|_| self.viewpoints.open)?;
+        self.project.viewpoints.get(index).filter(|v| v.matches(&self.cam3)).map(|v| (None, index, v))
+    }
+
+    pub(crate) fn shown_redlines(&self) -> Vec<Line> {
+        self.redline_target().map_or(vec![], |(_, _, v)| v.redlines.clone())
+    }
+
     /// 3D 화면 위에 레드라인을 그리고, 그리기 상태면 끌어서 선을 더한다.
     pub(crate) fn redline_overlay(&mut self, ui: &egui::Ui, rect: Rect, response: &egui::Response) {
-        if !self.viewpoints.open {
-            return;
-        }
-        let Some(index) = self.viewpoints.current else { return };
-        let Some(view) = self.project.viewpoints.get(index).filter(|v| v.matches(&self.cam3)) else {
+        let Some((issue, index, view)) = self.redline_target() else {
             self.viewpoints.stroke.clear();
             return;
         };
@@ -178,7 +190,8 @@ impl App {
                 painter.add(egui::Shape::line(points, pen));
             }
         }
-        if !self.viewpoints.redline {
+        let drawing = if issue.is_some() { self.issues.redline } else { self.viewpoints.redline };
+        if !drawing {
             return;
         }
         if response.dragged_by(egui::PointerButton::Primary) {
@@ -191,7 +204,17 @@ impl App {
         } else if self.viewpoints.stroke.len() > 1 {
             let line = std::mem::take(&mut self.viewpoints.stroke);
             self.edit(|p| {
-                if let Some(v) = p.viewpoints.get_mut(index) {
+                let target = match &issue {
+                    Some((topic, view)) => p
+                        .issues
+                        .iter_mut()
+                        .filter(|t| t.guid == *topic)
+                        .flat_map(|t| &mut t.views)
+                        .find(|v| v.guid == *view)
+                        .map(|v| &mut v.view),
+                    None => p.viewpoints.get_mut(index),
+                };
+                if let Some(v) = target {
                     v.redlines.push(line);
                 }
             });

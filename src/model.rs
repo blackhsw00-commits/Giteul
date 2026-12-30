@@ -389,6 +389,9 @@ pub struct Project {
     /// Clash Detective 검사와 결과
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clash_tests: Vec<crate::analysis::ClashTest>,
+    /// BCF 이슈
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<crate::bcf::Topic>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub viewpoints: Vec<crate::viewpoint::Viewpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1275,6 +1278,7 @@ impl Project {
             location: Default::default(),
             ifc_mapping: String::new(),
             clash_tests: vec![],
+            issues: vec![],
             viewpoints: vec![],
             sets: vec![],
             tasks: vec![],

@@ -2,6 +2,8 @@
 
 mod analysis;
 mod annotate;
+mod bcf;
+mod bcf_ui;
 mod clash_ui;
 mod clip;
 mod commands;
@@ -508,6 +510,7 @@ struct App {
     clash_open: bool,
     clash: clash_ui::Panel,
     quality: quality_ui::Panel,
+    issues: bcf_ui::Panel,
     viewpoints: viewpoint::Panel,
     sets: sets::Panel,
     walk: walk::Walk,
@@ -653,6 +656,7 @@ impl App {
             clash_open: false,
             clash: Default::default(),
             quality: Default::default(),
+            issues: Default::default(),
             viewpoints: Default::default(),
             sets: Default::default(),
             walk: Default::default(),
@@ -3105,7 +3109,7 @@ impl App {
         }
         // 레벨 손잡이를 잡았으면 화면을 옮기지 않는다.
         let held = flat && self.level_drag(ui, rect, &cam, &response);
-        let redlining = !flat && self.viewpoints.redlining();
+        let redlining = !flat && (self.viewpoints.redlining() || (self.issues.open && self.issues.redline));
         let walking = !flat && self.walk.active() && !redlining;
         if walking {
             self.walk_step(ui, &response, &mut cam, &prisms);
@@ -3154,6 +3158,9 @@ impl App {
             rect,
             view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &unseen, &line_colors, &line_weights, paint.as_ref()),
         ));
+        if view == ViewId::ThreeD {
+            self.issues.view_rect = Some(crop);
+        }
         if !flat {
             self.redline_overlay(ui, crop, &response);
         }
@@ -3393,6 +3400,9 @@ impl App {
                     }
                     if theme::tool(ui, self.quality.open, tr("Model Check", "모델 검사")).clicked() {
                         self.quality.open = !self.quality.open;
+                    }
+                    if theme::tool(ui, self.issues.open, tr("Issues", "이슈")).clicked() {
+                        self.issues.open = !self.issues.open;
                     }
                     if theme::tool(ui, self.viewpoints.open, tr("Viewpoints", "뷰포인트")).clicked() {
                         self.viewpoints.open = !self.viewpoints.open;
@@ -4646,12 +4656,17 @@ impl eframe::App for App {
             self.revealed = std::mem::take(&mut self.hidden);
         }
         self.visibility_window(&ctx);
-        self.clash_window(&ctx);
-        self.quality_window(&ctx);
-        self.viewpoint_window(&ctx);
-        self.sets_window(&ctx);
-        self.timeliner_window(&ctx);
-        self.coordinates_window(&ctx);
+        // 스크린샷을 찍는 프레임에는 창을 그리지 않는다.
+        if !self.issues.capturing() {
+            self.clash_window(&ctx);
+            self.quality_window(&ctx);
+            self.issue_window(&ctx);
+            self.viewpoint_window(&ctx);
+            self.sets_window(&ctx);
+            self.timeliner_window(&ctx);
+            self.coordinates_window(&ctx);
+        }
+        self.snapshot_step(&ctx);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
         if let Some(mut window) = self.render.take() {

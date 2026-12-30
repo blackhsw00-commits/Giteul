@@ -234,6 +234,15 @@ fn properties(f: &mut File, element: u64, product: usize, project: &Project, ty:
     f.add(format!("IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{product}),#{set})", guid(8, element)));
 }
 
+/// 객체의 IFC GlobalId. BCF에서 객체를 가리킬 때 쓴다.
+pub fn element_guid(id: u64) -> String {
+    guid(5, id).trim_matches('\'').to_string()
+}
+
+pub fn project_guid() -> String {
+    guid(1, 0).trim_matches('\'').to_string()
+}
+
 pub fn export(project: &Project) -> String {
     let mut f = File { lines: vec![] };
     let origin = f.add("IFCCARTESIANPOINT((0.,0.,0.))".into());

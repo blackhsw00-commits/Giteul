@@ -121,6 +121,10 @@ View 탭 → Clash Detective. 검사를 추가하고 Selection A·B(전체, 분�
 
 View 탭 → Model Check. 중복 ID, 없는 호스트·레벨·패밀리·유형 참조, 잘못된 좌표와 치수, 벽 결합, 문·창 위치, 바닥·지붕 경계, 참조 평면과 구속, 재료·층, IFC 속성, 마크를 검사합니다. 결과를 누르면 객체를 선택하고 평면 또는 3D에서 위치를 보여 줍니다. Preview Fix는 수정 전후 값을 먼저 보여 주며, Apply 후에는 Undo로 되돌릴 수 있습니다. Repair File…은 손상되어 열리지 않는 .gtl의 사본을 복구해 새 프로젝트로 엽니다(원본은 바꾸지 않음).
 
+### 이슈 (BCF)
+
+View 탭 → Issues. 지금 3D 화면의 카메라, 선택, 숨김, 단면 상자, 레드라인, 스크린샷으로 이슈를 만들고 상태·담당자·기한·주석을 관리합니다. Clash Detective의 결과에서 Create BCF Issue로 연결합니다. BCF 2.1·3.0을 가져오고 내보냅니다. 형식 선택과 확인 절차는 [docs/BCF.md](docs/BCF.md)를 참고하십시오.
+
 ### 저장 뷰포인트
 
 View 탭 → Viewpoints → Save Viewpoint. 시점, 표시 설정, 단면 상자, 숨긴 객체를 저장합니다. 목록에서 누르면 되돌아갑니다. Redline을 켜고 끌면 화면에 선을 그립니다. 선은 저장한 시점에서만 보입니다.
