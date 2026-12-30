@@ -4,7 +4,7 @@
 
 - **작업 방식은 Revit을 기준으로 한다.** 별도 지시가 없으면 Revit의 동작을 따른다.
 - 용도: 취미용 3D 건축 프로그램
-- 지원 환경: macOS(Intel), Windows 64비트
+- 지원 환경: macOS(Intel, Apple Silicon), Windows 64비트
 - 코드 작성: Claude (Rust)
 - 빌드와 배포: GitHub 공개 저장소, Actions, Releases
 - 테스트: 평소에는 Mac, 단계 완료 시 PC방 Windows
@@ -118,5 +118,5 @@
 | 패밀리 구속 조건의 복잡도 | 참조 평면 간 직선 치수, 잠금, EQ부터 구현하고 각도 구속은 이후 추가 |
 | 벽 결합의 예외 상황 | L자, T자, 십자 결합을 자동 테스트로 고정 |
 | PC방에서 exe 차단 | 0단계에서 먼저 확인 |
-| Intel Mac용 GitHub 빌드 서버 종료 (2027년 가을 예정) | Apple Silicon 서버에서 Intel용 교차 빌드 |
+| Intel Mac용 GitHub 빌드 서버 종료 (2027년 가을 예정) | 종료 후에는 Apple Silicon 서버에서 Intel용 교차 빌드 |
 | 인터넷에서 받은 DWG의 저작권 | 공개 저장소에 올리지 않음 |

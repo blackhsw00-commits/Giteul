@@ -4,7 +4,7 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 
 - 프로젝트 파일: `.gtl`
 - 패밀리 파일: `.gfa`
-- 실행 파일: Releases (Windows 64비트, Intel Mac)
+- 실행 파일: Releases (Windows 64비트, Intel Mac, Apple Silicon Mac). Apple Silicon용은 다음 릴리스부터 포함됩니다.
 - 포함 글꼴: 나눔고딕 (SIL Open Font License, `assets/NanumGothic-OFL.txt`)
 
 ## 조작법 (0.1.0)

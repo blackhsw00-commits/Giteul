@@ -49,7 +49,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Giteul $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip" || true
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Giteul $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip / Apple Silicon Mac - Giteul-mac-arm64.zip" || true
           gh release upload "$GITHUB_REF_NAME" out/Giteul.exe --clobber
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,19 +59,26 @@ jobs:
       contents: write
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: test
-    # Apple Silicon 서버는 대기 초과로 취소되는 경우가 있어 Intel 서버를 사용한다. (2027년 가을 종료 예정)
-    runs-on: macos-15-intel
+    # Intel과 Apple Silicon을 각자의 서버에서 빌드하고 실행한다. 한쪽이 실패해도 다른 쪽은 계속한다.
+    # (Intel 서버는 2027년 가을 종료 예정. 그 뒤에는 Apple Silicon 서버에서 교차 빌드한다.)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: intel, runner: macos-15-intel, target: x86_64-apple-darwin }
+          - { arch: arm64, runner: macos-15, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add x86_64-apple-darwin
-      - run: cargo build --release --locked --target x86_64-apple-darwin
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: 앱 묶음 만들기
         run: |
           mkdir -p out/Giteul.app/Contents/MacOS
-          cp target/x86_64-apple-darwin/release/giteul out/Giteul.app/Contents/MacOS/Giteul
+          cp target/${{ matrix.target }}/release/giteul out/Giteul.app/Contents/MacOS/Giteul
           cat > out/Giteul.app/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -88,7 +95,7 @@ jobs:
           plutil -lint out/Giteul.app/Contents/Info.plist
           codesign --force --sign - out/Giteul.app
           lipo -archs out/Giteul.app/Contents/MacOS/Giteul
-          cd out && ditto -c -k --keepParent Giteul.app Giteul-mac-intel.zip
+          cd out && ditto -c -k --keepParent Giteul.app Giteul-mac-${{ matrix.arch }}.zip
       - name: 실행 확인 (서버 GPU 제한 때문에 실패해도 계속)
         continue-on-error: true
         run: |
@@ -97,13 +104,13 @@ jobs:
           kill $pid 2>/dev/null || true
           cat out/report.txt
       - uses: actions/upload-artifact@v4
-        with: { name: mac, path: out/Giteul-mac-intel.zip, retention-days: 1 }
+        with: { name: "mac-${{ matrix.arch }}", path: "out/Giteul-mac-${{ matrix.arch }}.zip", retention-days: 1 }
       - name: Releases에 등록 (v 태그)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Giteul $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip" || true
-          gh release upload "$GITHUB_REF_NAME" out/Giteul-mac-intel.zip --clobber
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Giteul $GITHUB_REF_NAME" --notes "Windows - Giteul.exe / Intel Mac - Giteul-mac-intel.zip / Apple Silicon Mac - Giteul-mac-arm64.zip" || true
+          gh release upload "$GITHUB_REF_NAME" out/Giteul-mac-${{ matrix.arch }}.zip --clobber
         env:
           GH_TOKEN: ${{ github.token }}
 
