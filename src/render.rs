@@ -115,7 +115,11 @@ impl Model {
             }
         }
         let linked = Surface { color: linear([0.62, 0.66, 0.72]), pattern: 0, glass: false, emit: false };
-        for t in project.underlays.iter().flat_map(|u| &u.mesh) {
+        let shown = project.underlays.iter().flat_map(|u| {
+            let hidden: Vec<_> = u.objects.iter().filter(|o| o.hidden).map(|o| o.start..o.start + o.len).collect();
+            u.mesh.iter().enumerate().filter(move |(i, _)| !hidden.iter().any(|r| r.contains(i))).map(|(_, t)| t)
+        });
+        for t in shown {
             let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
             push(*t, [normal; 3], linked);
         }

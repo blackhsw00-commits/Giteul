@@ -26,6 +26,8 @@ mod hole;
 mod i18n;
 mod ifc;
 mod ifc_import;
+mod link;
+mod link_ui;
 mod model;
 mod modify;
 mod quality;
@@ -892,6 +894,9 @@ impl App {
     }
 
     fn apply(&mut self, action: Action) {
+        if matches!(action, Action::Delete | Action::Pin | Action::Unpin | Action::Group | Action::Ungroup | Action::Copy) {
+            self.drop_linked_from_selection();
+        }
         match action {
             Action::New => {
                 if self.confirm_discard() {
@@ -1052,36 +1057,7 @@ impl App {
                     self.message = tr("IFC property mapping cleared", "IFC 속성 매핑을 해제했습니다").into();
                 }
             }
-            Action::ImportIfc => {
-                let level = match self.view {
-                    ViewId::Plan(l, _) => l,
-                    _ => self.project.levels[0].id,
-                };
-                if let Some(path) = rfd::FileDialog::new().add_filter("IFC, Giteul", &["ifc", "IFC", "gtl"]).pick_file() {
-                    let name = path.file_name().map_or_else(|| "IFC".into(), |n| n.to_string_lossy().into_owned());
-                    let read = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gtl")) {
-                        model::Project::load(&path).map(|source| self.project.appended_mesh(&source))
-                    } else {
-                        std::fs::read(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|bytes| ifc_import::parse(&String::from_utf8_lossy(&bytes)))
-                    };
-                    match read {
-                        Ok(mesh) => {
-                            let count = mesh.len();
-                            let lines = ifc_import::plan_lines(&mesh);
-                            self.edit(|p| {
-                                p.add_underlay(level, name, lines, vec![]);
-                                if let Some(u) = p.underlays.last_mut() {
-                                    u.mesh = mesh;
-                                }
-                            });
-                            self.message = trf!("Appended model: {count} triangles", "모델 추가: 삼각형 {count}개");
-                        }
-                        Err(e) => self.message = e,
-                    }
-                }
-            }
+            Action::ImportIfc => self.append_model(),
             Action::Render => {
                 self.open_view(ViewId::ThreeD);
                 self.render.get_or_insert_with(render::Window::new);
@@ -2260,7 +2236,7 @@ impl App {
         let draw_underlays = |painter: &egui::Painter, front: bool| {
             let color = Color32::from_rgb(92, 112, 128);
             for u in self.project.underlays.iter().filter(|u| u.level == level && u.front == front) {
-                for [a, b] in &u.lines {
+                for [a, b] in u.shown_lines(&self.hidden).iter() {
                     painter.line_segment([at(*a), at(*b)], Stroke::new(1.0, color));
                 }
                 for (p, height, text) in &u.texts {
@@ -2430,6 +2406,11 @@ impl App {
             draw_opening(&painter, &s, along, t.width, t.category == Category::Door, flip, hand, color(e.id), weight(e.id));
         }
         draw_underlays(&painter, true);
+        for (u, o) in self.selection.iter().filter_map(|id| self.project.link_object(*id)).filter(|(u, _)| u.level == level) {
+            for [a, b] in ifc_import::plan_lines(u.triangles(o)) {
+                painter.line_segment([at(a), at(b)], Stroke::new(2.0, BLUE));
+            }
+        }
 
         // 가구 등 구성요소
         let prisms = self.project.prisms();
@@ -2550,7 +2531,10 @@ impl App {
             Tool::Select => {
                 // 우클릭한 객체가 선택에 없으면 먼저 선택한다.
                 if response.secondary_clicked() {
-                    if let Some(id) = raw.and_then(|p| self.hit(level, p, tol)).filter(|id| !self.selection.contains(id)) {
+                    let under = raw.and_then(|p| {
+                        self.hit(level, p, tol).or_else(|| self.project.link_at(level, p, tol, |id| self.hidden.contains(&id)))
+                    });
+                    if let Some(id) = under.filter(|id| !self.selection.contains(id)) {
                         self.selection = self.project.expand(&[id]);
                     }
                 }
@@ -2640,7 +2624,9 @@ impl App {
                 }
                 if response.clicked() && !flipped {
                     self.dim_edit = None;
-                    let found = raw.and_then(|p| self.under_cursor(level, p, tol));
+                    let found = raw.and_then(|p| {
+                        self.under_cursor(level, p, tol).or_else(|| self.project.link_at(level, p, tol, |id| self.hidden.contains(&id)))
+                    });
                     let members = found.map(|id| self.project.expand(&[id]));
                     if !self.selection.is_empty() {
                         self.previous = self.selection.clone();
@@ -3137,7 +3123,12 @@ impl App {
                 })
             };
             let shown: Vec<Prism> = prisms.iter().filter(|s| inside(s)).cloned().collect();
-            let found = pointer.and_then(|p| cam.pick(rect, p, &shown));
+            let found = pointer.and_then(|p| {
+                let own = cam.pick_hit(rect, p, &shown);
+                let in_box = |q: DVec3| settings.section_box.is_none_or(|[lo, hi]| (q.cmpge(lo - 1.0) & q.cmple(hi + 1.0)).all());
+                let linked = self.pick_linked(&cam, rect, p, in_box);
+                [own, linked].into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
+            });
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
             match found {
                 Some(id) if add && self.selection.contains(&id) => self.selection.retain(|s| *s != id),
@@ -3841,6 +3832,12 @@ impl App {
             }
             return;
         }
+        if let [id] = self.selection[..] {
+            if self.project.link_object(id).is_some() {
+                self.link_properties(ui, id);
+                return;
+            }
+        }
         if self.selection.len() > 1 {
             ui.label(trf!("{} selected", "{}개 선택", self.selection.len()));
             self.selection_filter(ui);
@@ -4107,6 +4104,7 @@ impl App {
                 self.edit(|p| p.underlays.retain(|u| u.id != id));
             }
         }
+        self.link_list(ui);
         if self.selection.iter().any(|id| self.project.pinned.contains(id)) {
             ui.label(tr("Pinned (UP to unpin)", "고정됨 (UP으로 해제)"));
         }

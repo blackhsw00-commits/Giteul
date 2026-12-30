@@ -3,7 +3,7 @@
 use crate::i18n::tr;
 use crate::model::*;
 use eframe::egui;
-use glam::{DVec2, DVec3};
+use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 /// 바닥·천장의 경사. gradient는 수평 1에 대한 높이 (x, y 방향). 첫 경계점이 기준이다.
@@ -246,19 +246,6 @@ impl Project {
         (1..).map(|n| format!("{} {n}", tr("Folder", "폴더"))).find(|name| !self.folders.values().any(|f| f == name)).unwrap_or_default()
     }
 
-    /// 다른 프로젝트의 형상을 이 프로젝트 좌표의 삼각형으로 바꾼다. 두 프로젝트의 측량 좌표를 맞춘다.
-    pub fn appended_mesh(&self, source: &Project) -> Vec<[DVec3; 3]> {
-        let (from, to) = (source.location, self.location);
-        let turn = DVec2::from_angle(-to.angle.to_radians());
-        let place = |p: DVec3| {
-            let at = turn.rotate(from.survey(p.truncate()) - DVec2::new(to.east, to.north));
-            at.extend(p.z + from.elevation - to.elevation)
-        };
-        let own = source.prisms().into_iter().flat_map(|s| s.triangles().into_iter().map(|t| t.1).collect::<Vec<_>>());
-        let linked = source.underlays.iter().flat_map(|u| u.mesh.iter().copied());
-        own.chain(linked).map(|t| t.map(place)).collect()
-    }
-
     /// 커튼월의 세로선·가로선 위치. 양 끝을 포함한다.
     pub fn curtain_lines(&self, wall: u64) -> Option<(Vec<f64>, Vec<f64>)> {
         let t = self.ty(self.element(wall)?.type_id).filter(|t| t.family == CURTAIN)?;
@@ -380,6 +367,7 @@ mod tests {
     }
 
     use super::*;
+    use glam::DVec3;
 
     #[test]
     fn sloped_floor_follows_gradient_through_copy() {
@@ -447,15 +435,19 @@ mod tests {
         assert_eq!(p.curtain_cells(wall), Some((2, 2)));
     }
 
+    fn linked_mesh(host: &Project, source: &Project) -> Vec<[DVec3; 3]> {
+        crate::link::from_gtl(source, host.location, "test").unwrap().items.into_iter().flat_map(|i| i.mesh).collect()
+    }
+
     #[test]
     fn appended_models_follow_survey_coordinates() {
         let mut host = Project::new();
         let source = crate::sample_project();
-        let same = host.appended_mesh(&source);
+        let same = linked_mesh(&host, &source);
         assert!(!same.is_empty());
         host.location.east = 1000.0;
         host.location.elevation = -500.0;
-        let moved = host.appended_mesh(&source);
+        let moved = linked_mesh(&host, &source);
         assert!((moved[0][0] - same[0][0] - DVec3::new(-1000.0, 0.0, 500.0)).length() < 1e-6);
     }
 

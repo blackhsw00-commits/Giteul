@@ -161,6 +161,7 @@ pub fn from_project(project: &Project) -> Vec<Object> {
             }
             let type_name = ty.map_or_else(String::new, |t| format!("{} : {}", t.family, t.name));
             Object {
+                id: e.id,
                 guid: crate::ifc::element_guid(e.id),
                 class: project.category_of(e).label().to_string(),
                 name: type_name.clone(),

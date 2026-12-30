@@ -439,6 +439,7 @@ fn open(text: &str) -> Result<Model, String> {
 }
 
 /// 모든 객체의 형상을 mm 단위 삼각형으로 읽는다.
+#[cfg(test)]
 pub fn parse(text: &str) -> Result<Vec<[DVec3; 3]>, String> {
     let mut model = open(text)?;
     for (_, place, shape) in products(&model) {
@@ -454,6 +455,8 @@ pub fn parse(text: &str) -> Result<Vec<[DVec3; 3]>, String> {
 /// 비교에 쓰는 객체 하나
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Object {
+    /// 원본 파일에서의 객체 번호
+    pub id: u64,
     pub guid: String,
     pub class: String,
     pub name: String,
@@ -487,6 +490,11 @@ fn shown(v: &Value) -> String {
         Value::List(l) => l.iter().map(shown).collect::<Vec<_>>().join(", "),
         _ => String::new(),
     }
+}
+
+/// IFCPROJECT의 GlobalId
+pub fn model_id(text: &str) -> String {
+    entities(text).values().find(|e| e.kind == "IFCPROJECT").map(|e| shown(Model::arg(e, 0))).unwrap_or_default()
 }
 
 /// 객체별 GlobalId, 분류, 유형, 속성, 형상(mm)
@@ -544,6 +552,7 @@ pub fn parse_objects(text: &str) -> Result<Vec<Object>, String> {
             _ => object_type,
         };
         out.push(Object {
+            id,
             guid: shown(Model::arg(e, 0)),
             class: e.kind.clone(),
             name,

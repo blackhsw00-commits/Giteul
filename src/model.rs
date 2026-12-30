@@ -704,6 +704,47 @@ pub struct Underlay {
     /// IFC 링크의 3D 형상 (mm)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mesh: Vec<[DVec3; 3]>,
+    /// 링크 모델의 객체 (읽기 전용). 예전 파일에는 없다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<LinkObject>,
+    /// 원본 모델 식별자
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_id: String,
+    /// 다시 불러올 파일 경로
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// 불러온 좌표에서 옮긴 거리 (회전 `angle` 뒤에 더한다)
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub shift: DVec2,
+}
+
+/// 링크 모델의 객체 하나. 형상은 `Underlay::mesh`의 `start`부터 `len`개
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LinkObject {
+    /// 이 프로젝트 안의 번호 (원본 객체와 겹치지 않는다)
+    pub id: u64,
+    /// 원본 파일에서의 객체 번호
+    #[serde(default)]
+    pub source_id: u64,
+    #[serde(default)]
+    pub guid: String,
+    /// IFC 클래스 또는 Giteul 분류
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub family: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub type_name: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub properties: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub start: usize,
+    #[serde(default)]
+    pub len: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Underlay {
@@ -722,6 +763,7 @@ impl Underlay {
         self.lines.iter_mut().flatten().for_each(|p| *p = map(*p));
         self.texts.iter_mut().for_each(|t| t.0 = map(t.0));
         self.mesh.iter_mut().flatten().for_each(|p| *p = map(p.truncate()).extend(p.z));
+        self.shift = map(self.shift);
         self.angle = angle;
     }
 }
@@ -1589,7 +1631,20 @@ impl Project {
 
     pub fn add_underlay(&mut self, level: u64, name: String, lines: Vec<[DVec2; 2]>, texts: Vec<(DVec2, f64, String)>) {
         let id = self.take_id();
-        self.underlays.push(Underlay { id, level, name, lines, texts, angle: 0.0, front: false, mesh: vec![] });
+        self.underlays.push(Underlay {
+            id,
+            level,
+            name,
+            lines,
+            texts,
+            angle: 0.0,
+            front: false,
+            mesh: vec![],
+            objects: vec![],
+            model_id: String::new(),
+            path: String::new(),
+            shift: DVec2::ZERO,
+        });
     }
 
     pub fn add_sheet(&mut self) -> u64 {
@@ -1681,6 +1736,7 @@ impl Project {
             || self.sections.iter().any(|x| x.id == id)
             || self.dimensions.iter().any(|x| x.id == id)
             || self.rooms.iter().any(|x| x.id == id)
+            || self.link_object(id).is_some()
     }
 
     pub fn add(&mut self, type_id: u64, kind: Kind) -> u64 {
@@ -2895,7 +2951,7 @@ impl Project {
         Err(trf!("The file is damaged: {text}", "손상된 파일입니다: {text}"))
     }
 
-    fn problems(&self) -> Vec<String> {
+    pub(crate) fn problems(&self) -> Vec<String> {
         // 모델 좌표의 한계(mm). 1,000km를 넘으면 잘못된 값으로 본다.
         const LIMIT: f64 = 1e9;
         let number = |v: f64| v.is_finite() && v.abs() <= LIMIT;
@@ -2915,6 +2971,7 @@ impl Project {
             .chain(self.notes.iter().map(|x| x.id))
             .chain(self.sheets.iter().map(|x| x.id))
             .chain(self.underlays.iter().map(|x| x.id))
+            .chain(self.underlays.iter().flat_map(|u| u.objects.iter().map(|o| o.id)))
             .chain(self.holes.iter().map(|x| x.id))
             .chain(self.lines.iter().map(|x| x.id))
             .chain(self.spots.iter().map(|x| x.id))

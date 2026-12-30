@@ -531,7 +531,8 @@ mod tests {
     fn appended_models_take_part_in_clashes() {
         let (mut p, ids, width) = columns(&[0.0]);
         let (other, _, _) = columns(&[0.5]);
-        let mesh = p.appended_mesh(&other);
+        let mesh: Vec<[DVec3; 3]> =
+            crate::link::from_gtl(&other, p.location, "other").unwrap().items.into_iter().flat_map(|i| i.mesh).collect();
         let level = p.levels[0].id;
         p.add_underlay(level, "other".into(), vec![], vec![]);
         let link = p.underlays.last_mut().map(|u| {

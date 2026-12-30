@@ -144,28 +144,38 @@ impl Camera3D {
     }
     /// 화면의 한 점에서 가장 가까운 객체
     pub fn pick(&self, r: Rect, p: Pos2, prisms: &[Prism]) -> Option<u64> {
+        self.pick_hit(r, p, prisms).map(|h| h.1)
+    }
+
+    /// 가장 가까운 객체와 그 거리
+    pub fn pick_hit(&self, r: Rect, p: Pos2, prisms: &[Prism]) -> Option<(f64, u64)> {
         let (origin, dir) = self.ray(r, p);
         let mut best: Option<(f64, u64)> = None;
         for s in prisms {
-            for (_, [a, b, c]) in s.triangles() {
-                let (e1, e2) = (b - a, c - a);
-                let h = dir.cross(e2);
-                let det = e1.dot(h);
-                if det.abs() < 1e-9 {
-                    continue;
-                }
-                let q = origin - a;
-                let u = q.dot(h) / det;
-                let k = q.cross(e1);
-                let v = dir.dot(k) / det;
-                let t = e2.dot(k) / det;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && best.is_none_or(|b| t < b.0) {
-                    best = Some((t, s.owner));
+            for (_, t) in s.triangles() {
+                if let Some(d) = ray_triangle(origin, dir, t).filter(|d| best.is_none_or(|b| *d < b.0)) {
+                    best = Some((d, s.owner));
                 }
             }
         }
-        best.map(|b| b.1)
+        best
     }
+}
+
+/// 광선이 삼각형에 닿는 거리
+pub fn ray_triangle(origin: DVec3, dir: DVec3, [a, b, c]: [DVec3; 3]) -> Option<f64> {
+    let (e1, e2) = (b - a, c - a);
+    let h = dir.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let q = origin - a;
+    let u = q.dot(h) / det;
+    let k = q.cross(e1);
+    let v = dir.dot(k) / det;
+    let t = e2.dot(k) / det;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0).then_some(t)
 }
 
 // ---------------------------------------------------------------- GPU
@@ -421,24 +431,35 @@ pub fn build_scene(
     // IFC 링크
     let dim = paint.is_some_and(|f| f.dim);
     let painted_link = |id: u64| paint.and_then(|f| f.colors.get(&id).copied());
-    for (marked, t) in project.underlays.iter().flat_map(|u| u.mesh.iter().map(move |t| (painted_link(u.id), t))) {
-        if dim && marked.is_none() {
-            continue;
-        }
-        let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
-        let base = [0.62f32, 0.66, 0.72];
-        let base = marked.unwrap_or(base);
-        let color = match style {
-            Style::Wireframe if marked.is_none() => continue,
-            Style::HiddenLine if marked.is_none() => [1.0; 3],
-            Style::Consistent => base,
-            Style::Shaded | Style::Wireframe | Style::HiddenLine => base.map(|c| c * (0.62 + 0.38 * normal.dot(light).abs()) as f32),
+    for u in &project.underlays {
+        // 객체가 있는 링크는 객체별로, 예전 링크는 통째로 그린다.
+        let parts: Vec<(u64, &[[DVec3; 3]])> = if u.objects.is_empty() {
+            vec![(u.id, u.mesh.as_slice())]
+        } else {
+            u.objects.iter().filter(|o| !o.hidden).map(|o| (o.id, u.triangles(o))).collect()
         };
-        scene.triangles.extend(t.map(|p| rel(p, color)));
-    }
-    for u in project.underlays.iter().filter(|u| !u.mesh.is_empty()) {
-        for edge in crate::ifc_import::feature_edges(&u.mesh) {
-            scene.lines.extend(edge.map(|p| rel(p, ink)));
+        for (id, mesh) in parts.into_iter().filter(|p| !hidden.contains(&p.0) && !hidden.contains(&u.id)) {
+            let selected = id != u.id && selection.contains(&id);
+            let marked = painted_link(id).or_else(|| painted_link(u.id)).or_else(|| selected.then_some([0.31, 0.65, 1.0]));
+            if dim && marked.is_none() {
+                continue;
+            }
+            for t in mesh {
+                let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+                let base = marked.unwrap_or([0.62f32, 0.66, 0.72]);
+                let color = match style {
+                    Style::Wireframe if marked.is_none() => continue,
+                    Style::HiddenLine if marked.is_none() => [1.0; 3],
+                    Style::Consistent => base,
+                    Style::Shaded | Style::Wireframe | Style::HiddenLine => {
+                        base.map(|c| c * (0.62 + 0.38 * normal.dot(light).abs()) as f32)
+                    }
+                };
+                scene.triangles.extend(t.map(|p| rel(p, color)));
+            }
+            for edge in crate::ifc_import::feature_edges(mesh) {
+                scene.lines.extend(edge.map(|p| rel(p, ink)));
+            }
         }
     }
     // 천장 그리드는 천장 아랫면에 선으로 그린다.

@@ -208,6 +208,7 @@ fn all_ids(p: &Project) -> impl Iterator<Item = u64> + '_ {
         .chain(p.notes.iter().map(|x| x.id))
         .chain(p.sheets.iter().map(|x| x.id))
         .chain(p.underlays.iter().map(|x| x.id))
+        .chain(p.underlays.iter().flat_map(|u| u.objects.iter().map(|o| o.id)))
         .chain(p.holes.iter().map(|x| x.id))
         .chain(p.lines.iter().map(|x| x.id))
         .chain(p.spots.iter().map(|x| x.id))
