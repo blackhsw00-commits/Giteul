@@ -21,12 +21,20 @@ struct Found {
     colors: HashMap<u64, [f32; 3]>,
 }
 
+enum Input {
+    File(Source),
+    /// 링크 모델 (underlay 번호). 비교할 때마다 지금 내용을 읽는다.
+    Link(u64),
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
-    old: Option<(String, Source)>,
+    old: Option<(String, Input)>,
     /// None이면 지금 프로젝트
-    new: Option<(String, Source)>,
+    new: Option<(String, Input)>,
+    /// 검토 대상에 대한 판단: (이전 객체 번호, 새 객체 번호, 같은 객체인가)
+    decisions: Vec<(u64, u64, bool)>,
     found: Option<Found>,
     /// 지금 프로젝트와 비교했을 때의 모습 (바뀌면 다시 비교)
     seen: Option<Box<Project>>,
@@ -68,6 +76,22 @@ fn local(at: &Location, p: DVec3) -> DVec3 {
     xy.extend(p.z - at.elevation)
 }
 
+/// 객체별 정보가 있는 링크 모델 고르기
+fn link_choice(ui: &mut egui::Ui, salt: &str, project: &Project) -> Option<(String, u64)> {
+    if project.underlays.iter().all(|u| u.objects.is_empty()) {
+        return None;
+    }
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(salt).selected_text(tr("Link…", "링크…")).show_ui(ui, |ui| {
+        for u in project.underlays.iter().filter(|u| !u.objects.is_empty()) {
+            if ui.selectable_label(false, &u.name).clicked() {
+                chosen = Some((u.name.clone(), u.id));
+            }
+        }
+    });
+    chosen
+}
+
 fn open_source(path: &Path) -> Result<Source, String> {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ifc")) {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -78,17 +102,41 @@ fn open_source(path: &Path) -> Result<Source, String> {
 }
 
 fn run(panel: &Panel, project: &Project) -> Result<Found, String> {
-    let Some((_, old_source)) = &panel.old else { return Err(String::new()) };
-    let current;
+    let Some((_, old_input)) = &panel.old else { return Err(String::new()) };
+    let linked = |id: u64| {
+        let (ifc, objects) = crate::link::compare_objects(project, id)
+            .ok_or_else(|| tr("The linked model is no longer available.", "링크 모델이 없습니다.").to_string())?;
+        Ok::<_, String>(Source::Linked { ifc, objects })
+    };
+    let (held_old, held_new);
+    let old_source = match old_input {
+        Input::File(s) => s,
+        Input::Link(id) => {
+            held_old = linked(*id)?;
+            &held_old
+        }
+    };
     let new_source = match &panel.new {
-        Some((_, s)) => s,
+        Some((_, Input::File(s))) => s,
+        Some((_, Input::Link(id))) => {
+            held_new = linked(*id)?;
+            &held_new
+        }
         None => {
-            current = Source::Gtl(Box::new(project.clone()));
-            &current
+            held_new = Source::Gtl(Box::new(project.clone()));
+            &held_new
         }
     };
     let (old, new) = compare::objects(old_source, new_source)?;
-    let changes = compare::compare(&old, &new);
+    let mut changes = compare::compare(&old, &new);
+    for &(a, b, same) in &panel.decisions {
+        if let Some(i) = changes.iter().position(|c| c.old.is_some_and(|i| old[i].id == a) && c.new.is_some_and(|j| new[j].id == b)) {
+            compare::decide(&mut changes, i, same, &old, &new);
+        }
+    }
+    // 링크 객체는 화면의 그 객체에 바로 색을 입힌다.
+    let new_linked = matches!(panel.new, Some((_, Input::Link(_))));
+    let old_linked = matches!(old_input, Input::Link(_));
     let index = crate::bcf::guid_index(project);
     let mut colors = HashMap::new();
     let mut edges = vec![];
@@ -98,18 +146,24 @@ fn run(panel: &Panel, project: &Project) -> Result<Found, String> {
     };
     for (i, c) in changes.iter().enumerate() {
         let kind = c.kinds[0];
-        let in_project = panel.new.is_none() && c.new.and_then(|j| index.get(&new[j].guid)).is_some();
-        if in_project {
-            if let Some(&id) = c.new.and_then(|j| index.get(&new[j].guid)) {
+        let shown = c.new.and_then(|j| if panel.new.is_none() { index.get(&new[j].guid).copied() } else { new_linked.then(|| new[j].id) });
+        match (shown, c.new) {
+            (Some(id), _) => {
                 colors.insert(id, kind.color());
             }
-        } else if let Some(j) = c.new {
-            edges.push((i, color32(kind.color()), lines(&new[j])));
+            (None, Some(j)) => edges.push((i, color32(kind.color()), lines(&new[j]))),
+            _ => {}
         }
         // 삭제는 빨강, 옮겨지거나 모양이 바뀐 객체의 이전 모습은 회색
         match c.old {
+            Some(j) if old_linked && !new_linked && panel.new.is_some() => {
+                colors.insert(old[j].id, kind.color());
+            }
+            Some(j) if c.new.is_none() && old_linked => {
+                colors.insert(old[j].id, Kind::Deleted.color());
+            }
             Some(j) if c.new.is_none() => edges.push((i, color32(Kind::Deleted.color()), lines(&old[j]))),
-            Some(j) if c.kinds.iter().any(|k| matches!(k, Kind::Moved | Kind::Geometry)) => {
+            Some(j) if c.kinds.iter().any(|k| matches!(k, Kind::Moved | Kind::Geometry | Kind::Review)) => {
                 edges.push((i, Color32::from_gray(150), lines(&old[j])));
             }
             _ => {}
@@ -121,7 +175,9 @@ fn run(panel: &Panel, project: &Project) -> Result<Found, String> {
 impl App {
     fn compare_now(&mut self) {
         self.compare.selected = None;
-        self.compare.seen = self.compare.new.is_none().then(|| Box::new(self.project.clone()));
+        let live = self.compare.new.is_none() || matches!(self.compare.old, Some((_, Input::Link(_))));
+        let live = live || matches!(self.compare.new, Some((_, Input::Link(_))));
+        self.compare.seen = live.then(|| Box::new(self.project.clone()));
         self.compare.error.clear();
         self.compare.found = None;
         if self.compare.old.is_none() {
@@ -183,7 +239,11 @@ impl App {
                 }
                 if ui.button(tr("Keep current", "지금 상태 보관")).clicked() {
                     let name = tr("Kept state", "보관한 상태").to_string();
-                    self.compare.old = Some((name, Source::Gtl(Box::new(self.project.clone()))));
+                    self.compare.old = Some((name, Input::File(Source::Gtl(Box::new(self.project.clone())))));
+                    again = true;
+                }
+                if let Some(link) = link_choice(ui, "older link", &self.project) {
+                    self.compare.old = Some((link.0, Input::Link(link.1)));
                     again = true;
                 }
             });
@@ -198,6 +258,10 @@ impl App {
                     self.compare.new = None;
                     again = true;
                 }
+                if let Some(link) = link_choice(ui, "newer link", &self.project) {
+                    self.compare.new = Some((link.0, Input::Link(link.1)));
+                    again = true;
+                }
             });
             ui.end_row();
         });
@@ -207,9 +271,9 @@ impl App {
                     Ok(source) => {
                         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                         if older {
-                            self.compare.old = Some((name, source));
+                            self.compare.old = Some((name, Input::File(source)));
                         } else {
-                            self.compare.new = Some((name, source));
+                            self.compare.new = Some((name, Input::File(source)));
                         }
                         again = true;
                     }
@@ -218,6 +282,7 @@ impl App {
             }
         }
         if again {
+            self.compare.decisions.clear();
             self.compare_now();
         }
         if !self.compare.error.is_empty() {
@@ -256,6 +321,7 @@ impl App {
                 }
             }
         });
+        let mut verdict = None;
         if let Some((i, c)) = self.compare.selected.and_then(|i| found.changes.get(i).map(|c| (i, c))) {
             let o = c.object(&found.old, &found.new);
             ui.separator();
@@ -266,6 +332,19 @@ impl App {
                     Match::Guid => tr("Matched by GUID", "GUID로 연결"),
                     Match::Shape => tr("Matched by shape (GUID differs)", "모양으로 연결 (GUID 다름)"),
                     Match::Position => tr("Matched by type and position (GUID differs)", "유형과 위치로 연결 (GUID 다름)"),
+                });
+            }
+            if c.old.is_some() && c.new.is_some() {
+                ui.weak(trf!("Match confidence: {}%", "연결 신뢰도: {}%", c.confidence));
+            }
+            if let (true, Some(a), Some(b)) = (c.kinds == [Kind::Review], c.old, c.new) {
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Same object", "같은 객체")).clicked() {
+                        verdict = Some((found.old[a].id, found.new[b].id, true));
+                    }
+                    if ui.button(tr("Different objects", "다른 객체")).clicked() {
+                        verdict = Some((found.old[a].id, found.new[b].id, false));
+                    }
                 });
             }
             egui::ScrollArea::vertical().id_salt(("compare details", i)).max_height(90.0).show(ui, |ui| {
@@ -294,7 +373,11 @@ impl App {
                 };
             }
         }
-        if self.compare.old.is_none() {
+        if let Some(v) = verdict {
+            self.compare.decisions.push(v);
+            self.compare_now();
+        } else if self.compare.old.is_none() {
+            self.compare.decisions.clear();
             self.compare_now();
         } else if let Some(i) = clicked {
             self.show_change(i);

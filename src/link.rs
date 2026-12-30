@@ -97,6 +97,29 @@ pub fn read(path: &Path, host: Location) -> Result<Loaded, String> {
     }
 }
 
+/// 비교에 쓸 링크 객체: (IFC 링크인가, 원본 좌표의 객체). 객체 번호는 링크 객체의 번호다.
+pub fn compare_objects(host: &Project, id: u64) -> Option<(bool, Vec<ifc_import::Object>)> {
+    let u = host.underlays.iter().find(|u| u.id == id && !u.objects.is_empty())?;
+    let ifc = !u.model_id.starts_with("gtl:");
+    let (at, angle) = (host.location, host.location.angle.to_radians());
+    // GTL 링크는 가져올 때 지금 프로젝트 좌표로 옮겼으므로 측량 좌표로 되돌린다.
+    let world = |p: DVec3| (DMat2::from_angle(angle) * p.truncate() + DVec2::new(at.east, at.north)).extend(p.z + at.elevation);
+    let objects = u
+        .objects
+        .iter()
+        .map(|o| ifc_import::Object {
+            id: o.id,
+            guid: o.guid.clone(),
+            class: o.class.clone(),
+            name: o.name.clone(),
+            type_name: o.type_name.clone(),
+            properties: o.properties.clone(),
+            mesh: u.triangles(o).iter().map(|t| t.map(|p| if ifc { u.source_point(p) } else { world(u.source_point(p)) })).collect(),
+        })
+        .collect();
+    Some((ifc, objects))
+}
+
 impl Project {
     /// 링크 모델을 추가하고 번호를 돌려준다.
     pub fn add_link(&mut self, level: u64, name: String, path: String, loaded: Loaded) -> u64 {
