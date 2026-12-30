@@ -725,8 +725,10 @@ impl App {
             }
             // 방향키: 100mm씩, Shift는 1000mm씩
             Action::Nudge(x, y, big) => {
-                if self.tool == Tool::Select && matches!(self.view, ViewId::Plan(..)) && !self.selection.is_empty() {
-                    let offset = DVec2::new(f64::from(x), f64::from(y)) * if big { 1000.0 } else { 100.0 };
+                if self.tool == Tool::Select && matches!(self.view, ViewId::Plan(..) | ViewId::ThreeD) && !self.selection.is_empty() {
+                    let (x, y) = (f64::from(x), f64::from(y));
+                    let direction = if self.view == ViewId::ThreeD { feel::screen_axis(x, y, self.cam3.yaw) } else { DVec2::new(x, y) };
+                    let offset = direction * if big { 1000.0 } else { 100.0 };
                     let ids = self.selection.clone();
                     self.move_by(&ids, offset, false);
                 }
@@ -1926,7 +1928,7 @@ impl App {
                     }
                 }
                 response.context_menu(|ui| self.context_actions(ui));
-                let flipped = self.flip_handle(ui, &painter, rect, &cam, &response);
+                let flipped = self.flip_handle(ui, &painter, rect, &cam, &response) || self.opening_handles(ui, &painter, rect, &cam, &response);
                 let holding = self.end_handles(ui, &painter, rect, &cam, &response);
                 let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
                 if self.zoom_region {

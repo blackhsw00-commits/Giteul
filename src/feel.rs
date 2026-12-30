@@ -18,6 +18,26 @@ fn tooltip(painter: &egui::Painter, pointer: egui::Pos2, text: String) {
     painter.galley(at, galley, theme::TEXT);
 }
 
+/// 마주 보는 두 화살표 아이콘. outward 방향을 가리킨다. 눌렀으면 true.
+fn flip_icon(ui: &mut egui::Ui, painter: &egui::Painter, response: &egui::Response, at: egui::Pos2, along: Vec2, outward: Vec2, hint: &str) -> bool {
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(at) < 11.0) && response.contains_pointer();
+    let color = if over { HOVER } else { Color32::from_rgb(10, 132, 255) };
+    painter.circle_filled(at, 10.0, Color32::from_rgb(44, 44, 46));
+    for side in [-1.0_f32, 1.0] {
+        let base = at + along * side * 3.0;
+        let tip = base + outward * side * 6.0;
+        let tail = base - outward * side * 6.0;
+        painter.line_segment([tail, tip], Stroke::new(1.5, color));
+        painter.line_segment([tip, tip - outward * side * 4.0 + along * 2.5], Stroke::new(1.5, color));
+        painter.line_segment([tip, tip - outward * side * 4.0 - along * 2.5], Stroke::new(1.5, color));
+    }
+    if over {
+        ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+        tooltip(painter, at, hint.to_string());
+    }
+    over && response.clicked()
+}
+
 /// 3D에서 한 객체의 모서리를 그린다.
 fn draw_edges(painter: &egui::Painter, rect: Rect, cam: &Camera3D, prisms: &[Prism], id: u64) {
     let line = |a: DVec3, b: DVec3| {
@@ -42,6 +62,14 @@ fn draw_edges(painter: &egui::Painter, rect: Rect, cam: &Camera3D, prisms: &[Pri
 fn on_plane(origin: DVec3, dir: DVec3, z: f64) -> Option<DVec2> {
     let t = (z - origin.z) / dir.z;
     (dir.z.abs() > 0.05 && t > 0.0).then(|| (origin + dir * t).truncate())
+}
+
+/// 방향키가 3D 화면에서 가리키는 것에 가장 가까운 평면 축
+pub(crate) fn screen_axis(x: f64, y: f64, yaw: f64) -> DVec2 {
+    let right = DVec2::new(-yaw.sin(), yaw.cos());
+    let away = DVec2::new(-yaw.cos(), -yaw.sin());
+    let v = right * x + away * y;
+    if v.x.abs() >= v.y.abs() { DVec2::new(v.x.signum(), 0.0) } else { DVec2::new(0.0, v.y.signum()) }
 }
 
 /// 끌어 옮길 때의 이동량. 화면 배율에 맞춘 간격으로 맞추고, ortho면 한 축만 움직인다.
@@ -285,27 +313,37 @@ impl App {
         let along = (ahead - at).normalized();
         let outward = Vec2::new(along.y, -along.x);
         let at = at + outward * 22.0;
-        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(at) < 11.0) && response.contains_pointer();
-        let color = if over { HOVER } else { Color32::from_rgb(10, 132, 255) };
-        painter.circle_filled(at, 10.0, Color32::from_rgb(44, 44, 46));
-        // 마주 보는 두 화살표
-        for side in [-1.0_f32, 1.0] {
-            let base = at + along * side * 3.0;
-            let tip = base + outward * side * 6.0;
-            let tail = base - outward * side * 6.0;
-            painter.line_segment([tail, tip], Stroke::new(1.5, color));
-            painter.line_segment([tip, tip - outward * side * 4.0 + along * 2.5], Stroke::new(1.5, color));
-            painter.line_segment([tip, tip - outward * side * 4.0 - along * 2.5], Stroke::new(1.5, color));
-        }
-        if over {
-            ui.set_cursor_icon(egui::CursorIcon::PointingHand);
-            tooltip(painter, at, tr("Flip wall (Space)", "벽 뒤집기 (Space)").to_string());
-        }
-        if over && response.clicked() {
+        if flip_icon(ui, painter, response, at, along, outward, tr("Flip wall (Space)", "벽 뒤집기 (Space)")) {
             self.edit(|p| p.flip_wall(id));
             return true;
         }
         false
+    }
+
+    /// 선택한 문·창의 안팎·좌우 뒤집기 아이콘. 눌렀으면 true.
+    pub(crate) fn opening_handles(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, response: &egui::Response) -> bool {
+        let [id] = self.selection[..] else { return false };
+        if self.project.pinned.contains(&id) {
+            return false;
+        }
+        let Some(Kind::Opening { host, along: offset, flip, .. }) = self.project.element(id).map(|e| e.kind.clone()) else { return false };
+        let Some(s) = self.project.wall_shape(host) else { return false };
+        let center = cam.to_screen(rect, s.point(offset));
+        let along = (cam.to_screen(rect, s.point(offset + 100.0)) - center).normalized();
+        let left = Vec2::new(along.y, -along.x);
+        // 아이콘은 문·창이 향하는 쪽에 둔다.
+        let outward = if flip { -left } else { left };
+        let facing = flip_icon(ui, painter, response, center + outward * 52.0, along, outward, tr("Flip facing (Space)", "안팎 뒤집기 (Space)"));
+        let hand = flip_icon(ui, painter, response, center + outward * 52.0 + along * 26.0, outward, along, tr("Flip hand", "좌우 뒤집기"));
+        if facing || hand {
+            self.edit(|p| {
+                if let Some(Kind::Opening { flip, hand: side, .. }) = p.element_mut(id).map(|e| &mut e.kind) {
+                    *flip ^= facing;
+                    *side ^= hand;
+                }
+            });
+        }
+        facing || hand
     }
 
     /// 그리는 중의 우클릭 메뉴
@@ -441,7 +479,18 @@ impl App {
 
     pub(crate) fn rename_view(&mut self, view: ViewId, name: &str) {
         let name = name.trim().to_string();
-        if name.is_empty() {
+        if name.is_empty() || self.editable_name(view).as_deref() == Some(&name) {
+            return;
+        }
+        let p = &self.project;
+        let taken = match view {
+            ViewId::Plan(_, 0) => p.levels.iter().any(|l| l.name == name),
+            ViewId::Plan(..) => p.plan_views.iter().any(|v| v.name == name),
+            ViewId::Section(_) => p.sections.iter().any(|x| x.name == name),
+            _ => false,
+        };
+        if taken {
+            self.message = trf!("The name is already used: {name}", "이미 있는 이름입니다: {name}");
             return;
         }
         self.edit(|p| {
@@ -528,6 +577,16 @@ mod tests {
         let d = drag_offset(DVec2::ZERO, DVec2::new(1234.0, 260.0), 0.1, false);
         assert_eq!(d, DVec2::new(1200.0, 300.0));
         assert_eq!(drag_offset(DVec2::ZERO, DVec2::new(1234.0, 260.0), 0.1, true), DVec2::new(1200.0, 0.0));
+    }
+
+    #[test]
+    fn arrows_follow_the_3d_view() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        // 남쪽에서 보면 오른쪽이 +X, 위쪽이 +Y
+        assert_eq!(screen_axis(1.0, 0.0, -FRAC_PI_2), DVec2::X);
+        assert_eq!(screen_axis(0.0, 1.0, -FRAC_PI_2), DVec2::Y);
+        // 동쪽에서 보면 위쪽이 -X
+        assert_eq!(screen_axis(0.0, 1.0, PI * 0.0), DVec2::NEG_X);
     }
 
     #[test]
