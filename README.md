@@ -115,6 +115,10 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 
 View 탭 → Clash Detective. 검사를 추가하고 Selection A·B(전체, 분류, 선택한 객체), 유형(Hard, Clearance, 중복), 허용치를 정한 뒤 Run을 누릅니다. 결과를 누르면 3D에서 A는 빨강, B는 초록으로 표시하고 나머지는 윤곽선만 그립니다. 다시 실행해도 검토·승인 상태와 메모는 남고, 없어진 충돌은 Resolved가 됩니다. Report…에서 HTML 또는 CSV로 저장합니다.
 
+### 저장 뷰포인트
+
+View 탭 → Viewpoints → Save Viewpoint. 시점, 표시 설정, 단면 상자, 숨긴 객체를 저장합니다. 목록에서 누르면 되돌아갑니다. Redline을 켜고 끌면 화면에 선을 그립니다. 선은 저장한 시점에서만 보입니다.
+
 ### IFC 속성 매핑
 
 File → IFC Property Mapping…에서 탭으로 구분한 텍스트 파일을 불러옵니다. 내용은 프로젝트에 저장되고 IFC 내보내기에 반영됩니다.

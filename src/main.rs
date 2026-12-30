@@ -33,6 +33,7 @@ mod sheet;
 mod terrain;
 mod theme;
 mod view;
+mod viewpoint;
 mod walls;
 
 use crate::i18n::{tr, trf};
@@ -495,6 +496,7 @@ struct App {
     /// 간섭 검토 창: 열림, 비교할 두 분류의 순번, 결과
     clash_open: bool,
     clash: clash_ui::Panel,
+    viewpoints: viewpoint::Panel,
     coordinates_open: bool,
     settings: settings::Settings,
     options_open: bool,
@@ -634,6 +636,7 @@ impl App {
             visibility_open: false,
             clash_open: false,
             clash: Default::default(),
+            viewpoints: Default::default(),
             coordinates_open: false,
             settings: settings::Settings::load(&output_dir()),
             options_open: false,
@@ -3035,8 +3038,10 @@ impl App {
         }
         // 레벨 손잡이를 잡았으면 화면을 옮기지 않는다.
         let held = flat && self.level_drag(ui, rect, &cam, &response);
-        let dragging = !flat && self.drag_3d(ui, rect, &cam, &prisms, &response);
-        if flat {
+        let redlining = !flat && self.viewpoints.redlining();
+        let dragging = !flat && !redlining && self.drag_3d(ui, rect, &cam, &prisms, &response);
+        if redlining {
+        } else if flat {
             if middle || right || (left && !held) {
                 cam.pan(delta, rect.height());
             }
@@ -3045,7 +3050,7 @@ impl App {
         } else if middle || (left && shift) {
             cam.pan(delta, rect.height());
         }
-        if response.clicked() && !sculpting && !dragging {
+        if response.clicked() && !sculpting && !dragging && !redlining {
             // 단면 상자 밖의 객체는 고르지 않는다.
             let inside = |s: &Prism| {
                 settings.section_box.is_none_or(|[lo, hi]| {
@@ -3078,6 +3083,9 @@ impl App {
                 self.clash.focus(),
             ),
         ));
+        if !flat {
+            self.redline_overlay(ui, crop, &response);
+        }
         match settings.section_box {
             Some([lo, hi]) => {
                 // 잘려서 보이지 않는 객체는 강조하지 않는다.
@@ -3307,6 +3315,9 @@ impl App {
                     }
                     if theme::tool(ui, self.clash_open, tr("Clash Detective", "간섭 검토")).clicked() {
                         actions.push(Action::Clash);
+                    }
+                    if theme::tool(ui, self.viewpoints.open, tr("Viewpoints", "뷰포인트")).clicked() {
+                        self.viewpoints.open = !self.viewpoints.open;
                     }
                     tool_button(ui, Tool::Measure, actions);
                     tool_button(ui, Tool::Section, actions);
@@ -4537,6 +4548,7 @@ impl eframe::App for App {
         }
         self.visibility_window(&ctx);
         self.clash_window(&ctx);
+        self.viewpoint_window(&ctx);
         self.coordinates_window(&ctx);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));

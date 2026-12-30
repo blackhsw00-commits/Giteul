@@ -378,6 +378,8 @@ pub struct Project {
     /// Clash Detective 검사와 결과
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clash_tests: Vec<crate::analysis::ClashTest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewpoints: Vec<crate::viewpoint::Viewpoint>,
     /// 뷰 키 -> 선 표시와 상세 수준
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub graphics: std::collections::BTreeMap<String, crate::graphics::Graphics>,
@@ -1258,6 +1260,7 @@ impl Project {
             location: Default::default(),
             ifc_mapping: String::new(),
             clash_tests: vec![],
+            viewpoints: vec![],
             folders: Default::default(),
             slopes: vec![],
             panels: vec![],
