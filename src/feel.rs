@@ -18,6 +18,32 @@ fn tooltip(painter: &egui::Painter, pointer: egui::Pos2, text: String) {
     painter.galley(at, galley, theme::TEXT);
 }
 
+/// 3D에서 한 객체의 모서리를 그린다.
+fn draw_edges(painter: &egui::Painter, rect: Rect, cam: &Camera3D, prisms: &[Prism], id: u64) {
+    let line = |a: DVec3, b: DVec3| {
+        if let (Some(a), Some(b)) = (cam.project(rect, a), cam.project(rect, b)) {
+            painter.line_segment([a, b], Stroke::new(1.5, HOVER));
+        }
+    };
+    for s in prisms.iter().filter(|s| s.owner == id) {
+        let (bottom, top) = (&s.poly, s.top_poly());
+        for i in 0..bottom.len() {
+            let j = (i + 1) % bottom.len();
+            line(bottom[i].extend(s.z0), bottom[j].extend(s.z0));
+            line(top[i].extend(s.z1), top[j].extend(s.z1));
+            if !s.smooth_at(i) {
+                line(bottom[i].extend(s.z0), top[i].extend(s.z1));
+            }
+        }
+    }
+}
+
+/// 광선이 높이 z의 수평면과 만나는 점. 거의 평행하거나 뒤쪽이면 없다.
+fn on_plane(origin: DVec3, dir: DVec3, z: f64) -> Option<DVec2> {
+    let t = (z - origin.z) / dir.z;
+    (dir.z.abs() > 0.05 && t > 0.0).then(|| (origin + dir * t).truncate())
+}
+
 /// 끌어 옮길 때의 이동량. 화면 배율에 맞춘 간격으로 맞추고, ortho면 한 축만 움직인다.
 pub(crate) fn drag_offset(from: DVec2, to: DVec2, scale: f64, ortho: bool) -> DVec2 {
     let step = if scale > 0.2 { 10.0 } else if scale > 0.02 { 100.0 } else { 500.0 };
@@ -203,23 +229,7 @@ impl App {
         let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) else { return };
         let Some(id) = cam.pick(rect, pointer, prisms) else { return };
         let painter = ui.painter_at(rect);
-        let stroke = Stroke::new(1.5, HOVER);
-        let line = |a: DVec3, b: DVec3| {
-            if let (Some(a), Some(b)) = (cam.project(rect, a), cam.project(rect, b)) {
-                painter.line_segment([a, b], stroke);
-            }
-        };
-        for s in prisms.iter().filter(|s| s.owner == id) {
-            let (bottom, top) = (&s.poly, s.top_poly());
-            for i in 0..bottom.len() {
-                let j = (i + 1) % bottom.len();
-                line(bottom[i].extend(s.z0), bottom[j].extend(s.z0));
-                line(top[i].extend(s.z1), top[j].extend(s.z1));
-                if !s.smooth_at(i) {
-                    line(bottom[i].extend(s.z0), top[i].extend(s.z1));
-                }
-            }
-        }
+        draw_edges(&painter, rect, cam, prisms, id);
         tooltip(&painter, pointer, self.describe(id));
         ui.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -367,6 +377,85 @@ impl App {
             self.set_tool(crate::Tool::Select);
         }
         true
+    }
+
+    /// 3D에서 선택한 객체를 잡아 끌면 수평으로 옮긴다 (Ctrl 복사). 옮기는 중이면 true.
+    pub(crate) fn drag_3d(&mut self, ui: &mut egui::Ui, rect: Rect, cam: &Camera3D, prisms: &[Prism], response: &egui::Response) -> bool {
+        if self.tool != crate::Tool::Select {
+            self.moving3 = None;
+            return false;
+        }
+        let (origin, latest, shift, command, down) = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos(), i.modifiers.shift, i.modifiers.command, i.pointer.primary_down()));
+        if response.drag_started_by(PointerButton::Primary) && !shift {
+            if let Some(start) = origin {
+                let hit = cam.pick(rect, start, prisms).filter(|id| self.selection.contains(id) && !self.project.pinned.contains(id));
+                let z = hit.and_then(|id| prisms.iter().filter(|s| s.owner == id).map(|s| s.z0).min_by(f64::total_cmp));
+                let (from, dir) = cam.ray(rect, start);
+                self.moving3 = z.and_then(|z| on_plane(from, dir, z).map(|p| p.extend(z)));
+            }
+        }
+        let Some(start) = self.moving3 else { return false };
+        let Some(pointer) = latest else { return true };
+        let (from, dir) = cam.ray(rect, pointer);
+        if let Some(now) = on_plane(from, dir, start.z) {
+            let offset = ((now - start.truncate()) / 100.0).round() * 100.0;
+            let ids = self.selection.clone();
+            let mut ghost = self.project.clone();
+            let shown = if command {
+                let new = ghost.duplicate(&ids);
+                ghost.transform(&new, |q| q + offset);
+                new
+            } else {
+                ghost.move_joined(&ids, offset);
+                ids.clone()
+            };
+            // 3D 화면은 나중에 그려지므로 그 위 층에 그린다.
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drag3d"))).with_clip_rect(rect);
+            let moved = ghost.prisms();
+            for id in shown {
+                draw_edges(&painter, rect, cam, &moved, id);
+            }
+            let text = if command { trf!("Copy {}", "복사 {}", crate::model::format_length(offset.length())) } else { trf!("Move {}", "이동 {}", crate::model::format_length(offset.length())) };
+            tooltip(&painter, pointer, text);
+            if response.drag_stopped() && offset != DVec2::ZERO {
+                self.move_by(&ids, offset, command);
+            }
+        }
+        ui.set_cursor_icon(egui::CursorIcon::Move);
+        if !down {
+            self.moving3 = None;
+        }
+        true
+    }
+
+    /// 탐색기에서 이름을 바꿀 수 있는 뷰의 현재 이름
+    pub(crate) fn editable_name(&self, view: ViewId) -> Option<String> {
+        match view {
+            ViewId::Plan(level, 0) => self.project.level(level).map(|l| l.name.clone()),
+            ViewId::Plan(_, id) => self.project.plan_views.iter().find(|v| v.id == id).map(|v| v.name.clone()),
+            ViewId::Section(id) => self.project.sections.iter().find(|x| x.id == id).map(|x| x.name.clone()),
+            ViewId::Sheet(id) => self.project.sheets.iter().find(|x| x.id == id).map(|x| x.name.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn rename_view(&mut self, view: ViewId, name: &str) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.edit(|p| {
+            let target = match view {
+                ViewId::Plan(level, 0) => p.levels.iter_mut().find(|l| l.id == level).map(|l| &mut l.name),
+                ViewId::Plan(_, id) => p.plan_views.iter_mut().find(|v| v.id == id).map(|v| &mut v.name),
+                ViewId::Section(id) => p.sections.iter_mut().find(|x| x.id == id).map(|x| &mut x.name),
+                ViewId::Sheet(id) => p.sheets.iter_mut().find(|x| x.id == id).map(|x| &mut x.name),
+                _ => None,
+            };
+            if let Some(target) = target {
+                *target = name;
+            }
+        });
     }
 
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {

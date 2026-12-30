@@ -216,6 +216,11 @@ struct App {
     drag_level: Option<u64>,
     /// 선택 객체를 끌어 옮기는 시작점
     moving: Option<DVec2>,
+    moving3: Option<glam::DVec3>,
+    /// 탐색기에서 이름을 고치는 중인 뷰
+    renaming: Option<(ViewId, String)>,
+    /// 복사 도구를 끝내지 않고 계속 붙인다
+    copy_multiple: bool,
     /// 다음 영역 끌기는 선택이 아니라 확대 (ZR)
     zoom_region: bool,
     /// Tab으로 고른 겹친 객체 (커서 위치, 순번)
@@ -341,6 +346,9 @@ impl App {
             drag_end: None,
             drag_level: None,
             moving: None,
+            moving3: None,
+            renaming: None,
+            copy_multiple: false,
             zoom_region: false,
             tab_pick: None,
             cut: CUT_HEIGHT,
@@ -1248,15 +1256,21 @@ impl App {
                     let d = p - a;
                     let ids = self.selection.clone();
                     if self.tool == Tool::Copy {
-                        self.selection = self.edit(|pr| {
+                        let new = self.edit(|pr| {
                             let new = pr.duplicate(&ids);
                             pr.transform(&new, |q| q + d);
                             new
                         });
+                        // 연속 복사는 원본과 기준점을 유지한다.
+                        if !self.copy_multiple {
+                            self.selection = new;
+                            self.set_tool(Tool::Select);
+                        }
+                        self.typed.clear();
                     } else {
                         self.edit(|pr| pr.move_joined(&ids, d));
+                        self.set_tool(Tool::Select);
                     }
-                    self.set_tool(Tool::Select);
                 } else {
                     self.points.push(p);
                 }
@@ -2310,16 +2324,17 @@ impl App {
         }
         // 레벨 손잡이를 잡았으면 화면을 옮기지 않는다.
         let held = flat && self.level_drag(ui, rect, &cam, &response);
+        let dragging = !flat && self.drag_3d(ui, rect, &cam, &prisms, &response);
         if flat {
             if middle || right || (left && !held) {
                 cam.pan(delta, rect.height());
             }
-        } else if (middle && shift) || right || (left && !shift) {
+        } else if (middle && shift) || right || (left && !shift && !dragging) {
             cam.orbit(delta);
         } else if middle || (left && shift) {
             cam.pan(delta, rect.height());
         }
-        if response.clicked() && !sculpting {
+        if response.clicked() && !sculpting && !dragging {
             // 단면 상자 밖의 객체는 고르지 않는다.
             let inside = |s: &Prism| settings.section_box.is_none_or(|[lo, hi]| s.z1 >= lo.z && s.z0 <= hi.z && s.poly.iter().any(|p| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
             let shown: Vec<Prism> = prisms.iter().filter(|s| inside(s)).cloned().collect();
@@ -2692,6 +2707,10 @@ impl App {
                 ui.label(tr("Offset distance", "간격띄우기 거리"));
                 ui.add(crate::theme::length(&mut self.offset_distance).range(10.0..=100000.0).speed(10.0));
             });
+            return;
+        }
+        if self.tool == Tool::Copy {
+            ui.checkbox(&mut self.copy_multiple, tr("Multiple", "연속 복사"));
             return;
         }
         if self.tool == Tool::Array {
@@ -3094,9 +3113,32 @@ impl App {
 
     fn browser(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.heading(tr("Project Browser", "프로젝트 탐색기"));
+        let mut renaming = self.renaming.take();
+        let mut renamed = None;
         let mut item = |ui: &mut egui::Ui, v: ViewId, name: String| {
-            if ui.selectable_label(self.view == v, name).clicked() {
+            if let Some((_, text)) = renaming.as_mut().filter(|r| r.0 == v) {
+                let response = ui.text_edit_singleline(text);
+                if response.lost_focus() {
+                    if !ui.input(|i| i.key_pressed(Key::Escape)) {
+                        renamed = Some((v, text.clone()));
+                    }
+                    renaming = None;
+                } else {
+                    response.request_focus();
+                }
+                return;
+            }
+            let label = ui.selectable_label(self.view == v, name);
+            if label.clicked() {
                 actions.push(Action::OpenView(v));
+            }
+            if let Some(current) = self.editable_name(v) {
+                label.context_menu(|ui| {
+                    if ui.button(tr("Rename", "이름 바꾸기")).clicked() {
+                        renaming = Some((v, current));
+                        ui.close();
+                    }
+                });
             }
         };
         ui.collapsing(tr("Floor Plans", "평면도"), |ui| {
@@ -3139,6 +3181,10 @@ impl App {
                 });
             }
         });
+        self.renaming = renaming;
+        if let Some((view, name)) = renamed {
+            self.rename_view(view, &name);
+        }
     }
 
     fn prompt(&self) -> &'static str {
