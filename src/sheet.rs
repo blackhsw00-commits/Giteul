@@ -202,8 +202,14 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         for [from, to] in d.segments() {
             out.push(Prim::Line(from, to, 0.1));
         }
+        // 글자는 치수선 위(세로 치수는 왼쪽)에 쓴다.
+        let along = d.segments().first().map_or(DVec2::X, |[a, b]| (*b - *a).normalize_or(DVec2::X));
+        let mut side = along.perp();
+        if side.y < -0.01 || (side.y.abs() <= 0.01 && side.x > 0.0) {
+            side = -side;
+        }
         let (at, label) = d.label();
-        out.push(Prim::Text(at, 2.5, label));
+        out.push(Prim::Text(at + side * (250.0 * side.y.abs() + 800.0 * side.x.abs()), 2.5, label));
     }
     for r in p.rooms.iter().filter(|r| r.level == level) {
         out.push(Prim::Text(r.position, 3.0, r.name.clone()));
@@ -321,7 +327,7 @@ fn projected(p: &Project, key: &str, origin: DVec2, right: DVec2, length: Option
         let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v.x), hi.max(v.x)));
         if lo < hi {
             out.push(Prim::Line(DVec2::new(lo - 500.0, l.elevation), DVec2::new(hi + 1500.0, l.elevation), 0.1));
-            out.push(Prim::Text(DVec2::new(hi + 2200.0, l.elevation), 2.5, format!("{} {:.0}", l.name, l.elevation)));
+            out.push(Prim::Text(DVec2::new(hi + 2200.0, l.elevation + 250.0), 2.5, format!("{} {:.0}", l.name, l.elevation)));
         }
     }
     out
@@ -368,7 +374,14 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
         let middle = center(&drawing);
         let place = |q: DVec2| v.position + (q - middle) / v.scale;
         let (mut lo, mut hi) = (v.position, v.position);
+        // 제목은 치수선·글자까지 포함한 가장 아래쪽보다 밑에 둔다.
+        let mut bottom = f64::MAX;
         for prim in drawing {
+            match &prim {
+                Prim::Line(a, b, _) => bottom = bottom.min(place(*a).y).min(place(*b).y),
+                Prim::Text(at, h, _) => bottom = bottom.min(place(*at).y - h),
+                Prim::Polygon(..) | Prim::Pen(..) => {}
+            }
             out.push(match prim {
                 Prim::Polygon(q, fill) => {
                     let q: Vec<DVec2> = q.into_iter().map(place).collect();
@@ -382,7 +395,11 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
                 pen @ Prim::Pen(..) => pen,
             });
         }
-        out.push(Prim::Text(DVec2::new((lo.x + hi.x) / 2.0, lo.y - 8.0), 3.5, format!("{}  1:{:.0}", view_title(p, v.view), v.scale)));
+        out.push(Prim::Text(
+            DVec2::new((lo.x + hi.x) / 2.0, bottom.min(lo.y) - 8.0),
+            3.5,
+            format!("{}  1:{:.0}", view_title(p, v.view), v.scale),
+        ));
         boxes.push((lo, hi));
     }
     (out, boxes)

@@ -24,6 +24,8 @@ mod model;
 mod modify;
 mod render;
 mod roof;
+#[cfg(test)]
+mod scenario;
 mod schedule;
 mod settings;
 mod sheet;

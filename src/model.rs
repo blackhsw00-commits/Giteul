@@ -1499,13 +1499,21 @@ impl Project {
         }
         keep.push(Self::GABLE_STEPS);
         let mut out = Vec::new();
+        // 비스듬한 부분의 끝은 결합(마이터) 대신 직각으로 자른다. 마이터면 윗면이 뒤틀린다.
+        let square = |s: f64| {
+            let (c, n) = (shape.point(s), shape.normal(s) * shape.half);
+            [c + n, c - n]
+        };
+        let ring = |a: [DVec2; 2], b: [DVec2; 2]| vec![a[1], b[1], b[0], a[0]];
         for w in keep.windows(2) {
-            let (from, to) = (shape.cross_section(at[w[0]]), shape.cross_section(at[w[1]]));
-            let poly = vec![from[1], to[1], to[0], from[0]];
+            let (from, to) = (square(at[w[0]]), square(at[w[1]]));
+            let poly = ring(from, to);
             let (h0, h1) = (h[w[0]], h[w[1]]);
             let (low, high) = (h0.min(h1), h0.max(h1));
             if low > 0.5 {
-                out.push(Prism::new(id, category, poly.clone(), eave, eave + low));
+                // 평평한 아랫부분은 벽 결합을 그대로 따른다.
+                let joined = ring(shape.cross_section(at[w[0]]), shape.cross_section(at[w[1]]));
+                out.push(Prism::new(id, category, joined, eave, eave + low));
             }
             if high - low > 0.5 {
                 // 윗면을 높은 쪽 끝의 얇은 띠로 모아 비스듬한 면을 만든다.
@@ -3048,6 +3056,16 @@ mod tests {
             assert!(p.attach_to_roof(*w));
         }
         assert!(tops(&p) > before + 1000.0, "{} {}", tops(&p), before);
+        // 박공 윗면은 뒤틀리지 않는다(옆면의 네 꼭짓점이 한 평면).
+        for s in p.prisms().iter().filter(|s| s.top.is_some()) {
+            for pair in s.triangles()[s.triangles().len() - 2 * s.poly.len()..].chunks(2) {
+                let [a, b, c] = pair[0].1;
+                let n = (b - a).cross(c - a).normalize_or_zero();
+                if n != glam::DVec3::ZERO {
+                    assert!(n.dot(pair[1].1[2] - a).abs() < 1.0, "twisted face");
+                }
+            }
+        }
     }
 
     #[test]
