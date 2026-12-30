@@ -395,17 +395,40 @@ fn void_ring(s: &Solid, b: &Block) -> Option<Vec<[f64; 2]>> {
 /// 높이에 따라 달라지는 보이드를 나누는 마디 수
 const VOID_SLICES: usize = 16;
 
-/// 회전 형상(원뿔·구)과 블렌드 보이드를 높이별 마디로 근사한다. 마디마다 가운데 높이의 단면을 쓴다.
+/// 회전 형상(원뿔·구)과 블렌드·스윕 보이드를 높이별 마디로 근사한다. 마디마다 가운데 높이의 단면을 쓴다.
 fn sliced_void(s: &Solid, b: &Block) -> Vec<(Block, Option<Vec<[f64; 2]>>)> {
+    let cutter = |ring: Vec<[f64; 2]>, z0: f64, z1: f64| {
+        let mut slice = b.clone();
+        for i in 0..2 {
+            slice.min[i] = ring.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
+            slice.max[i] = ring.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
+        }
+        (slice.min[2], slice.max[2]) = (z0, z1);
+        (slice, Some(ring))
+    };
+    if let Some(section) = b.section.as_ref() {
+        if !section.valid() {
+            return vec![];
+        }
+        let slices = b.slices(section);
+        let count = slices.len().max(1);
+        return slices
+            .iter()
+            .flat_map(|(low, high, z0, z1)| {
+                let steps = if low == high { 1 } else { (VOID_SLICES / count).max(4) };
+                (0..steps).map(move |i| {
+                    let t = (i as f64 + 0.5) / steps as f64;
+                    let ring = low.iter().zip(high).map(|(p, q)| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]).collect();
+                    let height = |i: usize| z0 + (z1 - z0) * i as f64 / steps as f64;
+                    cutter(ring, height(i), height(i + 1))
+                })
+            })
+            .collect();
+    }
     let [lo, hi] = b.frame;
     let size = [hi[0] - lo[0], hi[1] - lo[1]];
     let at = |p: [f64; 2]| [lo[0] + size[0] * p[0], lo[1] + size[1] * p[1]];
     let ring = |t: f64| -> Option<Vec<[f64; 2]>> {
-        if let Some(x) = b.section.as_ref() {
-            let blend = x.valid() && !x.horizontal && x.path.is_empty() && !x.top.is_empty();
-            let mix = |(p, q): (&[f64; 2], &[f64; 2])| at([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
-            return blend.then(|| x.profile.iter().zip(&x.top).map(mix).collect());
-        }
         // 회전 단면: (반지름 비율, 높이 비율)
         let radius = s.profile.windows(2).find_map(|w| {
             let ([r0, h0], [r1, h1]) = (w[0], w[1]);
@@ -418,14 +441,7 @@ fn sliced_void(s: &Solid, b: &Block) -> Vec<(Block, Option<Vec<[f64; 2]>>)> {
         (radius > 0.01).then(|| (0..32).map(point).collect())
     };
     let height = |i: usize| b.min[2] + (b.max[2] - b.min[2]) * i as f64 / VOID_SLICES as f64;
-    (0..VOID_SLICES)
-        .filter_map(|i| {
-            let ring = ring((i as f64 + 0.5) / VOID_SLICES as f64)?;
-            let mut slice = b.clone();
-            (slice.min[2], slice.max[2]) = (height(i), height(i + 1));
-            Some((slice, Some(ring)))
-        })
-        .collect()
+    (0..VOID_SLICES).filter_map(|i| Some(cutter(ring((i as f64 + 0.5) / VOID_SLICES as f64)?, height(i), height(i + 1)))).collect()
 }
 
 /// 이보다 얇게 겹치면 맞닿은 것으로 본다 (mm).
@@ -1232,6 +1248,18 @@ mod tests {
     }
 
     #[test]
+    fn sweep_void_follows_its_path() {
+        let (mut f, x, y, z) = slab();
+        let full = placed_volume(&f);
+        f.add_solid("Sweep", x, y, z, true, Material::Wood);
+        // 아래 절반에서 옆으로 500 밀리고 위 절반은 그대로
+        f.solids[1].section =
+            Some(Section { profile: Section::square(), path: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.0]], ..Default::default() });
+        let removed = full - placed_volume(&f);
+        assert!((removed - full * 0.625).abs() < full * 0.02, "{removed}");
+    }
+
+    #[test]
     fn voids_change_volume_exactly() {
         let (mut f, x, y, z) = slab();
         let full = 1000.0 * 1000.0 * 100.0;
@@ -1267,8 +1295,8 @@ mod tests {
         let full = placed_volume(&f);
         f.add_solid("Ball", x, y, z, true, Material::Wood);
         f.solids[1].section = Some(Section::swept_blend());
-        assert!((placed_volume(&f) - full).abs() < 1.0);
-        assert_eq!(f.warnings(None).len(), 1);
+        assert!(placed_volume(&f) < full);
+        assert!(f.warnings(None).is_empty());
         // 블렌드 솔리드는 직육면체 보이드로도 자르지 않고, 겹쳐서 늘어나지도 않는다.
         f.solids[0].section = Some(Section::blend());
         f.solids[1].section = None;
