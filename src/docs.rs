@@ -147,8 +147,10 @@ impl App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(Rect::from_two_pos(at(DVec2::ZERO), at(size)), 4.0, Color32::WHITE);
         let (prims, boxes) = sheet::compose(&self.project, &s);
+        let (mut ink, mut weight) = (Color32::BLACK, 1.0);
         for prim in &prims {
             match prim {
+                sheet::Prim::Pen([r, g, b], w) => (ink, weight) = (Color32::from_rgb(*r, *g, *b), *w),
                 sheet::Prim::Polygon(v, fill) => {
                     let points: Vec<Pos2> = v.iter().map(|p| at(*p)).collect();
                     match fill {
@@ -164,15 +166,15 @@ impl App {
                             for t in triangulate(v) {
                                 painter.add(Shape::convex_polygon(t.iter().map(|p| at(*p)).collect(), gray, Stroke::NONE));
                             }
-                            painter.add(Shape::closed_line(points, Stroke::new(1.0, Color32::BLACK)));
+                            painter.add(Shape::closed_line(points, Stroke::new(weight as f32, ink)));
                         }
                         None => {
-                            painter.add(Shape::closed_line(points, Stroke::new(1.0, Color32::BLACK)));
+                            painter.add(Shape::closed_line(points, Stroke::new(weight as f32, ink)));
                         }
                     }
                 }
                 sheet::Prim::Line(a, b, w) => {
-                    painter.line_segment([at(*a), at(*b)], Stroke::new((w * zoom).max(0.5) as f32, Color32::BLACK));
+                    painter.line_segment([at(*a), at(*b)], Stroke::new((w * zoom * weight).max(0.5) as f32, ink));
                 }
                 sheet::Prim::Text(p, h, t) => {
                     painter.text(at(*p), Align2::CENTER_CENTER, t, FontId::proportional((h * zoom * 1.3).max(6.0) as f32), Color32::BLACK);

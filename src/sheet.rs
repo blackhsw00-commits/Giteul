@@ -10,7 +10,11 @@ pub enum Prim {
     Line(DVec2, DVec2, f64),
     /// 가운데 정렬 글자 (위치, 글자 높이 mm, 내용)
     Text(DVec2, f64, String),
+    /// 이후 선과 외곽선의 색(RGB)과 두께 배율
+    Pen([u8; 3], f64),
 }
+
+const PLAIN: Prim = Prim::Pen([0, 0, 0], 1.0);
 
 /// 자르기 영역 밖의 그림을 잘라 낸다.
 fn cropped(prims: Vec<Prim>, crop: Option<[DVec2; 2]>) -> Vec<Prim> {
@@ -55,6 +59,7 @@ fn cropped(prims: Vec<Prim>, crop: Option<[DVec2; 2]>) -> Vec<Prim> {
                 (t0 <= t1).then(|| Prim::Line(from + d * t0, from + d * t1, width))
             }
             Prim::Text(at, height, text) => inside(at).then_some(Prim::Text(at, height, text)),
+            pen @ Prim::Pen(..) => Some(pen),
         })
         .collect()
 }
@@ -83,7 +88,11 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     let Some(z) = p.level(level).map(|l| l.elevation) else { return vec![] };
     let cut_z = z + p.plan_settings(level, variant).cut;
     let key = format!("plan{level}-{variant}");
-    let fine = p.graphics_of(&key).detail == crate::graphics::Detail::Fine;
+    let graphics = p.graphics_of(&key);
+    let pen = |id: u64| {
+        let style = p.element(id).map(|e| graphics.line(p.category_of(e)));
+        Prim::Pen(style.and_then(|s| s.color).unwrap_or([0, 0, 0]), style.and_then(|s| s.weight).map_or(1.0, f64::from))
+    };
     // 뷰에서 끈 분류는 시트에도 그리지 않는다.
     let hidden: std::collections::HashSet<u64> = p.elements.iter().filter(|e| p.hidden_in(&key, e)).map(|e| e.id).collect();
     let mut prisms: Vec<Prism> = p
@@ -97,24 +106,26 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     let mut out: Vec<Prim> = prisms
         .iter()
         .filter(|s| s.category != Category::Wall)
-        .map(|s| Prim::Polygon(s.poly.clone(), Some(if cut(s.owner) { 1.0 + 1e-9 } else { 1.0 })))
+        .flat_map(|s| [pen(s.owner), Prim::Polygon(s.poly.clone(), Some(if cut(s.owner) { 1.0 + 1e-9 } else { 1.0 }))])
         .collect();
     for e in &p.elements {
         let Kind::Floor { level: l, points, .. } = &e.kind else { continue };
         if *l != level || !cut(e.id) || hidden.contains(&e.id) {
             continue;
         }
+        out.push(pen(e.id));
         out.extend(p.floor_outline(e.id, points).into_iter().map(|[a, b]| Prim::Line(a, b, 0.25)));
     }
     // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
     for e in &p.elements {
         if let (Some(w), Some((z0, z1)), false) = (p.wall_shape(e.id), p.wall_z(e.id), hidden.contains(&e.id)) {
             if z0 <= cut_z && z1 > z + 1.0 {
+                out.push(pen(e.id));
                 for run in p.wall_runs(e.id, &w, cut_z) {
                     let ring = run.iter().map(|c| c[1]).chain(run.iter().rev().map(|c| c[0])).collect();
                     out.push(Prim::Polygon(ring, Some(0.75)));
                 }
-                for at in p.ty(e.type_id).filter(|_| fine).map_or_else(Vec::new, |t| t.layer_lines()) {
+                for at in p.ty(e.type_id).map_or_else(Vec::new, |t| t.detail_lines(graphics.detail)) {
                     for run in p.wall_runs(e.id, &w, cut_z) {
                         let line: Vec<DVec2> = run.iter().map(|[a, b]| a.lerp(*b, at)).collect();
                         out.extend(line.windows(2).map(|s| Prim::Line(s[0], s[1], 0.09)));
@@ -130,7 +141,10 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         }
     }
     out.extend(
-        prisms.iter().filter(|s| matches!(s.category, Category::Door | Category::Window)).map(|s| Prim::Polygon(s.poly.clone(), Some(1.0))),
+        prisms
+            .iter()
+            .filter(|s| matches!(s.category, Category::Door | Category::Window))
+            .flat_map(|s| [pen(s.owner), Prim::Polygon(s.poly.clone(), Some(1.0))]),
     );
     // 문 열림 표시
     for e in &p.elements {
@@ -147,11 +161,13 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         let h = hinge + normal * w.half * side;
         let closed = other + normal * w.half * side - h;
         let open = normal * side * t.width;
+        out.push(pen(e.id));
         out.push(Prim::Line(h, h + open, 0.25));
         let turn = closed.angle_to(open);
         let at = |i: usize| h + DVec2::from_angle(turn * i as f64 / 16.0).rotate(closed);
         out.extend((0..16).map(|i| Prim::Line(at(i), at(i + 1), 0.1)));
     }
+    out.push(PLAIN);
     for u in p.underlays.iter().filter(|u| u.level == level) {
         out.extend(u.lines.iter().map(|[a, b]| Prim::Line(*a, *b, 0.09)));
     }
@@ -274,7 +290,7 @@ fn projected(p: &Project, origin: DVec2, right: DVec2, length: Option<f64>) -> V
             match prim {
                 Prim::Polygon(v, _) => v.iter_mut().for_each(|q| q.x = q.x.clamp(0.0, length)),
                 Prim::Line(a, b, _) => (a.x, b.x) = (a.x.clamp(0.0, length), b.x.clamp(0.0, length)),
-                Prim::Text(..) => {}
+                Prim::Text(..) | Prim::Pen(..) => {}
             }
         }
     }
@@ -344,6 +360,7 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
                 }
                 Prim::Line(a, b, w) => Prim::Line(place(a), place(b), w),
                 Prim::Text(at, h, t) => Prim::Text(place(at), h, t),
+                pen @ Prim::Pen(..) => pen,
             });
         }
         out.push(Prim::Text(DVec2::new((lo.x + hi.x) / 2.0, lo.y - 8.0), 3.5, format!("{}  1:{:.0}", view_title(p, v.view), v.scale)));
@@ -361,8 +378,14 @@ fn page(prims: &[Prim]) -> String {
     const PT: f64 = 72.0 / 25.4;
     let mut c = String::from("1 J 1 j\n");
     let xy = |p: DVec2| format!("{:.2} {:.2}", p.x * PT, p.y * PT);
+    let (mut ink, mut weight) = (String::from("0 G"), 1.0);
     for prim in prims {
         match prim {
+            Prim::Pen(rgb, w) => {
+                let [r, g, b] = rgb.map(|v| v as f64 / 255.0);
+                ink = if *rgb == [0, 0, 0] { "0 G".into() } else { format!("{r:.2} {g:.2} {b:.2} RG") };
+                weight = *w;
+            }
             Prim::Polygon(v, fill) => {
                 let Some(first) = v.first() else { continue };
                 c += &format!("{} m ", xy(*first));
@@ -372,11 +395,11 @@ fn page(prims: &[Prim]) -> String {
                 match fill {
                     // 1보다 큰 값은 외곽선 없이 칠하기만 한다.
                     Some(g) if *g > 1.0 => c += "h 1 g f\n",
-                    Some(g) => c += &format!("h {g:.2} g 0 G {:.2} w B\n", 0.25 * PT),
-                    None => c += &format!("h 0 G {:.2} w S\n", 0.35 * PT),
+                    Some(g) => c += &format!("h {g:.2} g {ink} {:.2} w B\n", 0.25 * PT * weight),
+                    None => c += &format!("h {ink} {:.2} w S\n", 0.35 * PT * weight),
                 }
             }
-            Prim::Line(a, b, w) => c += &format!("0 G {:.2} w {} m {} l S\n", w * PT, xy(*a), xy(*b)),
+            Prim::Line(a, b, w) => c += &format!("{ink} {:.2} w {} m {} l S\n", w * PT * weight, xy(*a), xy(*b)),
             Prim::Text(at, h, t) => {
                 let font = h * PT * 1.4;
                 let width: f64 = t.chars().map(advance).sum::<f64>() * font;

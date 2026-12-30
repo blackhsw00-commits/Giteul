@@ -354,6 +354,7 @@ pub fn build_scene(
     selection: &[u64],
     settings: &ViewSettings,
     hidden: &HashSet<u64>,
+    line_colors: &std::collections::HashMap<u64, [f32; 3]>,
 ) -> Scene {
     let style = settings.style;
     let m = cam.matrix((rect.width() / rect.height()) as f64);
@@ -436,7 +437,11 @@ pub fn build_scene(
                 scene.triangles.push(vertex);
             }
         }
-        let edge = if selected { if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] } } else { ink };
+        let edge = if selected {
+            if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] }
+        } else {
+            line_colors.get(&s.owner).copied().unwrap_or(ink)
+        };
         // 벽은 구멍 때문에 조각으로 나뉘어 있으므로 외곽선을 따로 그린다.
         let cut_floor = project.holes.iter().any(|h| h.floor == s.owner);
         let n = if s.category == Category::Wall || cut_floor { 0 } else { s.poly.len() };
@@ -463,7 +468,7 @@ pub fn build_scene(
         }
         let Some(t) = project.ty(e.type_id) else { continue };
         let top = project.elevation(*level) + offset;
-        let edge = if selection.contains(&e.id) { [0.31, 0.65, 1.0] } else { ink };
+        let edge = if selection.contains(&e.id) { [0.31, 0.65, 1.0] } else { line_colors.get(&e.id).copied().unwrap_or(ink) };
         let rings = std::iter::once(points.clone())
             .chain(project.holes_of(e.id).map(|h| vec![h.min, DVec2::new(h.max.x, h.min.y), h.max, DVec2::new(h.min.x, h.max.y)]));
         for ring in rings {
@@ -481,8 +486,11 @@ pub fn build_scene(
             continue;
         }
         let (Some(w), Some((z0, z1))) = (project.wall_shape(e.id), project.wall_z(e.id)) else { continue };
-        let edge =
-            if selection.contains(&e.id) { if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] } } else { ink };
+        let edge = if selection.contains(&e.id) {
+            if style == Style::HiddenLine { [0.04, 0.36, 0.85] } else { [0.75, 0.9, 1.0] }
+        } else {
+            line_colors.get(&e.id).copied().unwrap_or(ink)
+        };
         let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
         for z in [z0, z1] {
             let runs = project.wall_runs(e.id, &w, z);

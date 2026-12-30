@@ -11,7 +11,7 @@ impl Lock {
         match *self {
             Lock::Length { wall, .. } | Lock::Radius { wall, .. } => vec![wall],
             Lock::Spacing { first, second, .. } => vec![first, second],
-            Lock::Opening { id, .. } => vec![id],
+            Lock::Opening { id, .. } | Lock::Dimension { id, .. } => vec![id],
         }
     }
 
@@ -191,6 +191,34 @@ impl Project {
         self.straight(wall).ok()
     }
 
+    pub fn dimension_length(&self, id: u64) -> Option<f64> {
+        self.dimensions.iter().find(|d| d.id == id).map(|d| d.a.distance(d.b))
+    }
+
+    /// 잠근 영구 치수: 한쪽 측정 객체만 움직였으면 다른 쪽을 같은 만큼 따라 옮긴다.
+    fn follow_dimension(&mut self, before: &Project, id: u64, value: f64) -> bool {
+        self.update_dimensions();
+        let Some(d) = self.dimensions.iter().find(|d| d.id == id).cloned() else { return true };
+        if (d.a.distance(d.b) - value).abs() <= 0.5 {
+            return true;
+        }
+        let Some(old) = before.dimensions.iter().find(|d| d.id == id) else { return false };
+        let (first, second) = (d.a - old.a, d.b - old.b);
+        let (anchor, moved) = match (first.length() > 1e-6, second.length() > 1e-6) {
+            (true, false) => (d.anchors[1], first),
+            (false, true) => (d.anchors[0], second),
+            _ => return false,
+        };
+        let Some((other, _)) = anchor else { return false };
+        if self.pinned.contains(&other) {
+            return false;
+        }
+        let Some(dir) = (old.b - old.a).try_normalize() else { return false };
+        self.move_joined(&[other], dir * moved.dot(dir));
+        self.update_dimensions();
+        true
+    }
+
     pub fn radius_of(&self, wall: u64) -> Option<f64> {
         let Some(Kind::Wall { a, b, bulge, .. }) = self.element(wall).map(|e| e.kind.clone()) else { return None };
         let curve = crate::curve::Curve { a, b, bulge };
@@ -226,10 +254,18 @@ impl Project {
         };
         // 지워진 객체의 잠금은 버린다.
         let mut locks = std::mem::take(&mut self.locks);
-        locks.retain(|l| l.targets().iter().all(|id| self.element(*id).is_some()));
+        locks.retain(|l| match l {
+            Lock::Dimension { id, .. } => self.dimensions.iter().any(|d| d.id == *id),
+            _ => l.targets().iter().all(|id| self.element(*id).is_some()),
+        });
         for lock in &mut locks {
             match lock {
                 Lock::Length { .. } | Lock::Radius { .. } => {}
+                Lock::Dimension { id, value } => {
+                    if !self.follow_dimension(before, *id, *value) {
+                        return Err(conflict());
+                    }
+                }
                 Lock::Spacing { first, second, value } => {
                     let (first, second) = (*first, *second);
                     let Some(now) = self.spacing(first, second) else { continue };
@@ -283,6 +319,7 @@ impl Project {
             Lock::Length { wall, value } => self.ends_of(wall).is_some_and(|(a, b)| (a.distance(b) - value).abs() <= 0.5),
             Lock::Spacing { first, second, value } => self.spacing(first, second).is_some_and(|s| (s.abs() - value).abs() <= 0.5),
             Lock::Opening { .. } => true,
+            Lock::Dimension { id, value } => self.dimension_length(id).is_some_and(|d| (d - value).abs() <= 0.5),
             Lock::Radius { wall, value } => self.radius_of(wall).is_some_and(|r| (r - value).abs() <= 0.5),
         });
         self.locks = locks;
@@ -657,5 +694,29 @@ mod tests {
         assert!(b.distance(DVec2::new(0.0, -2000.0)) < 1e-6);
         assert!((Curve { a, b, bulge }.radius() - 2000.0).abs() < 1e-6);
         assert!(p.straight(line).unwrap().1.distance(DVec2::new(0.0, -2000.0)) < 1e-6);
+    }
+
+    #[test]
+    fn locked_permanent_dimension_moves_the_other_wall() {
+        let mut p = Project::new();
+        let left = wall(&mut p, (0.0, 0.0), (0.0, 3000.0));
+        let right = wall(&mut p, (4000.0, 0.0), (4000.0, 3000.0));
+        let id = p.take_id();
+        let level = p.levels[0].id;
+        p.dimensions.push(Dimension {
+            id,
+            level,
+            a: DVec2::new(0.0, 0.0),
+            b: DVec2::new(4000.0, 0.0),
+            place: DVec2::new(2000.0, -500.0),
+            anchors: [Some((left, 0)), Some((right, 0))],
+            kind: 0,
+            vertex: DVec2::ZERO,
+        });
+        p.toggle_lock(Lock::Dimension { id, value: 4000.0 });
+        assert!(apply(&mut p, |p| p.move_joined(&[left], DVec2::new(1000.0, 0.0))));
+        assert_eq!(p.straight(right).unwrap().0.x, 5000.0);
+        p.pinned.insert(right);
+        assert!(!apply(&mut p, |p| p.move_joined(&[left], DVec2::new(500.0, 0.0))));
     }
 }

@@ -114,6 +114,20 @@ pub struct Layer {
 }
 
 impl FamilyType {
+    /// 상세 수준에 따라 그리는 층 경계
+    pub fn detail_lines(&self, detail: crate::graphics::Detail) -> Vec<f64> {
+        use crate::graphics::Detail;
+        let all = self.layer_lines();
+        match detail {
+            Detail::Coarse => Vec::new(),
+            Detail::Fine => all,
+            Detail::Medium => {
+                let structure = |i: usize| self.layers.get(i).is_some_and(|l| l.function == 0);
+                all.into_iter().enumerate().filter(|(i, _)| structure(*i) != structure(i + 1)).map(|(_, v)| v).collect()
+            }
+        }
+    }
+
     /// 층 경계의 위치 (두께에 대한 비율, 0과 1 제외)
     pub fn layer_lines(&self) -> Vec<f64> {
         let total: f64 = self.layers.iter().map(|l| l.thickness).sum();
@@ -948,6 +962,8 @@ pub enum Lock {
     Opening { id: u64, value: f64 },
     /// 곡선 벽의 반지름
     Radius { wall: u64, value: f64 },
+    /// 영구 정렬 치수의 두 측정점 사이 거리
+    Dimension { id: u64, value: f64 },
 }
 
 impl Project {

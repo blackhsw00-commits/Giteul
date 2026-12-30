@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum Detail {
     /// 벽의 층 경계를 그리지 않는다.
     Coarse,
+    /// 구조층의 경계만 그린다.
+    Medium,
     #[default]
     Fine,
 }
@@ -167,5 +169,15 @@ mod tests {
         if let Some(other) = other {
             assert!(!p.rename_type(id, &other));
         }
+    }
+
+    #[test]
+    fn medium_detail_draws_only_structure_boundaries() {
+        let mut p = Project::new();
+        let mut t = p.types.remove(0);
+        t.layers = [3u8, 1, 0, 2, 3].map(|function| Layer { function, thickness: 20.0 }).to_vec();
+        assert_eq!(t.detail_lines(Detail::Coarse), Vec::<f64>::new());
+        assert_eq!(t.detail_lines(Detail::Medium), vec![0.4, 0.6]);
+        assert_eq!(t.detail_lines(Detail::Fine).len(), 4);
     }
 }

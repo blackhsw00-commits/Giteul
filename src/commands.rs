@@ -286,12 +286,14 @@ impl App {
             .resizable(false)
             .default_pos([360.0, 120.0])
             .show(ctx, |ui| {
-                egui::Grid::new("visibility").num_columns(if plan { 5 } else { 3 }).show(ui, |ui| {
+                egui::Grid::new("visibility").num_columns(if plan { 5 } else { 4 }).show(ui, |ui| {
                     ui.label(tr("Category", "분류"));
                     ui.label(tr("All views", "모든 뷰"));
                     ui.label(tr("This view", "이 뷰"));
-                    if plan {
+                    if key.is_some() {
                         ui.label(tr("Line color", "선 색상"));
+                    }
+                    if plan {
                         ui.label(tr("Line weight", "선 두께"));
                     }
                     ui.end_row();
@@ -309,7 +311,7 @@ impl App {
                         if ui.add_enabled(key.is_some(), egui::Checkbox::new(&mut here, "")).changed() {
                             view.hidden ^= 1 << i;
                         }
-                        if plan {
+                        if key.is_some() {
                             let mut style = graphics.line(category);
                             ui.horizontal(|ui| {
                                 let mut custom = style.color.is_some();
@@ -321,7 +323,7 @@ impl App {
                                 }
                             });
                             let mut weight = style.weight.unwrap_or(1.0);
-                            if ui.add(egui::DragValue::new(&mut weight).range(0.5..=5.0).speed(0.05).prefix("×")).changed() {
+                            if plan && ui.add(egui::DragValue::new(&mut weight).range(0.5..=5.0).speed(0.05).prefix("×")).changed() {
                                 style.weight = (weight != 1.0).then_some(weight);
                             }
                             graphics.set_line(style);
@@ -333,6 +335,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(tr("Detail level", "상세 수준"));
                         ui.selectable_value(&mut graphics.detail, Detail::Coarse, tr("Coarse", "낮음"));
+                        ui.selectable_value(&mut graphics.detail, Detail::Medium, tr("Medium", "중간"));
                         ui.selectable_value(&mut graphics.detail, Detail::Fine, tr("Fine", "높음"));
                     });
                 }

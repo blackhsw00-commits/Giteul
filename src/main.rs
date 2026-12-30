@@ -2184,12 +2184,7 @@ impl App {
                     painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5 * weight(e.id), color(e.id))));
                 }
                 // 복합 구조의 층 경계
-                for share in self
-                    .project
-                    .ty(e.type_id)
-                    .filter(|_| graphics.detail == graphics::Detail::Fine)
-                    .map_or_else(Vec::new, |t| t.layer_lines())
-                {
+                for share in self.project.ty(e.type_id).map_or_else(Vec::new, |t| t.detail_lines(graphics.detail)) {
                     let line = sections.iter().map(|c| at(c[0].lerp(c[1], share))).collect();
                     painter.add(Shape::line(line, Stroke::new(0.75 * weight(e.id), color(e.id))));
                 }
@@ -2319,6 +2314,7 @@ impl App {
             }
             painter.text(at(x.a) - d * 14.0, Align2::CENTER_CENTER, &x.name, FontId::proportional(13.0), color);
         }
+        self.dimension_lock(ui, &painter, rect, &cam, level);
         // 로드한 패밀리의 객체를 두 번 클릭하면 패밀리 편집기를 연다.
         if self.tool == Tool::Select && response.double_clicked() && self.instance_family().is_some() {
             self.apply(Action::EditInstanceFamily);
@@ -2673,6 +2669,17 @@ impl App {
         }
     }
 
+    /// 선택한 정렬 치수의 자물쇠
+    pub(crate) fn dimension_lock(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
+        let [id] = self.selection[..] else { return };
+        let Some(d) = self.project.dimensions.iter().find(|d| d.id == id && d.level == level && d.kind == 0) else { return };
+        let (at, _) = d.label();
+        let value = d.a.distance(d.b);
+        let spot = cam.to_screen(rect, at);
+        let value_box = Rect::from_center_size(spot + Vec2::new(0.0, -10.0), Vec2::new(60.0, 18.0));
+        self.lock_toggle(ui, painter, value_box, egui::Id::unique(("dimension lock", id)), model::Lock::Dimension { id, value });
+    }
+
     /// 치수 옆의 자물쇠. 누르면 지금 값으로 잠그거나 푼다.
     fn lock_toggle(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, value_box: Rect, key: egui::Id, lock: model::Lock) {
         let center = Pos2::new(value_box.right() + 12.0, value_box.center().y);
@@ -2807,6 +2814,13 @@ impl App {
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return;
         }
+        let graphics = self.view_key().map(|k| self.project.graphics_of(&k)).unwrap_or_default();
+        let line_colors: std::collections::HashMap<u64, [f32; 3]> = self
+            .project
+            .elements
+            .iter()
+            .filter_map(|e| Some((e.id, graphics.line(self.project.category_of(e)).color?.map(|c| c as f32 / 255.0))))
+            .collect();
         ui.painter().rect_filled(rect, 12.0, if settings.style == Style::HiddenLine { Color32::WHITE } else { theme::SKY });
         let mut prisms = self.project.prisms();
         prisms.retain(|s| !self.hidden.contains(&s.owner));
@@ -2911,7 +2925,7 @@ impl App {
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden),
+            view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden, &line_colors),
         ));
         match settings.section_box {
             Some([lo, hi]) => {

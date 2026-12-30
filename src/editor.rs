@@ -618,7 +618,7 @@ impl Editor {
         }
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            view::build_scene(&preview, &self.cam, rect, &[], &Default::default(), &Default::default()),
+            view::build_scene(&preview, &self.cam, rect, &[], &Default::default(), &Default::default(), &Default::default()),
         ));
 
         let half = Vec2::new((full.x - 8.0) / 2.0, ui.available_height().max(80.0) - 20.0);
