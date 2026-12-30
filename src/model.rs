@@ -104,6 +104,13 @@ pub struct FamilyType {
     /// 벽의 복합 구조. 바깥에서 안쪽 순서. 비어 있으면 단일 재료.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<Layer>,
+    /// 천장 그리드 간격 (mm). 0이면 없음.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grid: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// 복합 구조의 한 층. function: 0 구조, 1 바탕, 2 단열, 3 마감
@@ -712,6 +719,8 @@ pub struct Hole {
 
 /// 계단 분류에 속하는 경사로 패밀리
 pub const RAMP: &str = "Ramp";
+pub const SPIRAL: &str = "Spiral Stair";
+pub const LIGHT: &str = "Ceiling Light";
 
 /// 아래·위 다각형을 잇는 입체. 모든 3D 형상은 이것으로 만든다.
 #[derive(Debug, Clone)]
@@ -1136,6 +1145,7 @@ impl Project {
                 color: None,
                 pattern: 0,
                 layers: vec![],
+                grid: 0.0,
             });
         }
         p.ensure_types();
@@ -1878,6 +1888,12 @@ impl Project {
                         out.push(Prism { top: Some(top), ..Prism::new(e.id, category, base, z0, z0 + self.rise(*level)) });
                         continue;
                     }
+                    if t.family == SPIRAL {
+                        for (poly, from, to) in self.spiral_parts(*level, *start, *end, t.width) {
+                            out.push(Prism::new(e.id, category, poly, z0 + from, z0 + to));
+                        }
+                        continue;
+                    }
                     for (poly, rise) in self.stair_parts(*level, &path, t.width) {
                         out.push(Prism::new(e.id, category, poly, z0, z0 + rise));
                     }
@@ -1909,6 +1925,13 @@ impl Project {
                     out.push(Prism::new(e.id, category, points.clone(), top - t.thickness, top));
                 }
                 Kind::Component { level, offset, position, angle } => {
+                    let z = self.elevation(*level) + offset;
+                    if t.source == 0 && t.family == LIGHT {
+                        let poly =
+                            (0..24).map(|i| *position + DVec2::from_angle(std::f64::consts::TAU * i as f64 / 24.0) * (t.width / 2.0));
+                        out.push(Prism::new(e.id, category, poly.collect(), z, z + t.thickness));
+                        continue;
+                    }
                     let dir = DVec2::from_angle(*angle);
                     out.extend(self.family_prisms(e.id, t, *position, dir, dir.perp(), self.elevation(*level) + offset));
                 }
@@ -1967,6 +1990,68 @@ impl Project {
         out
     }
 
+    /// 나선형 계단의 (평면 다각형, 아래 높이, 위 높이). center에서 toward 방향이 첫 디딤판이고 그 거리가 바깥 반지름이다.
+    pub fn spiral_parts(&self, level: u64, center: DVec2, toward: DVec2, width: f64) -> Vec<(Vec<DVec2>, f64, f64)> {
+        const THICK: f64 = 200.0;
+        const POST: f64 = 100.0;
+        let (steps, riser) = self.stair_steps(level);
+        let outer = center.distance(toward).max(POST * 4.0);
+        let inner = (outer - width).max(POST);
+        // 디딤판 가운데 선에서 잰 너비가 TREAD가 되는 각도
+        let angle = TREAD / ((outer + inner) / 2.0);
+        let start = (toward - center).to_angle();
+        let point = |r: f64, a: f64| center + DVec2::from_angle(a) * r;
+        let mut out: Vec<_> = (0..steps - 1)
+            .map(|k| {
+                let (a, b) = (start + angle * k as f64, start + angle * (k + 1) as f64);
+                let m = (a + b) / 2.0;
+                let top = riser * (k + 1) as f64;
+                let poly = vec![point(inner, a), point(outer, a), point(outer, m), point(outer, b), point(inner, b)];
+                (poly, (top - THICK).max(0.0), top)
+            })
+            .collect();
+        let post = (0..16).map(|i| point(POST, std::f64::consts::TAU * i as f64 / 16.0)).collect();
+        out.push((post, 0.0, self.rise(level)));
+        out
+    }
+
+    /// 점 위에 조명을 달 높이 (레벨 기준). 그 자리에 천장이 없으면 2600mm 천장으로 본다.
+    pub fn light_offset(&self, level: u64, p: DVec2, height: f64) -> f64 {
+        let ceiling = self.elements.iter().find_map(|e| match &e.kind {
+            Kind::Floor { level: l, offset, points } if *l == level && point_in_polygon(p, points) => {
+                self.ty(e.type_id).filter(|t| t.category == Category::Ceiling).map(|t| offset - t.thickness)
+            }
+            _ => None,
+        });
+        ceiling.unwrap_or(2570.0) - height
+    }
+
+    /// 천장 그리드 선. 유형의 간격으로 다각형 안을 가로·세로로 나눈다.
+    pub fn grid_lines(&self, points: &[DVec2], spacing: f64) -> Vec<[DVec2; 2]> {
+        let mut out = Vec::new();
+        if spacing < 100.0 || points.len() < 3 {
+            return out;
+        }
+        for flip in [false, true] {
+            let swap = |p: DVec2| if flip { DVec2::new(p.y, p.x) } else { p };
+            let ring: Vec<DVec2> = points.iter().map(|p| swap(*p)).collect();
+            let (lo, hi) = ring.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+            let mut x = lo + spacing;
+            while x < hi - 1.0 {
+                let mut hits: Vec<f64> = (0..ring.len())
+                    .filter_map(|i| {
+                        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                        ((a.x > x) != (b.x > x)).then(|| a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x))
+                    })
+                    .collect();
+                hits.sort_by(f64::total_cmp);
+                out.extend(hits.chunks_exact(2).map(|h| [swap(DVec2::new(x, h[0])), swap(DVec2::new(x, h[1]))]));
+                x += spacing;
+            }
+        }
+        out
+    }
+
     /// 이전 버전 파일에 없는 기본 유형을 넣는다.
     pub fn ensure_types(&mut self) {
         for (category, family, name, t, width) in [
@@ -1978,6 +2063,8 @@ impl Project {
             (Category::Railing, "Railing", "1100mm", 0.0, 0.0),
             (Category::Ceiling, "Ceiling", "30mm", 30.0, 0.0),
             (Category::Stair, RAMP, "Width 1200", 0.0, 1200.0),
+            (Category::Stair, SPIRAL, "Width 1000", 0.0, 1000.0),
+            (Category::Component, LIGHT, "300 dia", 60.0, 300.0),
         ] {
             if !self.types.iter().any(|x| x.category == category && x.family == family) {
                 let id = self.take_id();
@@ -1991,9 +2078,10 @@ impl Project {
                     height: 0.0,
                     sill: 0.0,
                     source: 0,
-                    color: None,
+                    color: (family == LIGHT).then_some([255, 236, 170]),
                     pattern: 0,
                     layers: vec![],
+                    grid: 0.0,
                 });
             }
         }
@@ -2247,6 +2335,7 @@ impl Project {
                 pattern: 0,
                 layers: vec![],
                 color: previous.iter().find(|t| t.id == id).and_then(|t| t.color),
+                grid: 0.0,
             });
             ids.push(id);
         }
@@ -3179,5 +3268,21 @@ mod tests {
         assert!(p.blocked_openings().is_empty());
         wall(&mut p, v(2000.0, -1000.0), v(2000.0, 1000.0));
         assert_eq!(p.blocked_openings().into_iter().collect::<Vec<_>>(), vec![door]);
+    }
+
+    #[test]
+    fn spiral_u_stair_light_and_ceiling_grid() {
+        let mut p = Project::new();
+        p.ensure_types();
+        let level = p.levels[0].id;
+        let (steps, _) = p.stair_steps(level);
+        // 나선형: 디딤판과 중심 기둥
+        assert_eq!(p.spiral_parts(level, v(0.0, 0.0), v(1500.0, 0.0), 1000.0).len(), steps);
+        // U자형: 참 두 곳
+        let path = [v(0.0, 0.0), v(2400.0, 0.0), v(2400.0, 2400.0), v(0.0, 2400.0)];
+        assert_eq!(p.stair_parts(level, &path, 1200.0).len(), steps - 1);
+        let square = [v(0.0, 0.0), v(3000.0, 0.0), v(3000.0, 2400.0), v(0.0, 2400.0)];
+        assert_eq!(p.grid_lines(&square, 600.0).len(), 4 + 3);
+        assert_eq!(p.light_offset(level, v(0.0, 0.0), 60.0), 2510.0);
     }
 }

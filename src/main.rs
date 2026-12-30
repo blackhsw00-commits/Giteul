@@ -1335,7 +1335,9 @@ impl App {
             Tool::Component => {
                 let type_id = self.chosen[Category::Component as usize];
                 let angle = self.angle;
-                self.edit(|pr| pr.add(type_id, Kind::Component { level, offset: 0.0, position: p, angle }));
+                let light = self.project.ty(type_id).filter(|t| t.source == 0 && t.family == model::LIGHT).map(|t| t.thickness);
+                let offset = light.map_or(0.0, |h| self.project.light_offset(level, p, h));
+                self.edit(|pr| pr.add(type_id, Kind::Component { level, offset, position: p, angle }));
             }
             Tool::Grid => {
                 if let Some(a) = last {
@@ -2161,6 +2163,11 @@ impl App {
             let mut outline: Vec<Pos2> = points.iter().map(|p| at(*p)).collect();
             outline.push(outline[0]);
             let stroke = Stroke::new(if selected(e.id) { 2.0 } else { 1.0 } * weight(e.id), color(e.id));
+            if let Some(t) = self.project.ty(e.type_id).filter(|t| t.category == Category::Ceiling) {
+                for [a, b] in self.project.grid_lines(points, t.grid) {
+                    painter.line_segment([at(a), at(b)], Stroke::new(0.5, color(e.id)));
+                }
+            }
             if roof {
                 painter.extend(Shape::dashed_line(&outline, stroke, 8.0, 5.0));
             } else {
@@ -2278,6 +2285,28 @@ impl App {
                 let stroke = Stroke::new(1.0, color(e.id));
                 // 마지막 구간의 끝이 화살표 위치
                 let ramp = self.project.ty(e.type_id).is_some_and(|t| t.family == RAMP);
+                let spiral = self.project.ty(e.type_id).filter(|t| t.family == model::SPIRAL).map(|t| t.width);
+                if let Some(width) = spiral {
+                    let parts = self.project.spiral_parts(level, start, end, width);
+                    // 디딤판 가운데를 잇는 선이 오르는 방향이다.
+                    let walk: Vec<Pos2> = parts.iter().take(steps - 1).map(|(q, _, _)| at((q[0] + q[2] + q[4] + q[2]) / 4.0)).collect();
+                    if let [.., a, b] = walk[..] {
+                        let dir = (b - a).normalized();
+                        let side = egui::vec2(-dir.y, dir.x);
+                        for s in [side, -side] {
+                            painter.line_segment([b, b - dir * 10.0 + s * 5.0], stroke);
+                        }
+                    }
+                    painter.text(
+                        walk.first().copied().unwrap_or(at(end)),
+                        Align2::CENTER_BOTTOM,
+                        "UP",
+                        FontId::proportional(12.0),
+                        color(e.id),
+                    );
+                    painter.add(Shape::line(walk, stroke));
+                    continue;
+                }
                 let (dir_tip, tip) = if ramp {
                     (dir, end)
                 } else if turns.is_empty() {
@@ -3301,12 +3330,18 @@ impl App {
                 }
             } else if t.family == CURTAIN {
                 number(ui, tr("Grid spacing", "그리드 간격"), &mut t.width, 200.0);
+            } else if t.source == 0 && t.family == model::LIGHT {
+                number(ui, tr("Diameter", "지름"), &mut t.width, 50.0);
+                number(ui, tr("Height", "높이"), &mut t.thickness, 10.0);
             } else if category == Category::Stair {
                 number(ui, tr("Width", "폭"), &mut t.width, 600.0);
             } else if matches!(category, Category::Wall | Category::Floor | Category::Ceiling | Category::Roof) && !t.layers.is_empty() {
                 ui.label(trf!("Thickness: {:.0} mm", "두께: {:.0} mm", t.thickness));
             } else {
                 number(ui, tr("Thickness", "두께"), &mut t.thickness, 10.0);
+            }
+            if category == Category::Ceiling {
+                number(ui, tr("Grid spacing (0: none)", "그리드 간격 (0: 없음)"), &mut t.grid, 0.0);
             }
             if matches!(category, Category::Wall | Category::Floor | Category::Ceiling | Category::Roof) && t.family != model::CURTAIN {
                 layer_editor(ui, &mut t);
@@ -4096,6 +4131,13 @@ impl App {
             (Tool::Railing, _) => tr("Click path points, press Enter to finish", "경로 점을 클릭하고 Enter로 완료"),
             (Tool::Stair, _) if self.turned_stair => {
                 tr("Click the bottom, then each corner and the top; press Enter", "시작점, 꺾이는 점, 끝점을 클릭하고 Enter")
+            }
+            (Tool::Stair, n) if self.project.ty(self.chosen[Category::Stair as usize]).is_some_and(|t| t.family == model::SPIRAL) => {
+                if n == 0 {
+                    tr("Click the center of the spiral", "나선의 중심을 클릭하십시오")
+                } else {
+                    tr("Click the outer edge of the first step", "첫 디딤판의 바깥쪽을 클릭하십시오")
+                }
             }
             (Tool::Stair, 0) => tr("Click the bottom of the stair", "계단 시작점(아래)을 클릭하십시오"),
             (Tool::Stair, _) => tr("Click the direction going up", "올라가는 방향을 클릭하십시오"),
