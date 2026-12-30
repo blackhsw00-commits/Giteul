@@ -15,6 +15,8 @@ pub struct Panel {
     seen: Option<Box<Project>>,
     severity: Option<Severity>,
     check: Option<Check>,
+    /// None: 전부, Some(false): 프로젝트, Some(true): 링크 모델
+    linked: Option<bool>,
     selected: Option<usize>,
     /// 적용 전 미리 보기: (수정, 바뀔 내용)
     preview: Option<(Vec<Fix>, Vec<String>)>,
@@ -60,7 +62,8 @@ impl App {
     }
 
     fn show_issue(&mut self, issue: &Issue, three_d: bool) {
-        let element = self.project.element(issue.id).is_some();
+        let element = self.project.element(issue.id).is_some() || self.project.link_object(issue.id).is_some();
+        self.hidden.remove(&issue.id);
         let level = issue.level.filter(|l| self.project.level(*l).is_some()).or_else(|| self.project.levels.first().map(|l| l.id));
         if three_d {
             self.open_view(ViewId::ThreeD);
@@ -121,12 +124,24 @@ impl App {
                         ui.selectable_value(&mut filter.check, Some(c), c.label());
                     }
                 });
+            let scope = |v: Option<bool>| match v {
+                None => tr("Project and links", "프로젝트+링크"),
+                Some(false) => tr("Project only", "프로젝트만"),
+                Some(true) => tr("Links only", "링크만"),
+            };
+            egui::ComboBox::from_id_salt("quality scope").selected_text(scope(filter.linked)).show_ui(ui, |ui| {
+                for v in [None, Some(false), Some(true)] {
+                    ui.selectable_value(&mut filter.linked, v, scope(v));
+                }
+            });
         });
-        let (severity, check) = (self.quality.severity, self.quality.check);
+        let (severity, check, linked) = (self.quality.severity, self.quality.check, self.quality.linked);
         let shown: Vec<usize> = (0..self.quality.issues.len())
             .filter(|i| {
                 let x = &self.quality.issues[*i];
-                severity.is_none_or(|s| s == x.severity) && check.is_none_or(|c| c == x.check)
+                severity.is_none_or(|s| s == x.severity)
+                    && check.is_none_or(|c| c == x.check)
+                    && linked.is_none_or(|l| l != x.model.is_empty())
             })
             .collect();
         let mut clicked = None;
@@ -137,7 +152,8 @@ impl App {
             for &i in &shown {
                 let x = &self.quality.issues[i];
                 let fixable = if x.fix.is_some() { tr(" [fixable]", " [수정 가능]") } else { "" };
-                let text = format!("{} · {} · {} {}{fixable}", x.severity.label(), x.check.label(), x.id, x.name);
+                let model = if x.model.is_empty() { String::new() } else { format!("[{}] ", x.model) };
+                let text = format!("{} · {} · {model}{} {}{fixable}", x.severity.label(), x.check.label(), x.id, x.name);
                 if ui.selectable_label(self.quality.selected == Some(i), text).on_hover_text(&x.text).clicked() {
                     clicked = Some(i);
                 }
@@ -147,7 +163,7 @@ impl App {
             self.quality.selected = Some(i);
             self.quality.preview = None;
             let issue = self.quality.issues[i].clone();
-            if issue.at.is_some() || self.project.element(issue.id).is_some() {
+            if issue.at.is_some() || self.project.element(issue.id).is_some() || !issue.model.is_empty() {
                 self.show_issue(&issue, self.view == ViewId::ThreeD);
             }
         }

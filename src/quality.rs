@@ -28,10 +28,14 @@ pub enum Check {
     Material,
     Ifc,
     Mark,
+    Guid,
+    Mesh,
+    Property,
+    Duplicate,
 }
 
 impl Check {
-    pub const ALL: [Check; 14] = [
+    pub const ALL: [Check; 18] = [
         Check::DuplicateId,
         Check::Host,
         Check::Level,
@@ -46,6 +50,10 @@ impl Check {
         Check::Material,
         Check::Ifc,
         Check::Mark,
+        Check::Guid,
+        Check::Mesh,
+        Check::Property,
+        Check::Duplicate,
     ];
 
     pub fn label(self) -> &'static str {
@@ -64,6 +72,10 @@ impl Check {
             Self::Material => tr("Material or layers", "재료·층 구조"),
             Self::Ifc => tr("IFC properties", "IFC 속성"),
             Self::Mark => tr("Mark", "마크"),
+            Self::Guid => tr("GUID", "GUID"),
+            Self::Mesh => tr("Mesh", "메시·형상"),
+            Self::Property => tr("Source properties", "원본 속성"),
+            Self::Duplicate => tr("Duplicate object", "중복 객체"),
         }
     }
 }
@@ -116,6 +128,8 @@ pub struct Issue {
     pub level: Option<u64>,
     pub text: String,
     pub fix: Option<Fix>,
+    /// 링크 모델의 문제면 그 이름. 프로젝트 객체면 비어 있다.
+    pub model: String,
 }
 
 fn number(v: f64) -> bool {
@@ -188,11 +202,12 @@ impl Report<'_> {
             level: level_of(self.p, e),
             text,
             fix,
+            model: String::new(),
         });
     }
 
     fn other(&mut self, check: Check, severity: Severity, id: u64, name: impl Into<String>, text: String, fix: Option<Fix>) {
-        self.out.push(Issue { check, severity, id, name: name.into(), at: None, level: None, text, fix });
+        self.out.push(Issue { check, severity, id, name: name.into(), at: None, level: None, text, fix, model: String::new() });
     }
 }
 
@@ -785,11 +800,103 @@ fn marks(r: &mut Report) {
 /// 프로젝트 전체를 검사한다. 심각한 것부터 늘어놓는다.
 pub fn check(p: &Project) -> Vec<Issue> {
     let mut r = Report { p, out: Vec::new() };
-    for step in [ids, references, geometry, wall_joins, openings, boundaries, constraints, materials, ifc, marks] {
+    for step in [ids, references, geometry, wall_joins, openings, boundaries, constraints, materials, ifc, marks, links] {
         step(&mut r);
     }
     r.out.sort_by_key(|i| (i.severity, i.check, i.id));
     r.out
+}
+
+/// 원본에서 잘못 적혔거나 풀리지 않은 글자
+fn garbled(s: &str) -> bool {
+    s.contains('\u{fffd}') || s.contains("\\X2\\") || s.contains("\\X4\\") || s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+/// 링크 모델의 객체. 읽기 전용이라 자동 수정은 하지 않는다.
+fn links(r: &mut Report) {
+    for u in r.p.underlays.iter().filter(|u| !u.objects.is_empty()) {
+        let mut guids: BTreeMap<&str, u32> = BTreeMap::new();
+        for o in u.objects.iter().filter(|o| !o.guid.is_empty()) {
+            *guids.entry(o.guid.as_str()).or_default() += 1;
+        }
+        let mut shapes: HashSet<(&str, Vec<[i64; 3]>)> = HashSet::new();
+        let mut used = 0;
+        let mut ordered: Vec<&LinkObject> = u.objects.iter().collect();
+        ordered.sort_by_key(|o| (o.start, o.id));
+        for o in ordered {
+            let at = u.bounds(o).map(|(lo, hi)| (lo + hi) / 2.0).filter(|c| c.is_finite());
+            let mut add = |check, severity, text: String| {
+                r.out.push(Issue {
+                    check,
+                    severity,
+                    id: o.id,
+                    name: format!("{} {}", o.class, o.name),
+                    at,
+                    level: Some(u.level),
+                    text,
+                    fix: None,
+                    model: u.name.clone(),
+                });
+            };
+            if o.guid.is_empty() {
+                add(Check::Guid, Severity::Warning, tr("The object has no GUID", "객체에 GUID가 없습니다").into());
+            } else if guids.get(o.guid.as_str()).is_some_and(|n| *n > 1) {
+                add(Check::Guid, Severity::Error, trf!("Duplicate GUID {}", "GUID {} 중복", o.guid));
+            }
+            if o.start.saturating_add(o.len) > u.mesh.len() {
+                add(
+                    Check::Host,
+                    Severity::Error,
+                    tr("The object points outside the model mesh", "객체가 없는 형상 구간을 가리킵니다").into(),
+                );
+                continue;
+            }
+            if o.len > 0 && o.start < used {
+                add(
+                    Check::Host,
+                    Severity::Error,
+                    tr("The object shares geometry with another object", "다른 객체와 형상 구간이 겹칩니다").into(),
+                );
+            }
+            used = used.max(o.start + o.len);
+            let mesh = u.triangles(o);
+            if mesh.is_empty() {
+                add(Check::Mesh, Severity::Warning, tr("The object has no geometry", "형상이 비어 있습니다").into());
+            } else if mesh.iter().flatten().any(|p| !(number(p.x) && number(p.y) && number(p.z))) {
+                add(
+                    Check::Coordinates,
+                    Severity::Error,
+                    tr("The geometry has invalid coordinates", "형상 좌표가 올바르지 않습니다").into(),
+                );
+                continue;
+            } else {
+                let flat = mesh.iter().filter(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() < 1e-6).count();
+                if flat > 0 {
+                    add(Check::Mesh, Severity::Warning, trf!("{flat} triangle(s) have no area", "넓이가 없는 삼각형 {flat}개"));
+                }
+                let mut key: Vec<[i64; 3]> =
+                    mesh.iter().flatten().map(|p| [p.x.round() as i64, p.y.round() as i64, p.z.round() as i64]).collect();
+                key.sort_unstable();
+                key.dedup();
+                if !shapes.insert((o.class.as_str(), key)) {
+                    add(
+                        Check::Duplicate,
+                        Severity::Warning,
+                        tr("Another object has the same class and geometry", "분류와 형상이 같은 객체가 또 있습니다").into(),
+                    );
+                }
+            }
+            let bad = o.properties.iter().filter(|(k, v)| k.trim().is_empty() || k.ends_with('.') || garbled(k) || garbled(v)).count();
+            if bad > 0 || garbled(&o.name) || garbled(&o.type_name) {
+                let count = bad.max(1);
+                add(
+                    Check::Property,
+                    Severity::Warning,
+                    trf!("{count} value(s) are unnamed or unreadable", "이름이 없거나 깨진 값 {count}개"),
+                );
+            }
+        }
+    }
 }
 
 /// 수정 하나를 적용한다.
@@ -988,6 +1095,34 @@ mod tests {
         assert!(found(&out, check_kind).len() < issues.len(), "{:?}", found(&out, check_kind));
         assert!(!difference(p, &out).is_empty());
         out
+    }
+
+    #[test]
+    fn linked_objects_are_checked_separately() {
+        let mut p = Project::new();
+        let level = p.levels[0].id;
+        let source = crate::link::tests::walls(5);
+        let loaded = crate::link::from_ifc(&crate::ifc::export(&source)).unwrap();
+        p.add_link(level, "other.ifc".into(), String::new(), loaded);
+        assert!(check(&p).iter().all(|i| i.model.is_empty()), "{:?}", check(&p));
+        let u = &mut p.underlays[0];
+        u.objects[1].guid = u.objects[0].guid.clone();
+        u.objects[2].guid.clear();
+        u.objects[2].properties.insert("Pset.".into(), "x".into());
+        u.mesh[u.objects[3].start][0].x = f64::NAN;
+        u.objects[4].len = 0;
+        let found = check(&p);
+        let of = |c: Check| found.iter().filter(|i| i.check == c && i.model == "other.ifc").count();
+        assert_eq!((of(Check::Guid), of(Check::Property), of(Check::Coordinates), of(Check::Mesh)), (3, 1, 1, 1), "{found:#?}");
+        assert!(found.iter().all(|i| i.fix.is_none() || i.model.is_empty()));
+        // 같은 자리의 같은 객체와, 형상 구간을 벗어난 객체
+        let u = &mut p.underlays[0];
+        let (start, len) = (u.objects[0].start, u.objects[0].len);
+        (u.objects[4].start, u.objects[4].len) = (start, len);
+        u.objects[1].start = 10_000;
+        let found = check(&p);
+        assert!(found.iter().any(|i| i.check == Check::Duplicate));
+        assert!(found.iter().any(|i| i.check == Check::Host && !i.model.is_empty()));
     }
 
     #[test]
