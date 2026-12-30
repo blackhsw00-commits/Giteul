@@ -401,6 +401,8 @@ enum Action {
     ExportObj,
     ExportIfc,
     ImportIfc,
+    IfcMapping,
+    ClearIfcMapping,
     Render,
     Options,
     Recover,
@@ -979,6 +981,27 @@ impl App {
                         Ok(()) => tr("Exported", "내보냈습니다").into(),
                         Err(e) => e.to_string(),
                     };
+                }
+            }
+            Action::IfcMapping => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Text", &["txt"]).pick_file() {
+                    let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
+                        let source = String::from_utf8_lossy(&bytes).into_owned();
+                        ifc::parse_mapping(&source).map(|m| (source, m.len()))
+                    });
+                    match read {
+                        Ok((source, count)) => {
+                            self.edit(|p| p.ifc_mapping = source);
+                            self.message = trf!("IFC property sets: {count}", "IFC 속성 세트 {count}개");
+                        }
+                        Err(e) => self.message = e,
+                    }
+                }
+            }
+            Action::ClearIfcMapping => {
+                if !self.project.ifc_mapping.is_empty() {
+                    self.edit(|p| p.ifc_mapping.clear());
+                    self.message = tr("IFC property mapping cleared", "IFC 속성 매핑을 해제했습니다").into();
                 }
             }
             Action::ImportIfc => {
@@ -3165,6 +3188,8 @@ impl App {
                     (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj),
                     (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc),
                     (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc),
+                    (tr("IFC Property Mapping…", "IFC 속성 매핑…"), Action::IfcMapping),
+                    (tr("Clear IFC Property Mapping", "IFC 속성 매핑 해제"), Action::ClearIfcMapping),
                     (tr("Recover Autosave", "자동 저장 복구"), Action::Recover),
                     (tr("Purge Unused", "사용하지 않는 항목 제거"), Action::Purge),
                 ] {

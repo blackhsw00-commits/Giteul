@@ -111,6 +111,18 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 
 3D 뷰 위의 Render… 버튼. 현재 시점을 광선 추적으로 그려 PNG로 저장합니다. 태양 방향은 3D 뷰의 그림자 설정(Sun)을 따릅니다. 해상도 3종, 품질 3종.
 
+### IFC 속성 매핑
+
+File → IFC Property Mapping…에서 탭으로 구분한 텍스트 파일을 불러옵니다. 내용은 프로젝트에 저장되고 IFC 내보내기에 반영됩니다.
+
+```
+PropertySet:	My_Pset	I	IfcWall,IfcSlab
+	FireName	Text	Type Name
+	Thick	Length	Thickness
+```
+
+형식은 Text, Length, Real, Integer, Boolean입니다. 원본은 Mark, Comments, Type Name, Family, Thickness, Width, Height 또는 패밀리 매개변수 이름입니다.
+
 ### IFC 링크
 
 File → Link IFC…: IFC 파일의 형상을 참조용으로 불러옵니다(수정 불가). 평면에는 선으로, 3D와 렌더링에는 입체로 표시합니다. 원점끼리 맞추며, 벽의 문·창 구멍 빼기는 적용하지 않습니다.

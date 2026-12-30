@@ -1,5 +1,6 @@
 //! IFC4 내보내기. 레벨은 층, 요소는 분류에 맞는 IFC 객체, 형상은 면 모음(Brep)으로 쓴다. 단위 mm.
 
+use crate::i18n::trf;
 use crate::model::{Category, FamilyType, Kind, Project};
 use glam::DVec3;
 use std::collections::HashMap;
@@ -73,6 +74,123 @@ fn class(c: Category) -> Option<&'static str> {
         Category::Component => "IFCBUILDINGELEMENTPROXY",
         Category::Pad => return None,
     })
+}
+
+/// 사용자 지정 속성 세트. Revit의 속성 세트 정의 파일과 같은 탭 구분 형식이다.
+pub struct Mapping {
+    set: String,
+    classes: Vec<String>,
+    /// (IFC 속성 이름, 데이터 형식, 원본 매개변수)
+    props: Vec<(String, &'static str, String)>,
+}
+
+/// "PropertySet:\t이름\tI\tIfcWall,IfcSlab" 줄과 그 아래의 "\t속성\t형식\t매개변수" 줄을 읽는다. #은 주석.
+pub fn parse_mapping(source: &str) -> Result<Vec<Mapping>, String> {
+    let mut out: Vec<Mapping> = Vec::new();
+    for (number, line) in source.trim_start_matches('\u{feff}').lines().enumerate() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let number = number + 1;
+        let error = || trf!("Invalid property mapping at line {number}", "속성 매핑 {number}번째 줄이 잘못되었습니다");
+        let cells: Vec<&str> = line.split('\t').map(str::trim).collect();
+        if cells[0] == "PropertySet:" {
+            let [_, set, _, classes] = cells[..] else { return Err(error()) };
+            if set.is_empty() {
+                return Err(error());
+            }
+            let classes = classes.split(',').map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty()).collect();
+            out.push(Mapping { set: set.into(), classes, props: vec![] });
+        } else {
+            let (Some(mapping), ["", name, kind, rest @ ..]) = (out.last_mut(), &cells[..]) else { return Err(error()) };
+            let kind = match kind.to_lowercase().as_str() {
+                "text" | "label" => "IFCLABEL",
+                "length" => "IFCLENGTHMEASURE",
+                "real" => "IFCREAL",
+                "integer" => "IFCINTEGER",
+                "boolean" => "IFCBOOLEAN",
+                _ => return Err(error()),
+            };
+            if name.is_empty() {
+                return Err(error());
+            }
+            // 원본을 생략하면 속성 이름을 매개변수 이름으로 쓴다.
+            let from = rest.first().copied().filter(|r| !r.is_empty()).unwrap_or(name);
+            mapping.props.push((name.to_string(), kind, from.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+enum Value {
+    Text(String),
+    Number(f64),
+}
+
+/// 객체의 매개변수 값. 내장 항목, 패밀리 매개변수 순으로 찾는다.
+fn parameter(project: &Project, element: u64, ty: &FamilyType, name: &str) -> Option<Value> {
+    let remark = project.remarks.get(&element);
+    let text = |s: &str| (!s.is_empty()).then(|| Value::Text(s.to_string()));
+    let number = |v: f64| (v > 0.0).then_some(Value::Number(v));
+    match name {
+        "Mark" => return text(&remark?.mark),
+        "Comments" => return text(&remark?.comments),
+        "Type Name" => return text(&ty.name),
+        "Family" => return text(&ty.family),
+        "Thickness" => return number(ty.thickness),
+        "Width" => return number(ty.width),
+        "Height" => return number(ty.height),
+        _ => {}
+    }
+    let family = &project.families.iter().find(|f| f.id == ty.source)?.family;
+    let def = family.types.iter().find(|d| d.name == ty.name);
+    let own = project.instance_values.get(&element).map(|v| family.with_instance(def, v));
+    let values = own.as_ref().or(def);
+    values
+        .and_then(|d| d.values.iter().find(|v| v.0 == name).map(|v| v.1))
+        .or_else(|| family.params.iter().find(|p| p.name == name && p.formula.trim().is_empty()).map(|p| p.value))
+        .map(Value::Number)
+}
+
+fn custom_properties(f: &mut File, element: u64, product: usize, project: &Project, ty: &FamilyType, class: &str, mappings: &[Mapping]) {
+    for (index, mapping) in mappings.iter().enumerate() {
+        if !mapping.classes.iter().any(|c| c == class) {
+            continue;
+        }
+        let mut ids = Vec::new();
+        for (name, kind, from) in &mapping.props {
+            let Some(value) = parameter(project, element, ty, from) else { continue };
+            // 값의 형식이 맞지 않으면 그 속성은 쓰지 않는다.
+            let written = match (*kind, value) {
+                ("IFCLABEL", Value::Text(s)) => text(&s),
+                ("IFCLABEL", Value::Number(v)) => text(real(v).trim_end_matches('.')),
+                (_, Value::Text(s)) => match (*kind, s.trim()) {
+                    ("IFCBOOLEAN", "Yes" | "yes" | "true" | "1") => ".T.".into(),
+                    ("IFCBOOLEAN", "No" | "no" | "false" | "0") => ".F.".into(),
+                    ("IFCINTEGER", s) => match s.parse::<i64>() {
+                        Ok(v) => v.to_string(),
+                        Err(_) => continue,
+                    },
+                    ("IFCREAL" | "IFCLENGTHMEASURE", s) => match s.parse::<f64>() {
+                        Ok(v) if v.is_finite() => real(v),
+                        _ => continue,
+                    },
+                    _ => continue,
+                },
+                ("IFCBOOLEAN", Value::Number(v)) => if v != 0.0 { ".T." } else { ".F." }.into(),
+                ("IFCINTEGER", Value::Number(v)) => format!("{}", v.round() as i64),
+                (_, Value::Number(v)) => real(v),
+            };
+            ids.push(f.add(format!("IFCPROPERTYSINGLEVALUE({},$,{kind}({written}),$)", text(name))));
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        // 속성 세트마다 다른 ID가 되도록 종류 번호를 나눈다.
+        let kind = 100 + index as u64 * 2;
+        let set = f.add(format!("IFCPROPERTYSET({},$,{},$,{})", guid(kind, element), text(&mapping.set), list(&ids)));
+        f.add(format!("IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{product}),#{set})", guid(kind + 1, element)));
+    }
 }
 
 /// 속성 매핑: 유형 이름·패밀리·마크·주석·두께를 IFC 속성 세트로 쓴다.
@@ -175,6 +293,8 @@ pub fn export(project: &Project) -> String {
         solids.entry(prism.owner).or_default().push(f.add(format!("IFCFACETEDBREP(#{shell})")));
     }
 
+    // 불러올 때 검사한 내용이므로 잘못된 매핑은 건너뛴다.
+    let mappings = parse_mapping(&project.ifc_mapping).unwrap_or_default();
     let mut contained: Vec<Vec<usize>> = vec![vec![]; levels.len()];
     for e in &project.elements {
         let (Some(items), Some(ty)) = (solids.get(&e.id), project.ty(e.type_id)) else { continue };
@@ -204,6 +324,7 @@ pub fn export(project: &Project) -> String {
         };
         let id = f.add(format!("{name}({head}{tail})"));
         properties(&mut f, e.id, id, project, ty);
+        custom_properties(&mut f, e.id, id, project, ty, name, &mappings);
         if let Some(i) = level.and_then(|l| levels.iter().position(|x| x.id == l)) {
             contained[i].push(id);
         } else if let Some(first) = contained.first_mut() {
@@ -229,6 +350,19 @@ mod tests {
     use super::*;
     use crate::model::{LocationLine, WallTop};
     use glam::DVec2;
+
+    #[test]
+    fn user_property_sets_follow_the_mapping_file() {
+        let mut p = crate::sample_project();
+        p.ifc_mapping =
+            "# test\nPropertySet:\tMy_Pset\tI\tIfcWall\n\tFireName\tText\tType Name\n\tThick\tLength\tThickness\n\tMissing\tText\tNope\n"
+                .into();
+        let out = export(&p);
+        assert!(out.contains("'My_Pset'") && out.contains("'FireName'") && out.contains("IFCLENGTHMEASURE("));
+        assert!(!out.contains("'Missing'"));
+        assert!(parse_mapping("\tNoSet\tText\tMark").is_err());
+        assert!(parse_mapping("PropertySet:\tA\tI\tIfcWall\n\tX\tColor\tMark").is_err());
+    }
 
     #[test]
     fn exports_a_wall_on_a_storey() {
