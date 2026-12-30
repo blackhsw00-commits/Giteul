@@ -2,7 +2,7 @@
 
 use crate::family::Material;
 use crate::i18n::{tr, trf};
-use crate::model::{Category, Project, ViewSettings};
+use crate::model::{Category, LIGHT, Project, ViewSettings};
 use crate::terrain::{self, CHUNKS};
 use crate::view::{Camera3D, base_color};
 use eframe::egui::{self, Rect};
@@ -19,6 +19,8 @@ struct Surface {
     color: DVec3,
     pattern: u8,
     glass: bool,
+    /// 켜진 조명 기구 면
+    emit: bool,
 }
 
 struct Triangle {
@@ -50,8 +52,22 @@ pub struct Model {
     clip: Option<[DVec3; 2]>,
     /// 지형이 없을 때 바닥면 높이
     floor: Option<f64>,
-    sun: DVec3,
+    sun: Option<DVec3>,
+    /// 점광원 위치 (조명 패밀리 아래쪽)
+    lights: Vec<DVec3>,
 }
+
+/// 조명 방식. Revit처럼 해와 인공 조명을 고른다.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Scheme {
+    #[default]
+    SunAndArtificial,
+    Sun,
+    Artificial,
+}
+
+/// 조명 빛의 색(선형)과 세기 (1 m 거리 기준)
+const LAMP: DVec3 = DVec3::new(5.0, 4.3, 3.3);
 
 fn linear(c: [f32; 3]) -> DVec3 {
     DVec3::new((c[0] as f64).powf(2.2), (c[1] as f64).powf(2.2), (c[2] as f64).powf(2.2))
@@ -69,23 +85,43 @@ impl Model {
                 triangles.push(Triangle { a: points[0], e1, e2, normals, surface });
             }
         };
+        let lamps: HashSet<u64> = project
+            .elements
+            .iter()
+            .filter(|e| project.ty(e.type_id).is_some_and(|t| t.source == 0 && t.family == LIGHT))
+            .map(|e| e.id)
+            .collect();
+        // 조명마다 형상 상자를 구해 바닥 면 바로 아래에 광원을 둔다.
+        let mut boxes: std::collections::BTreeMap<u64, [DVec3; 2]> = Default::default();
+        for p in prisms.iter().filter(|p| lamps.contains(&p.owner)) {
+            let b = boxes.entry(p.owner).or_insert([DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)]);
+            for point in p.triangles().into_iter().flat_map(|t| t.1) {
+                *b = [b[0].min(point), b[1].max(point)];
+            }
+        }
+        let lights = boxes.values().map(|[lo, hi]| DVec3::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z - 40.0)).collect();
         for p in &prisms {
             let (color, pattern) = types.get(&p.owner).copied().unwrap_or((None, 0));
             let color = p.material.map_or_else(|| color.map_or(base_color(p.category), |c| c.map(|v| v as f32 / 255.0)), |m| m.color());
             let glass = p.material == Some(Material::Glass) || (p.material.is_none() && p.category == Category::Window);
-            let surface = Surface { color: linear(color), pattern: if p.material.is_none() { pattern } else { 0 }, glass };
+            let surface = Surface {
+                color: linear(color),
+                pattern: if p.material.is_none() { pattern } else { 0 },
+                glass,
+                emit: lamps.contains(&p.owner),
+            };
             for (normals, points) in p.triangles() {
                 push(points, normals, surface);
             }
         }
-        let linked = Surface { color: linear([0.62, 0.66, 0.72]), pattern: 0, glass: false };
+        let linked = Surface { color: linear([0.62, 0.66, 0.72]), pattern: 0, glass: false, emit: false };
         for t in project.underlays.iter().flat_map(|u| &u.mesh) {
             let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
             push(*t, [normal; 3], linked);
         }
         let ground = project.ground();
         if let Some(heights) = &ground {
-            let surface = Surface { color: linear([0.36, 0.46, 0.27]), pattern: 0, glass: false };
+            let surface = Surface { color: linear([0.36, 0.46, 0.27]), pattern: 0, glass: false, emit: false };
             for cy in 0..CHUNKS {
                 for cx in 0..CHUNKS {
                     for t in terrain::chunk_triangles(heights, cx, cy, 2, [2; 4]) {
@@ -110,11 +146,20 @@ impl Model {
         };
         let (azimuth, altitude) = (settings.azimuth.to_radians(), settings.altitude.clamp(5.0, 89.0).to_radians());
         let sun = DVec3::new(azimuth.sin() * altitude.cos(), azimuth.cos() * altitude.cos(), altitude.sin());
-        let mut model = Model { triangles, nodes: vec![], clip: settings.section_box, floor, sun };
+        let mut model = Model { triangles, nodes: vec![], clip: settings.section_box, floor, sun: Some(sun), lights };
         if !model.triangles.is_empty() {
             model.build(0, model.triangles.len());
         }
         model
+    }
+
+    pub fn with_scheme(mut self, scheme: Scheme) -> Self {
+        match scheme {
+            Scheme::SunAndArtificial => {}
+            Scheme::Sun => self.lights.clear(),
+            Scheme::Artificial => self.sun = None,
+        }
+        self
     }
 
     /// 삼각형 범위를 감싸는 상자 나무를 만든다.
@@ -153,19 +198,19 @@ impl Model {
         self.clip.is_none_or(|[lo, hi]| p.cmpge(lo).all() && p.cmple(hi).all())
     }
 
-    /// 가장 가까운 교차점. any면 아무 교차나 찾으면 끝낸다 (그림자, 유리는 통과).
-    fn trace(&self, origin: DVec3, dir: DVec3, any: bool) -> Option<Hit> {
+    /// reach 안에서 가장 가까운 교차점. any면 아무 교차나 찾으면 끝낸다 (그림자, 유리는 통과).
+    fn trace(&self, origin: DVec3, dir: DVec3, any: bool, reach: f64) -> Option<Hit> {
         let mut best: Option<Hit> = None;
-        let mut limit = f64::MAX;
+        let mut limit = reach;
         if let Some(z) = self.floor {
             let t = (z - origin.z) / dir.z;
-            if t > 1e-3 && t.is_finite() && self.inside(origin + dir * t) {
+            if t > 1e-3 && t < reach && self.inside(origin + dir * t) {
                 limit = t;
                 best = Some(Hit {
                     t,
                     normal: DVec3::Z,
                     face: DVec3::Z,
-                    surface: Surface { color: DVec3::splat(0.16), pattern: 0, glass: false },
+                    surface: Surface { color: DVec3::splat(0.16), pattern: 0, glass: false, emit: false },
                 });
                 if any {
                     return best;
@@ -231,7 +276,10 @@ impl Model {
         best
     }
 
-    fn sky(dir: DVec3) -> DVec3 {
+    fn sky(&self, dir: DVec3) -> DVec3 {
+        if self.sun.is_none() {
+            return DVec3::new(0.012, 0.016, 0.03);
+        }
         let k = dir.z.max(0.0).sqrt();
         DVec3::new(0.80, 0.85, 0.92).lerp(DVec3::new(0.28, 0.48, 0.85), k)
     }
@@ -242,8 +290,8 @@ impl Model {
         let mut weight = DVec3::ONE;
         let mut bounces = 0;
         for _ in 0..8 {
-            let Some(hit) = self.trace(origin, dir, false) else {
-                return total + weight * Self::sky(dir);
+            let Some(hit) = self.trace(origin, dir, false, f64::MAX) else {
+                return total + weight * self.sky(dir);
             };
             let point = origin + dir * hit.t;
             if hit.surface.glass {
@@ -258,13 +306,35 @@ impl Model {
                 }
                 continue;
             }
+            if hit.surface.emit {
+                // 직접 빛은 광원에서 계산하므로 눈에 바로 보일 때만 밝게 한다.
+                if bounces == 0 && !self.lights.is_empty() {
+                    total += weight * LAMP * 0.3;
+                }
+                if !self.lights.is_empty() {
+                    break;
+                }
+            }
             let color = hit.surface.color * pattern(hit.surface.pattern, point, hit.face);
             let start = point + hit.face;
             // 태양은 약간의 크기가 있어 그림자 가장자리가 부드럽다.
-            let toward = (self.sun + random.sphere() * 0.01).normalize();
-            let facing = hit.normal.dot(toward);
-            if facing > 0.0 && hit.face.dot(toward) > 0.0 && self.trace(start, toward, true).is_none() {
-                total += weight * color * DVec3::new(1.35, 1.26, 1.12) * facing;
+            if let Some(sun) = self.sun {
+                let toward = (sun + random.sphere() * 0.01).normalize();
+                let facing = hit.normal.dot(toward);
+                if facing > 0.0 && hit.face.dot(toward) > 0.0 && self.trace(start, toward, true, f64::MAX).is_none() {
+                    total += weight * color * DVec3::new(1.35, 1.26, 1.12) * facing;
+                }
+            }
+            for lamp in &self.lights {
+                // 거리의 제곱에 반비례한다. 광원에도 약간의 크기를 준다.
+                let to = *lamp + random.sphere() * 60.0 - start;
+                let distance = to.length();
+                let toward = to / distance;
+                let facing = hit.normal.dot(toward);
+                if facing > 0.0 && hit.face.dot(toward) > 0.0 && self.trace(start, toward, true, distance).is_none() {
+                    let meters = (distance / 1000.0).max(0.5);
+                    total += weight * color * LAMP * facing / (meters * meters);
+                }
             }
             bounces += 1;
             if bounces > 2 {
@@ -398,6 +468,7 @@ impl Drop for Job {
 pub struct Window {
     size: usize,
     quality: usize,
+    scheme: Scheme,
     job: Option<Job>,
     texture: Option<egui::TextureHandle>,
     message: String,
@@ -453,6 +524,17 @@ impl Window {
                             ui.selectable_value(&mut self.quality, i, *name);
                         }
                     });
+                    let schemes = [
+                        (Scheme::SunAndArtificial, tr("Sun and artificial", "해 + 인공 조명")),
+                        (Scheme::Sun, tr("Sun only", "해만")),
+                        (Scheme::Artificial, tr("Artificial only", "인공 조명만")),
+                    ];
+                    let selected = schemes.iter().find(|s| s.0 == self.scheme).map_or("", |s| s.1);
+                    egui::ComboBox::from_id_salt("render scheme").selected_text(selected).show_ui(ui, |ui| {
+                        for (scheme, name) in schemes {
+                            ui.selectable_value(&mut self.scheme, scheme, name);
+                        }
+                    });
                     if running {
                         if ui.button(tr("Stop", "중지")).clicked() {
                             if let Some(job) = &self.job {
@@ -497,7 +579,7 @@ impl Window {
             },
         );
         if begin {
-            self.start(model(), camera);
+            self.start(model().with_scheme(self.scheme), camera);
         }
         open
     }
@@ -507,6 +589,39 @@ impl Window {
 mod tests {
     use super::*;
     use crate::model::{Kind, LocationLine, WallTop};
+
+    #[test]
+    fn a_ceiling_light_brightens_the_floor_at_night() {
+        let mut p = Project::new();
+        let level = p.levels[0].id;
+        let lamp = p.types.iter().find(|t| t.family == LIGHT).map(|t| (t.id, t.thickness)).unwrap();
+        let at = DVec2::ZERO;
+        let offset = p.light_offset(level, at, lamp.1);
+        p.add(lamp.0, Kind::Component { level, position: at, offset, angle: 0.0 });
+        // 바닥 높이를 0으로 정하기 위한 벽
+        let wall = p.types[0].id;
+        p.add(
+            wall,
+            Kind::Wall {
+                a: DVec2::new(-2000.0, 9000.0),
+                b: DVec2::new(2000.0, 9000.0),
+                location: LocationLine::Center,
+                base: level,
+                base_offset: 0.0,
+                top: WallTop::Unconnected(3000.0),
+                bulge: 0.0,
+            },
+        );
+        let settings = ViewSettings::default();
+        let night = Model::new(&p, &settings, &HashSet::new()).with_scheme(Scheme::Artificial);
+        assert_eq!(night.lights.len(), 1);
+        let mut random = Random(7);
+        let below = night.radiance(DVec3::new(0.0, -100.0, 1000.0), -DVec3::Z, &mut random);
+        let far = night.radiance(DVec3::new(20000.0, 0.0, 1000.0), -DVec3::Z, &mut random);
+        assert!(below.x > far.x * 5.0, "{below} {far}");
+        let sunny = Model::new(&p, &settings, &HashSet::new()).with_scheme(Scheme::Sun);
+        assert!(sunny.lights.is_empty() && sunny.sun.is_some());
+    }
 
     #[test]
     fn a_wall_is_hit_and_casts_a_shadow() {
@@ -526,9 +641,9 @@ mod tests {
         );
         let settings = ViewSettings { azimuth: 0.0, altitude: 45.0, ..Default::default() };
         let model = Model::new(&p, &settings, &HashSet::new());
-        assert!(model.trace(DVec3::new(0.0, -5000.0, 1500.0), DVec3::Y, false).is_some());
-        assert!(model.trace(DVec3::new(0.0, -1000.0, 0.0), model.sun, true).is_some());
-        assert!(model.trace(DVec3::new(0.0, 1000.0, 0.0), model.sun, true).is_none());
+        assert!(model.trace(DVec3::new(0.0, -5000.0, 1500.0), DVec3::Y, false, f64::MAX).is_some());
+        assert!(model.trace(DVec3::new(0.0, -1000.0, 0.0), model.sun.unwrap(), true, f64::MAX).is_some());
+        assert!(model.trace(DVec3::new(0.0, 1000.0, 0.0), model.sun.unwrap(), true, f64::MAX).is_none());
         let stop = AtomicBool::new(false);
         let mut sum = vec![DVec3::ZERO; 32 * 18];
         pass(&model, &Camera3D::new(), 32, &mut sum, 0, &stop);
