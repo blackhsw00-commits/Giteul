@@ -439,7 +439,40 @@ impl App {
             if let Some((column, row, kind)) = change {
                 self.edit(|p| p.set_panel(id, column, row, kind));
             }
+            self.curtain_grid_lines(ui, id);
         }
+    }
+
+    /// 커튼월 그리드 선을 하나씩 옮기고 넣고 뺀다.
+    fn curtain_grid_lines(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some((columns, rows)) = self.project.curtain_lines(id) else { return };
+        ui.collapsing(tr("Grid Lines", "그리드 선"), |ui| {
+            for (vertical, lines, title) in [(true, &columns, tr("Vertical", "세로선")), (false, &rows, tr("Horizontal", "가로선"))] {
+                ui.horizontal(|ui| {
+                    ui.label(title);
+                    if ui.small_button(tr("Add", "추가")).clicked() {
+                        self.edit(|p| {
+                            p.add_curtain_line(id, vertical);
+                        });
+                    }
+                });
+                for (index, line) in lines.iter().skip(1).take(lines.len() - 2).enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut value = *line;
+                        let field = crate::theme::length(&mut value).speed(10.0).update_while_editing(false);
+                        if ui.add(field).changed() {
+                            self.edit(|p| p.move_curtain_line(id, vertical, index, value));
+                        }
+                        if ui.small_button("×").clicked() {
+                            self.edit(|p| p.remove_curtain_line(id, vertical, index));
+                        }
+                    });
+                }
+            }
+            if ui.button(tr("Reset Grid", "그리드 초기화")).clicked() {
+                self.edit(|p| p.reset_curtain_grid(id));
+            }
+        });
     }
 
     pub(crate) fn clash_window(&mut self, ctx: &egui::Context) {

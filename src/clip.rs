@@ -95,6 +95,11 @@ impl Project {
         for s in source.slopes.iter().filter(|s| map.contains_key(&s.floor)) {
             self.set_slope(map[&s.floor], s.gradient);
         }
+        for g in source.curtain_grids.iter().filter(|g| map.contains_key(&g.wall)) {
+            let wall = map[&g.wall];
+            self.curtain_grids.retain(|old| old.wall != wall);
+            self.curtain_grids.push(crate::extras::CurtainGrid { wall, ..g.clone() });
+        }
         for s in source.panels.iter().filter(|s| map.contains_key(&s.wall)) {
             self.set_panel(map[&s.wall], s.column, s.row, s.kind);
         }

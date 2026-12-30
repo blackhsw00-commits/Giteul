@@ -363,6 +363,8 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<crate::extras::Panel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curtain_grids: Vec<crate::extras::CurtainGrid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<crate::extras::Preset>,
     /// 탐색기 폴더: 뷰 키 -> 폴더 이름
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1251,6 +1253,7 @@ impl Project {
             folders: Default::default(),
             slopes: vec![],
             panels: vec![],
+            curtain_grids: vec![],
             materials: vec![],
             graphics: Default::default(),
             templates: vec![],
@@ -2243,9 +2246,7 @@ impl Project {
     /// 커튼월: 간격(type.width)을 넘지 않게 나눈 유리판과 멀리언
     fn curtain_prisms(&self, id: u64, t: &FamilyType) -> Vec<Prism> {
         let (Some(s), Some((z0, z1))) = (self.wall_shape(id), self.wall_z(id)) else { return vec![] };
-        let spacing = t.width.max(200.0);
-        let (columns, rows) = ((s.length / spacing).ceil().max(1.0) as usize, ((z1 - z0) / spacing).ceil().max(1.0) as usize);
-        let (dx, dz) = (s.length / columns as f64, (z1 - z0) / rows as f64);
+        let Some((xs, zs)) = self.curtain_lines(id) else { return vec![] };
         let openings = self.openings(id);
         // from..to 구간을 두께 depth의 다각형으로
         let slab = |from: f64, to: f64, depth: f64| {
@@ -2260,31 +2261,30 @@ impl Project {
                 out.push(Prism::new(id, category, slab(from, to, depth), lo, hi));
             }
         };
-        for i in 0..columns {
-            let (from, to) = (dx * i as f64, dx * (i + 1) as f64);
+        for (i, cell) in xs.windows(2).enumerate() {
+            let (from, to) = (cell[0], cell[1]);
             // 곡선 벽은 한 칸을 다시 잘게 나눈다.
             let pieces = if s.curve.is_arc() { 4 } else { 1 };
             for k in 0..pieces {
                 let (p, q) = (from + (to - from) * k as f64 / pieces as f64, from + (to - from) * (k + 1) as f64 / pieces as f64);
-                for j in 0..rows {
-                    let base = z0 + dz * j as f64;
+                for (j, row) in zs.windows(2).enumerate() {
+                    let (lo, hi) = (z0 + row[0], z0 + row[1]);
                     match self.panel_of(id, i, j) {
-                        0 => push(Category::Window, p, q, 20.0, base, base + dz),
-                        1 => push(Category::Wall, p, q, 30.0, base, base + dz),
+                        0 => push(Category::Window, p, q, 20.0, lo, hi),
+                        1 => push(Category::Wall, p, q, 30.0, lo, hi),
                         _ => {}
                     }
                 }
-                for j in 0..=rows {
-                    let y = (z0 + dz * j as f64 - 25.0).clamp(z0, z1 - 50.0);
+                for z in &zs {
+                    let y = (z0 + z - 25.0).clamp(z0, z1 - 50.0);
                     push(Category::Railing, p, q, t.thickness, y, y + 50.0);
                 }
             }
         }
-        for i in 0..=columns {
-            let at = (dx * i as f64 - 25.0).clamp(0.0, (s.length - 50.0).max(0.0));
-            for j in 0..rows {
-                let base = z0 + dz * j as f64;
-                push(Category::Railing, at, at + 50.0, t.thickness + 10.0, base, base + dz);
+        for x in &xs {
+            let at = (x - 25.0).clamp(0.0, (s.length - 50.0).max(0.0));
+            for row in zs.windows(2) {
+                push(Category::Railing, at, at + 50.0, t.thickness + 10.0, z0 + row[0], z0 + row[1]);
             }
         }
         out
@@ -2605,6 +2605,7 @@ impl Project {
         self.remarks.retain(|id, _| elements.iter().any(|e| e.id == *id));
         self.slopes.retain(|s| elements.iter().any(|e| e.id == s.floor));
         self.panels.retain(|p| elements.iter().any(|e| e.id == p.wall));
+        self.curtain_grids.retain(|g| elements.iter().any(|e| e.id == g.wall));
         self.unjoined.retain(|(wall, _)| elements.iter().any(|e| e.id == *wall));
         self.attached.retain(|wall, roof| elements.iter().any(|e| e.id == *wall) && elements.iter().any(|e| e.id == *roof));
     }

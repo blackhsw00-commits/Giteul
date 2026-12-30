@@ -21,6 +21,17 @@ pub struct Panel {
     pub kind: u8,
 }
 
+/// 칸 간격을 직접 편집한 커튼월. columns는 시작점부터의 거리, rows는 밑에서의 높이 (mm, 안쪽 선만)
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CurtainGrid {
+    pub wall: u64,
+    pub columns: Vec<f64>,
+    pub rows: Vec<f64>,
+}
+
+/// 그리드 선 사이의 최소 간격
+const MIN_CELL: f64 = 100.0;
+
 /// 재료 라이브러리 항목
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Preset {
@@ -121,12 +132,108 @@ impl Project {
         (1..).map(|n| format!("{} {n}", tr("Folder", "폴더"))).find(|name| !self.folders.values().any(|f| f == name)).unwrap_or_default()
     }
 
-    /// 커튼월의 (열, 행) 수
-    pub fn curtain_cells(&self, wall: u64) -> Option<(usize, usize)> {
+    /// 커튼월의 세로선·가로선 위치. 양 끝을 포함한다.
+    pub fn curtain_lines(&self, wall: u64) -> Option<(Vec<f64>, Vec<f64>)> {
         let t = self.ty(self.element(wall)?.type_id).filter(|t| t.family == CURTAIN)?;
         let (s, (z0, z1)) = (self.wall_shape(wall)?, self.wall_z(wall)?);
         let spacing = t.width.max(200.0);
-        Some(((s.length / spacing).ceil().max(1.0) as usize, ((z1 - z0) / spacing).ceil().max(1.0) as usize))
+        let edited = self.curtain_grids.iter().find(|g| g.wall == wall);
+        let lines = |total: f64, inner: Option<&Vec<f64>>| {
+            let mut out = vec![0.0];
+            match inner {
+                // 벽이 짧아지면 밖으로 나간 선은 쓰지 않는다.
+                Some(inner) => out.extend(inner.iter().copied().filter(|v| *v > 1.0 && *v < total - 1.0)),
+                None => {
+                    let cells = (total / spacing).ceil().max(1.0) as usize;
+                    out.extend((1..cells).map(|i| total * i as f64 / cells as f64));
+                }
+            }
+            out.push(total);
+            out
+        };
+        Some((lines(s.length, edited.map(|g| &g.columns)), lines(z1 - z0, edited.map(|g| &g.rows))))
+    }
+
+    /// 커튼월의 (열, 행) 수
+    pub fn curtain_cells(&self, wall: u64) -> Option<(usize, usize)> {
+        let (columns, rows) = self.curtain_lines(wall)?;
+        Some((columns.len() - 1, rows.len() - 1))
+    }
+
+    /// 편집할 수 있게 현재 선을 저장해 둔다.
+    fn curtain_grid_mut(&mut self, wall: u64) -> Option<&mut CurtainGrid> {
+        if !self.curtain_grids.iter().any(|g| g.wall == wall) {
+            let (columns, rows) = self.curtain_lines(wall)?;
+            let inner = |v: Vec<f64>| v[1..v.len() - 1].to_vec();
+            self.curtain_grids.push(CurtainGrid { wall, columns: inner(columns), rows: inner(rows) });
+        }
+        self.curtain_grids.iter_mut().find(|g| g.wall == wall)
+    }
+
+    /// 가장 넓은 칸을 반으로 나누는 선을 넣는다. vertical이면 세로선.
+    pub fn add_curtain_line(&mut self, wall: u64, vertical: bool) -> bool {
+        let Some((columns, rows)) = self.curtain_lines(wall) else { return false };
+        let lines = if vertical { columns } else { rows };
+        let widest = lines.windows(2).enumerate().rev().max_by(|a, b| (a.1[1] - a.1[0]).total_cmp(&(b.1[1] - b.1[0])));
+        let Some((cell, pair)) = widest.filter(|(_, w)| w[1] - w[0] >= MIN_CELL * 2.0) else { return false };
+        let middle = (pair[0] + pair[1]) / 2.0;
+        let Some(grid) = self.curtain_grid_mut(wall) else { return false };
+        let inner = if vertical { &mut grid.columns } else { &mut grid.rows };
+        inner.push(middle);
+        inner.sort_by(f64::total_cmp);
+        // 뒤쪽 칸의 번호를 밀고, 나눈 칸은 같은 패널로 채운다.
+        let mut copies = Vec::new();
+        for p in self.panels.iter_mut().filter(|p| p.wall == wall) {
+            let index = if vertical { &mut p.column } else { &mut p.row };
+            if *index > cell {
+                *index += 1;
+            } else if *index == cell {
+                let mut copy = *p;
+                *(if vertical { &mut copy.column } else { &mut copy.row }) += 1;
+                copies.push(copy);
+            }
+        }
+        self.panels.extend(copies);
+        true
+    }
+
+    /// index번째 안쪽 선을 지우고 양옆 칸을 합친다 (앞 칸의 패널이 남는다).
+    pub fn remove_curtain_line(&mut self, wall: u64, vertical: bool, index: usize) {
+        let Some(grid) = self.curtain_grid_mut(wall) else { return };
+        let inner = if vertical { &mut grid.columns } else { &mut grid.rows };
+        if index >= inner.len() {
+            return;
+        }
+        inner.remove(index);
+        let at = |p: &Panel| if vertical { p.column } else { p.row };
+        self.panels.retain(|p| p.wall != wall || at(p) != index + 1);
+        for p in self.panels.iter_mut().filter(|p| p.wall == wall) {
+            let i = if vertical { &mut p.column } else { &mut p.row };
+            if *i > index + 1 {
+                *i -= 1;
+            }
+        }
+    }
+
+    /// index번째 안쪽 선을 옮긴다. 이웃 선을 넘지 않는다.
+    pub fn move_curtain_line(&mut self, wall: u64, vertical: bool, index: usize, to: f64) {
+        let Some((columns, rows)) = self.curtain_lines(wall) else { return };
+        let lines = if vertical { columns } else { rows };
+        let (Some(&low), Some(&high)) = (lines.get(index), lines.get(index + 2)) else { return };
+        if high - low < MIN_CELL * 2.0 || !to.is_finite() {
+            return;
+        }
+        let Some(grid) = self.curtain_grid_mut(wall) else { return };
+        if let Some(line) = (if vertical { &mut grid.columns } else { &mut grid.rows }).get_mut(index) {
+            *line = to.clamp(low + MIN_CELL, high - MIN_CELL);
+        }
+    }
+
+    /// 유형의 간격으로 되돌린다.
+    pub fn reset_curtain_grid(&mut self, wall: u64) {
+        self.curtain_grids.retain(|g| g.wall != wall);
+        let Some((columns, rows)) = self.curtain_cells(wall) else { return };
+        self.panels.retain(|p| p.wall != wall || (p.column < columns && p.row < rows));
     }
 }
 
@@ -175,6 +282,42 @@ mod tests {
         assert!(!p.move_view("sheet902", "sec1"));
         p.set_folder("sheet902", None);
         assert!(!p.folders.contains_key("sheet902"));
+    }
+
+    #[test]
+    fn curtain_grid_lines_add_move_remove() {
+        let mut p = Project::new();
+        p.ensure_types();
+        let t = p.types.iter().find(|t| t.family == CURTAIN).unwrap().id;
+        let level = p.levels[0].id;
+        let wall = p.add(
+            t,
+            Kind::Wall {
+                a: DVec2::ZERO,
+                b: DVec2::new(3000.0, 0.0),
+                location: LocationLine::Center,
+                base: level,
+                base_offset: 0.0,
+                top: WallTop::Unconnected(3000.0),
+                bulge: 0.0,
+            },
+        );
+        p.set_panel(wall, 1, 0, 1);
+        assert!(p.add_curtain_line(wall, true));
+        // 첫 칸을 나눴으므로 솔리드 칸은 한 칸 뒤로 밀린다.
+        assert_eq!(p.curtain_lines(wall).unwrap().0, vec![0.0, 750.0, 1500.0, 3000.0]);
+        assert_eq!((p.panel_of(wall, 1, 0), p.panel_of(wall, 2, 0)), (0, 1));
+        p.move_curtain_line(wall, true, 0, 5000.0);
+        assert_eq!(p.curtain_lines(wall).unwrap().0[1], 1400.0);
+        p.remove_curtain_line(wall, true, 0);
+        assert_eq!(p.curtain_cells(wall), Some((2, 2)));
+        assert_eq!(p.panel_of(wall, 1, 0), 1);
+        p.remove_curtain_line(wall, false, 0);
+        assert_eq!(p.curtain_cells(wall), Some((2, 1)));
+        let glass = p.prisms().iter().filter(|s| s.category == Category::Window).count();
+        assert_eq!(glass, 1);
+        p.reset_curtain_grid(wall);
+        assert_eq!(p.curtain_cells(wall), Some((2, 2)));
     }
 
     #[test]
