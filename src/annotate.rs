@@ -196,7 +196,7 @@ pub fn plan_dxf(p: &Project, level: u64) -> String {
     }
     for r in p.rooms.iter().filter(|r| r.level == level) {
         let area = room_boundary(p, level, r.position).map_or(0.0, |b| polygon_area(&b) / 1e6);
-        text(&mut out, "A-AREA", r.position, &format!("{} {area:.2} m2", r.name));
+        text(&mut out, "A-AREA", r.tag_at(), &format!("{} {area:.2} m2", r.name));
     }
     out + "0\nENDSEC\n0\nEOF\n"
 }

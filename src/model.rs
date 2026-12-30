@@ -611,6 +611,19 @@ pub struct Room {
     pub level: u64,
     pub name: String,
     pub position: DVec2,
+    /// 룸 위치에서 태그(이름·면적)까지의 거리
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub tag: DVec2,
+}
+
+fn is_origin(p: &DVec2) -> bool {
+    *p == DVec2::ZERO
+}
+
+impl Room {
+    pub fn tag_at(&self) -> DVec2 {
+        self.position + self.tag
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -1622,7 +1635,7 @@ impl Project {
     pub fn add_room(&mut self, level: u64, position: DVec2) -> u64 {
         let id = self.take_id();
         let n = (1..).find(|n| !self.rooms.iter().any(|r| r.name == format!("Room {n}"))).unwrap_or(1);
-        self.rooms.push(Room { id, level, name: format!("Room {n}"), position });
+        self.rooms.push(Room { id, level, name: format!("Room {n}"), position, tag: DVec2::ZERO });
         id
     }
 

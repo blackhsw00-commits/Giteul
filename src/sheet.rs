@@ -222,11 +222,15 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         out.push(Prim::Text(at + side * (250.0 * side.y.abs() + 800.0 * side.x.abs()), 2.5, label));
     }
     for r in p.rooms.iter().filter(|r| r.level == level) {
-        out.push(Prim::Text(r.position, 3.0, r.name.clone()));
+        // 태그를 룸 위치에서 옮겼으면 지시선을 긋는다.
+        if r.tag.length() > 500.0 {
+            out.push(Prim::Line(r.position, r.tag_at(), 0.09));
+        }
+        out.push(Prim::Text(r.tag_at(), 3.0, r.name.clone()));
         if let Some(boundary) = crate::annotate::room_boundary(p, level, r.position) {
             // PDF의 영문 글꼴로 나오도록 m2로 쓴다.
             let area = polygon_area(&boundary) / 1e6;
-            out.push(Prim::Text(r.position - DVec2::new(0.0, 500.0), 2.5, format!("{area:.2} m2")));
+            out.push(Prim::Text(r.tag_at() - DVec2::new(0.0, 500.0), 2.5, format!("{area:.2} m2")));
         }
     }
     out

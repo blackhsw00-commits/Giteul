@@ -29,6 +29,13 @@ impl Project {
         }
     }
 
+    /// 룸 태그를 옮긴다. 룸을 판정하는 위치는 그대로다.
+    pub fn move_room_tag(&mut self, id: u64, to: DVec2) {
+        if let Some(r) = self.rooms.iter_mut().find(|r| r.id == id) {
+            r.tag = (to - r.position).round();
+        }
+    }
+
     pub fn move_end(&mut self, id: u64, end: usize, to: DVec2) {
         let Some(mut points) = self.end_points(id) else { return };
         points[end] = to;
@@ -190,6 +197,9 @@ impl App {
             self.drag_end = None;
             return false;
         };
+        if self.project.rooms.iter().any(|r| r.id == id && r.level == level) {
+            return self.room_tag_handle(ui, painter, rect, cam, response, id);
+        }
         let Some(points) = self.project.end_points(id) else { return false };
         let mut screen = points.map(|p| cam.to_screen(rect, p));
         if self.project.grids.iter().any(|g| g.id == id) {
@@ -228,6 +238,46 @@ impl App {
             );
             if response.drag_stopped() {
                 self.edit(|pr| pr.move_end(held, end, to));
+                self.drag_end = None;
+            }
+        }
+        true
+    }
+}
+
+impl App {
+    /// 선택한 룸의 태그를 끌어 옮기는 손잡이. 잡고 있으면 true.
+    fn room_tag_handle(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        cam: &Camera2D,
+        response: &egui::Response,
+        id: u64,
+    ) -> bool {
+        let Some(room) = self.project.rooms.iter().find(|r| r.id == id).cloned() else { return false };
+        if self.project.pinned.contains(&id) {
+            return false;
+        }
+        let blue = Color32::from_rgb(10, 132, 255);
+        // 손잡이는 이름 위에 둔다.
+        let lift = Vec2::new(0.0, -24.0);
+        let grip = cam.to_screen(rect, room.tag_at()) + lift;
+        let (pointer, origin) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin()));
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.drag_end = origin.filter(|o| grip.distance(*o) < 9.0).map(|_| (id, 0));
+        }
+        let held = self.drag_end == Some((id, 0));
+        painter.circle(grip, 5.0, if held { blue } else { Color32::TRANSPARENT }, Stroke::new(1.5, blue));
+        if !held {
+            return false;
+        }
+        if let Some(p) = pointer {
+            let to = cam.to_world(rect, p - lift);
+            painter.line_segment([cam.to_screen(rect, room.position), cam.to_screen(rect, to)], Stroke::new(1.5, blue));
+            if response.drag_stopped() {
+                self.edit(|pr| pr.move_room_tag(id, to));
                 self.drag_end = None;
             }
         }
@@ -294,6 +344,21 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn moving_a_room_tag_keeps_the_room() {
+        use super::*;
+        let mut p = crate::model::Project::new();
+        let level = p.levels[0].id;
+        let id = p.add_room(level, DVec2::new(1000.0, 1000.0));
+        let plain = serde_json::to_string(&p.rooms[0]).unwrap();
+        assert!(!plain.contains("tag"));
+        p.move_room_tag(id, DVec2::new(3000.0, 1000.0));
+        assert_eq!(p.rooms[0].position, DVec2::new(1000.0, 1000.0));
+        assert_eq!(p.rooms[0].tag_at(), DVec2::new(3000.0, 1000.0));
+        p.move_joined(&[id], DVec2::new(0.0, 500.0));
+        assert_eq!(p.rooms[0].tag_at(), DVec2::new(3000.0, 1500.0));
+    }
+
     #[test]
     fn flipping_a_wall_keeps_openings_in_place() {
         use super::*;

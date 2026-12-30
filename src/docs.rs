@@ -346,7 +346,10 @@ impl App {
         for r in self.project.rooms.iter().filter(|r| r.level == level && !self.hidden.contains(&r.id)) {
             let selected = self.selection.contains(&r.id);
             let color = if selected { BLUE } else { crate::theme::ink() };
-            let at = cam.to_screen(rect, r.position);
+            let at = cam.to_screen(rect, r.tag_at());
+            if r.tag.length() > 500.0 {
+                painter.line_segment([cam.to_screen(rect, r.position), at], Stroke::new(0.7, color));
+            }
             let boundary = annotate::room_boundary(&self.project, level, r.position);
             if let Some(b) = boundary.as_ref().filter(|_| selected) {
                 let points: Vec<Pos2> = b.iter().map(|p| cam.to_screen(rect, *p)).collect();

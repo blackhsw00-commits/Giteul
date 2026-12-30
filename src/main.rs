@@ -1870,9 +1870,9 @@ impl App {
         }) {
             return Some(n.id);
         }
-        if let Some(r) =
-            self.project.rooms.iter().find(|r| !self.hidden.contains(&r.id) && r.level == level && r.position.distance(p) < tol * 5.0)
-        {
+        if let Some(r) = self.project.rooms.iter().find(|r| {
+            !self.hidden.contains(&r.id) && r.level == level && (r.position.distance(p) < tol * 5.0 || r.tag_at().distance(p) < tol * 5.0)
+        }) {
             return Some(r.id);
         }
         if let Some(x) = self.project.sections.iter().find(|x| !self.hidden.contains(&x.id) && segment_distance(p, x.a, x.b) < tol) {
@@ -3681,6 +3681,9 @@ impl App {
                     Some(b) => ui.label(trf!("Area: {:.2} m²", "면적: {:.2} m²", polygon_area(&b) / 1e6)),
                     None => ui.label(tr("Not enclosed", "닫히지 않음")),
                 };
+                if r.tag != DVec2::ZERO && ui.button(tr("Reset Tag Position", "태그 위치 초기화")).clicked() {
+                    r.tag = DVec2::ZERO;
+                }
                 self.edit(|p| {
                     if let Some(old) = p.rooms.iter_mut().find(|o| o.id == id) {
                         *old = r;
