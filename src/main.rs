@@ -1687,8 +1687,10 @@ impl App {
         let settings = self.project.plan_settings(level, variant);
         self.cut = settings.cut;
         let Some(elevation) = self.project.level(level).map(|l| l.elevation) else { return };
+        // 처음 여는 평면은 내용에 맞춰 보여 준다.
+        let first = !self.cam2.contains_key(&level);
         let mut cam = *self.cam2.entry(level).or_insert(Camera2D { center: DVec2::ZERO, scale: 0.06 });
-        if self.need_fit {
+        if self.need_fit || first {
             let mut pts: Vec<DVec2> = self.project.prisms().iter().flat_map(|s| s.poly.clone()).collect();
             pts.extend(self.project.grids.iter().flat_map(|g| [g.a, g.b]));
             pts.extend(self.project.sections.iter().flat_map(|x| [x.a, x.b]));
@@ -2433,7 +2435,9 @@ impl App {
             Style::Shaded => tr("Solid", "솔리드"),
             Style::Consistent => tr("Consistent Colors", "색 일치"),
         };
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
+            ui.add_space(6.0);
             egui::ComboBox::from_id_salt(("style", key)).selected_text(name(s.style)).show_ui(ui, |ui| {
                 for style in [Style::Wireframe, Style::HiddenLine, Style::Shaded, Style::Consistent] {
                     ui.selectable_value(&mut s.style, style, name(style));
@@ -3108,7 +3112,11 @@ impl App {
         if variant != 0 {
             ui.horizontal(|ui| {
                 ui.label(tr("View name", "뷰 이름"));
-                ui.text_edit_singleline(&mut view.name);
+                let views = &self.project.plan_views;
+                let taken = |name: &str| views.iter().any(|v| !(v.level == level && v.id == variant) && v.name == name);
+                if let Some(name) = feel::name_field(ui, ("plan view", variant), &view.name, taken) {
+                    view.name = name;
+                }
             });
         }
         ui.horizontal(|ui| {

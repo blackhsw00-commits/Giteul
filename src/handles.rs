@@ -166,6 +166,15 @@ impl App {
         let screen_y = |z: f64| cam.project(rect, cam.target.with_z(z)).map(|p| p.y);
         let bubble = |y: f32| egui::Pos2::new(rect.right() - 130.0, y);
         let (pointer, origin) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin()));
+        // 레벨 표시를 두 번 클릭하면 그 레벨의 평면도를 연다.
+        if response.double_clicked() {
+            let hit = response.interact_pointer_pos().and_then(|o| self.project.levels.iter().find(|l| screen_y(l.elevation).is_some_and(|y| bubble(y).distance(o) < 10.0)).map(|l| l.id));
+            if let Some(id) = hit {
+                self.drag_level = None;
+                self.open_view(crate::ViewId::Plan(id, 0));
+                return true;
+            }
+        }
         if let Some(o) = origin {
             if self.drag_level.is_none() {
                 self.drag_level = self.project.levels.iter().find(|l| screen_y(l.elevation).is_some_and(|y| bubble(y).distance(o) < 10.0)).map(|l| l.id);
