@@ -92,6 +92,12 @@ impl Project {
             self.elements.push(Element { id, type_id: e.type_id, kind });
             new.push(id);
         }
+        for s in source.slopes.iter().filter(|s| map.contains_key(&s.floor)) {
+            self.set_slope(map[&s.floor], s.gradient);
+        }
+        for s in source.panels.iter().filter(|s| map.contains_key(&s.wall)) {
+            self.set_panel(map[&s.wall], s.column, s.row, s.kind);
+        }
         let holes: Vec<Hole> = source.holes.iter().filter(|h| map.contains_key(&h.floor)).cloned().collect();
         for h in holes {
             let id = self.take_id();

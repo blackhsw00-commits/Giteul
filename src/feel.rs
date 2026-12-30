@@ -62,6 +62,7 @@ fn draw_edges(painter: &egui::Painter, rect: Rect, cam: &Camera3D, prisms: &[Pri
     };
     for s in prisms.iter().filter(|s| s.owner == id) {
         let (bottom, top) = (&s.poly, s.top_poly());
+        let line = |a: DVec3, b: DVec3| line(a + DVec3::Z * s.lift(a.truncate()), b + DVec3::Z * s.lift(b.truncate()));
         for i in 0..bottom.len() {
             let j = (i + 1) % bottom.len();
             line(bottom[i].extend(s.z0), bottom[j].extend(s.z0));

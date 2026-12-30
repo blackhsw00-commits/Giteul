@@ -157,8 +157,8 @@ pub fn export(project: &Project) -> String {
             order.reverse();
         }
         let top = prism.top_poly();
-        let low: Vec<DVec3> = order.iter().map(|&i| prism.poly[i].extend(prism.z0)).collect();
-        let high: Vec<DVec3> = order.iter().map(|&i| top[i].extend(prism.z1)).collect();
+        let low: Vec<DVec3> = order.iter().map(|&i| prism.poly[i].extend(prism.z0 + prism.lift(prism.poly[i]))).collect();
+        let high: Vec<DVec3> = order.iter().map(|&i| top[i].extend(prism.z1 + prism.lift(top[i]))).collect();
         face(&mut f, &low.iter().rev().copied().collect::<Vec<_>>());
         face(&mut f, &high);
         for i in 0..n {

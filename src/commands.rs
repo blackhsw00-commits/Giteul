@@ -398,6 +398,48 @@ impl App {
         self.visibility_open = open;
     }
 
+    /// 선택한 바닥·천장의 경사, 커튼월의 칸 편집
+    pub(crate) fn slope_and_panels(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(e) = self.project.element(id) else { return };
+        if matches!(e.kind, Kind::Floor { .. }) {
+            let gradient = self.project.slope_of(id);
+            let mut percent = gradient.length() * 100.0;
+            let mut degrees = if percent > 0.0 { gradient.to_angle().to_degrees() } else { 0.0 };
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(tr("Slope", "경사"));
+                changed |= ui.add(egui::DragValue::new(&mut percent).range(0.0..=100.0).speed(0.2).suffix("%")).changed();
+                ui.label(tr("Uphill", "오르는 방향"));
+                changed |= ui.add(egui::DragValue::new(&mut degrees).suffix("°")).changed();
+            });
+            if changed {
+                // 경사가 0이면 방향을 잃으므로 아주 작은 값을 남긴다.
+                let new = glam::DVec2::from_angle(degrees.to_radians()) * (percent / 100.0).max(2e-6);
+                self.edit(|p| p.set_slope(id, new));
+            }
+        }
+        if let Some((columns, rows)) = self.project.curtain_cells(id) {
+            ui.label(tr("Panels (G glass, S solid, - empty)", "칸 (G 유리, S 솔리드, - 비움)"));
+            let mut change = None;
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                egui::Grid::new("panels").spacing([2.0, 2.0]).show(ui, |ui| {
+                    for row in (0..rows).rev() {
+                        for column in 0..columns {
+                            let kind = self.project.panel_of(id, column, row);
+                            if ui.small_button(["G", "S", "-"][(kind as usize).min(2)]).clicked() {
+                                change = Some((column, row, (kind + 1) % 3));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            if let Some((column, row, kind)) = change {
+                self.edit(|p| p.set_panel(id, column, row, kind));
+            }
+        }
+    }
+
     pub(crate) fn clash_window(&mut self, ctx: &egui::Context) {
         if !self.clash_open {
             return;

@@ -20,7 +20,13 @@ pub fn cut_quads(s: &Prism, a: DVec2, u: DVec2) -> Vec<[(f64, f64); 4]> {
     if low.len() != high.len() {
         return Vec::new();
     }
-    low.chunks_exact(2).zip(high.chunks_exact(2)).map(|(l, h)| [(l[0], s.z0), (l[1], s.z0), (h[1], s.z1), (h[0], s.z1)]).collect()
+    low.chunks_exact(2)
+        .zip(high.chunks_exact(2))
+        .map(|(l, h)| {
+            let z = |base: f64, t: f64| (t, base + s.lift(a + u * t));
+            [z(s.z0, l[0]), z(s.z0, l[1]), z(s.z1, h[1]), z(s.z1, h[0])]
+        })
+        .collect()
 }
 
 /// 단면이 바라보는 방향 (a에서 b로 그은 선의 왼쪽)

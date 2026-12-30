@@ -107,6 +107,9 @@ pub struct FamilyType {
     /// 천장 그리드 간격 (mm). 0이면 없음.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub grid: f64,
+    /// 난간 단면. 없으면 기본 단면.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail: Option<crate::extras::Rail>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -349,6 +352,12 @@ pub struct Project {
     pub attached: std::collections::BTreeMap<u64, u64>,
     #[serde(default)]
     pub regions: Vec<Region>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slopes: Vec<crate::extras::Slope>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<crate::extras::Panel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<crate::extras::Preset>,
     /// 프로젝트 좌표: 원점의 실제 위치
     #[serde(default, skip_serializing_if = "Location::is_default")]
     pub location: Location,
@@ -739,6 +748,8 @@ pub struct Prism {
     pub rings: [bool; 2],
     /// 그리지 않는 옆면 (이웃 조각과 맞닿은 면)
     pub hidden: Vec<usize>,
+    /// 기울임: (기준점, 기울기). 위아래 면을 함께 기울인다.
+    pub tilt: Option<(DVec2, DVec2)>,
 }
 
 /// 인접한 옆면의 각도가 이보다 작으면 곡면으로 보고 부드럽게 칠한다.
@@ -746,10 +757,14 @@ const SMOOTH_COS: f64 = 0.866;
 
 impl Prism {
     pub fn new(owner: u64, category: Category, poly: Vec<DVec2>, z0: f64, z1: f64) -> Self {
-        Prism { owner, category, poly, z0, z1, material: None, top: None, normals: None, rings: [true, true], hidden: vec![] }
+        Prism { owner, category, poly, z0, z1, material: None, top: None, normals: None, rings: [true, true], hidden: vec![], tilt: None }
     }
     pub fn top_poly(&self) -> &[DVec2] {
         self.top.as_deref().unwrap_or(&self.poly)
+    }
+    /// 기울임 때문에 그 평면 위치에서 올라가는 높이
+    pub fn lift(&self, p: DVec2) -> f64 {
+        self.tilt.map_or(0.0, |(origin, gradient)| gradient.dot(p - origin))
     }
     pub fn volume(&self) -> f64 {
         let mid: Vec<DVec2> = self.poly.iter().zip(self.top_poly()).map(|(a, b)| (*a + *b) / 2.0).collect();
@@ -758,7 +773,7 @@ impl Prism {
     fn face_normal(&self, i: usize) -> DVec3 {
         let j = (i + 1) % self.poly.len();
         let top = self.top_poly();
-        let at = |p: DVec2, z: f64| DVec3::new(p.x, p.y, z);
+        let at = |p: DVec2, z: f64| DVec3::new(p.x, p.y, z + self.lift(p));
         let (p, q, r, s) = (at(self.poly[i], self.z0), at(self.poly[j], self.z0), at(top[j], self.z1), at(top[i], self.z1));
         let n = (r - p).cross(s - q).normalize_or_zero();
         if polygon_area(&self.poly) > 0.0 { n } else { -n }
@@ -775,12 +790,13 @@ impl Prism {
     /// 삼각형 목록 (꼭짓점별 법선, 꼭짓점).
     pub fn triangles(&self) -> Vec<([DVec3; 3], [DVec3; 3])> {
         let mut out = Vec::new();
-        let at = |p: DVec2, z: f64| DVec3::new(p.x, p.y, z);
+        let at = |p: DVec2, z: f64| DVec3::new(p.x, p.y, z + self.lift(p));
+        let up = self.tilt.map_or(DVec3::Z, |(_, g)| DVec3::new(-g.x, -g.y, 1.0).normalize());
         for t in triangulate(&self.poly) {
-            out.push(([DVec3::NEG_Z; 3], [at(t[0], self.z0), at(t[2], self.z0), at(t[1], self.z0)]));
+            out.push(([-up; 3], [at(t[0], self.z0), at(t[2], self.z0), at(t[1], self.z0)]));
         }
         for t in triangulate(self.top_poly()) {
-            out.push(([DVec3::Z; 3], [at(t[0], self.z1), at(t[1], self.z1), at(t[2], self.z1)]));
+            out.push(([up; 3], [at(t[0], self.z1), at(t[1], self.z1), at(t[2], self.z1)]));
         }
         let n = self.poly.len();
         let top = self.top_poly();
@@ -1111,6 +1127,9 @@ impl Project {
             unjoined: Default::default(),
             locks: vec![],
             location: Default::default(),
+            slopes: vec![],
+            panels: vec![],
+            materials: vec![],
             graphics: Default::default(),
             templates: vec![],
             template_links: Default::default(),
@@ -1146,6 +1165,7 @@ impl Project {
                 pattern: 0,
                 layers: vec![],
                 grid: 0.0,
+                rail: None,
             });
         }
         p.ensure_types();
@@ -1838,8 +1858,10 @@ impl Project {
                 }
                 Kind::Floor { level, offset, points } => {
                     let top = self.elevation(*level) + offset;
+                    let gradient = self.slope_of(e.id);
+                    let tilt = (gradient != DVec2::ZERO && !points.is_empty()).then(|| (points[0], gradient));
                     for piece in self.floor_pieces(e.id, points) {
-                        out.push(Prism::new(e.id, category, piece, top - t.thickness, top));
+                        out.push(Prism { tilt, ..Prism::new(e.id, category, piece, top - t.thickness, top) });
                     }
                 }
                 Kind::Roof { level, offset, points, slope, gables } => {
@@ -1900,23 +1922,21 @@ impl Project {
                 }
                 Kind::Railing { level, offset, points } => {
                     let z = self.elevation(*level) + offset;
-                    let square = |c: DVec2, x: DVec2, half_x: f64| {
-                        let (u, v) = (x * half_x, x.perp() * 25.0);
+                    let rail = t.rail.unwrap_or_default();
+                    let square = |c: DVec2, x: DVec2, half_x: f64, half_y: f64| {
+                        let (u, v) = (x * half_x, x.perp() * half_y);
                         vec![c - u - v, c + u - v, c + u + v, c - u + v]
                     };
+                    let under = rail.height - rail.rail_depth;
                     for w in points.windows(2) {
                         let (dir, length) = ((w[1] - w[0]).normalize_or(DVec2::X), w[0].distance(w[1]));
-                        out.push(Prism::new(e.id, category, square((w[0] + w[1]) / 2.0, dir, length / 2.0), z + 1050.0, z + 1100.0));
-                        // 1m를 넘지 않는 간격의 기둥
-                        let n = (length / 1000.0).ceil().max(1.0) as usize;
+                        let top = square((w[0] + w[1]) / 2.0, dir, length / 2.0, rail.rail_width / 2.0);
+                        out.push(Prism::new(e.id, category, top, z + under, z + rail.height));
+                        // 지정 간격을 넘지 않는 기둥
+                        let n = (length / rail.spacing.max(100.0)).ceil().max(1.0) as usize;
                         for i in 0..=n {
-                            out.push(Prism::new(
-                                e.id,
-                                category,
-                                square(w[0] + dir * (length * i as f64 / n as f64), dir, 25.0),
-                                z,
-                                z + 1050.0,
-                            ));
+                            let at = square(w[0] + dir * (length * i as f64 / n as f64), dir, rail.post / 2.0, rail.post / 2.0);
+                            out.push(Prism::new(e.id, category, at, z, z + under));
                         }
                     }
                 }
@@ -2082,6 +2102,7 @@ impl Project {
                     pattern: 0,
                     layers: vec![],
                     grid: 0.0,
+                    rail: None,
                 });
             }
         }
@@ -2115,7 +2136,11 @@ impl Project {
                 let (p, q) = (from + (to - from) * k as f64 / pieces as f64, from + (to - from) * (k + 1) as f64 / pieces as f64);
                 for j in 0..rows {
                     let base = z0 + dz * j as f64;
-                    push(Category::Window, p, q, 20.0, base, base + dz);
+                    match self.panel_of(id, i, j) {
+                        0 => push(Category::Window, p, q, 20.0, base, base + dz),
+                        1 => push(Category::Wall, p, q, 30.0, base, base + dz),
+                        _ => {}
+                    }
                 }
                 for j in 0..=rows {
                     let y = (z0 + dz * j as f64 - 25.0).clamp(z0, z1 - 50.0);
@@ -2336,6 +2361,7 @@ impl Project {
                 layers: vec![],
                 color: previous.iter().find(|t| t.id == id).and_then(|t| t.color),
                 grid: 0.0,
+                rail: None,
             });
             ids.push(id);
         }
@@ -2367,6 +2393,8 @@ impl Project {
         }
         self.groups.retain(|g| g.len() > 1);
         self.remarks.retain(|id, _| elements.iter().any(|e| e.id == *id));
+        self.slopes.retain(|s| elements.iter().any(|e| e.id == s.floor));
+        self.panels.retain(|p| elements.iter().any(|e| e.id == p.wall));
         self.unjoined.retain(|(wall, _)| elements.iter().any(|e| e.id == *wall));
         self.attached.retain(|wall, roof| elements.iter().any(|e| e.id == *wall) && elements.iter().any(|e| e.id == *roof));
     }
@@ -2391,6 +2419,10 @@ impl Project {
         for h in self.holes.iter_mut().filter(|h| ids.contains(&h.floor) || ids.contains(&h.id)) {
             let (a, b) = (f(h.min), f(h.max));
             (h.min, h.max) = (a.min(b), a.max(b));
+        }
+        for s in self.slopes.iter_mut().filter(|s| ids.contains(&s.floor)) {
+            // 회전·대칭은 기울기 방향에도 적용한다.
+            s.gradient = (f(s.gradient) - f(DVec2::ZERO)).normalize_or_zero() * s.gradient.length();
         }
         let mirrored = (f(DVec2::X) - f(DVec2::ZERO)).perp_dot(f(DVec2::Y) - f(DVec2::ZERO)) < 0.0;
         let mut moves = Vec::new();

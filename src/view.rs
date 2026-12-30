@@ -448,7 +448,7 @@ pub fn build_scene(
         let top = s.top_poly();
         for i in 0..n {
             let j = (i + 1) % n;
-            let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
+            let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z + s.lift(p)), edge);
             if s.rings[0] {
                 scene.lines.extend([at(s.poly[i], s.z0), at(s.poly[j], s.z0)]);
             }

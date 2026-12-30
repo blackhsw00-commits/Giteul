@@ -8,6 +8,7 @@ mod curve;
 mod docs;
 mod dxf;
 mod editor;
+mod extras;
 mod family;
 mod feel;
 mod graphics;
@@ -3333,6 +3334,16 @@ impl App {
             } else if t.source == 0 && t.family == model::LIGHT {
                 number(ui, tr("Diameter", "지름"), &mut t.width, 50.0);
                 number(ui, tr("Height", "높이"), &mut t.thickness, 10.0);
+            } else if category == Category::Railing {
+                let mut rail = t.rail.unwrap_or_default();
+                number(ui, tr("Height", "높이"), &mut rail.height, 300.0);
+                number(ui, tr("Post spacing", "기둥 간격"), &mut rail.spacing, 100.0);
+                number(ui, tr("Rail width", "손잡이 폭"), &mut rail.rail_width, 10.0);
+                number(ui, tr("Rail depth", "손잡이 두께"), &mut rail.rail_depth, 10.0);
+                number(ui, tr("Post size", "기둥 크기"), &mut rail.post, 10.0);
+                if rail != t.rail.unwrap_or_default() {
+                    t.rail = Some(rail);
+                }
             } else if category == Category::Stair {
                 number(ui, tr("Width", "폭"), &mut t.width, 600.0);
             } else if matches!(category, Category::Wall | Category::Floor | Category::Ceiling | Category::Roof) && !t.layers.is_empty() {
@@ -3345,6 +3356,30 @@ impl App {
             }
             if matches!(category, Category::Wall | Category::Floor | Category::Ceiling | Category::Roof) && t.family != model::CURTAIN {
                 layer_editor(ui, &mut t);
+            }
+            let mut save = false;
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("material library").selected_text(tr("Material library", "재료 라이브러리")).show_ui(
+                    ui,
+                    |ui| {
+                        for m in extras::built_in_materials().iter().chain(&self.project.materials) {
+                            if ui.selectable_label(false, &m.name).clicked() {
+                                (t.color, t.pattern) = (Some(m.color), m.pattern);
+                            }
+                        }
+                    },
+                );
+                save = ui
+                    .button(tr("Save", "저장"))
+                    .on_hover_text(tr("Add this color and pattern to the library", "지금 색과 무늬를 라이브러리에 저장"))
+                    .clicked();
+            });
+            if let Some(color) = t.color.filter(|_| save) {
+                let preset = extras::Preset { name: t.name.clone(), color, pattern: t.pattern };
+                self.edit(|p| {
+                    p.materials.retain(|m| m.name != preset.name);
+                    p.materials.push(preset);
+                });
             }
             let mut custom = t.color.is_some();
             ui.horizontal(|ui| {
@@ -3686,6 +3721,7 @@ impl App {
                 }
             }
             self.edit(|p| p.replace_element(e));
+            self.slope_and_panels(ui, id);
             self.identity_data(ui, id);
             if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {
                 for (end, label) in [(0, tr("Join at start", "시작점 결합")), (1, tr("Join at end", "끝점 결합"))] {
