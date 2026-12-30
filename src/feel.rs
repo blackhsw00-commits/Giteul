@@ -321,6 +321,54 @@ impl App {
         }
     }
 
+    /// 이동·복사·회전·대칭의 결과를 클릭 전에 윤곽선으로 보여 준다.
+    pub(crate) fn edit_preview(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, to: DVec2) {
+        use crate::Tool;
+        let map: Box<dyn Fn(DVec2) -> DVec2> = match (self.tool, &self.points[..]) {
+            (Tool::Move | Tool::Copy, &[a]) => Box::new(move |q| q + to - a),
+            (Tool::Rotate, &[c, r]) => {
+                let angle = DVec2::from_angle((r - c).angle_to(to - c));
+                Box::new(move |q| c + angle.rotate(q - c))
+            }
+            (Tool::Mirror, &[a]) if a.distance(to) >= 10.0 => {
+                let n = (to - a).normalize();
+                Box::new(move |q| a + n * (q - a).dot(n) * 2.0 - (q - a))
+            }
+            _ => return,
+        };
+        // 실제 명령을 복사본에 적용해 보여 준다. 문·창은 벽을 따라서만 움직인다.
+        let mut ghost = self.project.clone();
+        let mut ids = self.selection.clone();
+        match self.tool {
+            Tool::Move => ghost.move_joined(&ids, to - self.points[0]),
+            Tool::Copy | Tool::Mirror => {
+                ids = ghost.duplicate(&ids);
+                ghost.transform(&ids, map);
+            }
+            _ => ghost.transform(&ids, map),
+        }
+        for id in ids {
+            for line in outlines(&ghost, id) {
+                painter.add(Shape::line(line.into_iter().map(|p| cam.to_screen(rect, p)).collect(), Stroke::new(1.5, HOVER)));
+            }
+        }
+    }
+
+    /// 회전 도구에 각도를 입력하고 Enter를 누르면 그만큼 돌린다 (반시계가 +).
+    pub(crate) fn typed_rotation(&mut self, enter: bool) -> bool {
+        if self.tool != crate::Tool::Rotate || self.typed.is_empty() {
+            return false;
+        }
+        let (Some(&center), Ok(degrees)) = (self.points.first(), self.typed.parse::<f64>()) else { return false };
+        if enter {
+            let angle = DVec2::from_angle(degrees.to_radians());
+            let ids = self.selection.clone();
+            self.edit(|p| p.transform(&ids, |q| center + angle.rotate(q - center)));
+            self.set_tool(crate::Tool::Select);
+        }
+        true
+    }
+
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {
         if copy {
             self.selection = self.edit(|p| {

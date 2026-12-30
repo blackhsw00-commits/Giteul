@@ -1544,6 +1544,8 @@ impl App {
                     let name = key.name();
                     if !self.points.is_empty() && name.len() == 1 && name.chars().all(|c| c.is_ascii_digit()) {
                         self.typed.push_str(name);
+                    } else if self.tool == Tool::Rotate && !self.points.is_empty() && self.typed.is_empty() && key == Key::Minus {
+                        self.typed.push('-');
                     } else if !self.points.is_empty() && key == Key::Period {
                         self.typed.push('.');
                     } else if name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()) {
@@ -2018,7 +2020,9 @@ impl App {
                     // 객체를 고르는 도구는 격자에 맞추지 않은 위치를 쓴다.
                     let (mut point, label) = if matches!(self.tool, Tool::Align | Tool::Match | Tool::Trim | Tool::Extend) { (p, "") } else { self.snap(level, p, cam.scale, shift) };
                     // 입력한 길이가 있으면 마우스 방향으로 그 길이만큼
-                    if let (Some(&from), Ok(length)) = (self.points.last(), model::parse_length(&self.typed).ok_or(())) {
+                    if self.typed_rotation(ui.input(|i| i.key_pressed(Key::Enter))) {
+                        // 입력값은 길이가 아니라 각도
+                    } else if let (Some(&from), Ok(length)) = (self.points.last(), model::parse_length(&self.typed).ok_or(())) {
                         let dir = (point - from).normalize_or(DVec2::X);
                         point = from + dir * length;
                         if ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -2026,6 +2030,7 @@ impl App {
                         }
                     }
                     cursor = Some(point);
+                    self.edit_preview(&painter, rect, &cam, point);
                     if response.contains_pointer() {
                         self.highlight_target(&painter, rect, &cam, level, p);
                         ui.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -2093,7 +2098,9 @@ impl App {
                 let length = from.distance(c);
                 let d = c - from;
                 let text = if self.typed.is_empty() { model::format_length(length) } else { format!("{}_", self.typed) };
-                let text = if length > 1.0 { format!("{text}  ∠{:.0}°", d.y.atan2(d.x).to_degrees().abs()) } else { text };
+                // 직각은 안내 글자와 겹치므로 각도를 생략한다.
+                let tilted = (d.y.atan2(d.x).to_degrees().rem_euclid(90.0) - 45.0).abs() < 44.5;
+                let text = if length > 1.0 && tilted { format!("{text}  ∠{:.0}°", d.y.atan2(d.x).to_degrees().abs()) } else { text };
                 painter.text(at((from + c) / 2.0) - Vec2::new(0.0, 8.0), Align2::CENTER_BOTTOM, text, FontId::proportional(14.0), BLUE);
             }
             painter.add(Shape::line(pts, Stroke::new(1.5, BLUE)));
@@ -3169,7 +3176,7 @@ impl App {
             (Tool::Move | Tool::Copy, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
             (Tool::Move | Tool::Copy, _) => tr("Click the target, or type a distance and press Enter", "목적점 클릭 또는 거리 입력 후 Enter"),
             (Tool::Rotate, 0) => tr("Click the rotation center", "회전 중심을 클릭하십시오"),
-            (Tool::Rotate, 1) => tr("Click the reference direction", "기준 방향을 클릭하십시오"),
+            (Tool::Rotate, 1) => tr("Click the reference direction, or type an angle and press Enter", "기준 방향 클릭 또는 각도 입력 후 Enter"),
             (Tool::Rotate, _) => tr("Click the target direction", "목표 방향을 클릭하십시오"),
             (Tool::Array, 0) => tr("Click the base point", "기준점을 클릭하십시오"),
             (Tool::Array, _) => tr("Click where the second copy goes", "두 번째 복사본 위치를 클릭하십시오"),

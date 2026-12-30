@@ -41,6 +41,15 @@ impl Project {
         chain
     }
 
+    /// 여러 객체의 유형을 바꾼다. 고정한 객체는 건드리지 않는다.
+    pub fn set_types(&mut self, ids: &[u64], type_id: u64) {
+        for e in &mut self.elements {
+            if ids.contains(&e.id) && !self.pinned.contains(&e.id) {
+                e.type_id = type_id;
+            }
+        }
+    }
+
     /// 분류별 가시성에서 끈 요소
     pub fn invisible(&self) -> HashSet<u64> {
         if self.hidden_categories.is_empty() {
@@ -241,6 +250,7 @@ impl App {
 
     /// 여러 개를 골랐을 때의 분류별 필터
     pub(crate) fn selection_filter(&mut self, ui: &mut egui::Ui) {
+        self.common_type(ui);
         ui.label(tr("Filter (uncheck to deselect)", "필터 (해제하면 선택에서 제외)"));
         let category = |id: u64| self.project.element(id).map(|e| self.project.category_of(e));
         let mut drop = None;
@@ -257,6 +267,33 @@ impl App {
         if let Some(c) = drop {
             let keep: Vec<u64> = self.selection.iter().copied().filter(|id| category(*id) != c).collect();
             self.previous = std::mem::replace(&mut self.selection, keep);
+        }
+    }
+
+    /// 같은 분류만 골랐으면 유형을 한 번에 바꾼다.
+    fn common_type(&mut self, ui: &mut egui::Ui) {
+        let elements: Vec<_> = self.selection.iter().filter_map(|id| self.project.element(*id)).collect();
+        let Some(first) = elements.first() else { return };
+        let category = self.project.category_of(first);
+        if elements.len() != self.selection.len() || elements.iter().any(|e| self.project.category_of(e) != category) {
+            return;
+        }
+        let current = elements.iter().all(|e| e.type_id == first.type_id).then_some(first.type_id);
+        let label = |t: &crate::model::FamilyType| format!("{} : {}", t.family, t.name);
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("common_type")
+            .width(200.0)
+            .selected_text(current.and_then(|id| self.project.ty(id)).map_or_else(|| tr("<varies>", "<다양함>").to_string(), label))
+            .show_ui(ui, |ui| {
+                for t in self.project.types_of(category) {
+                    if ui.selectable_label(current == Some(t.id), label(t)).clicked() {
+                        chosen = Some(t.id);
+                    }
+                }
+            });
+        if let Some(type_id) = chosen {
+            let ids = self.selection.clone();
+            self.edit(|p| p.set_types(&ids, type_id));
         }
     }
 
@@ -303,5 +340,16 @@ mod tests {
         assert!(p.invisible().is_empty());
         p.hidden_categories.push(Category::Wall);
         assert_eq!(p.invisible().len(), 3);
+    }
+
+    #[test]
+    fn several_elements_change_type_together() {
+        let mut p = crate::sample_project();
+        let walls: Vec<u64> = p.elements.iter().filter(|e| p.category_of(e) == Category::Wall).map(|e| e.id).collect();
+        let other = p.types_of(Category::Wall).nth(1).unwrap().id;
+        p.pinned.insert(walls[0]);
+        p.set_types(&walls, other);
+        assert_ne!(p.element(walls[0]).unwrap().type_id, other);
+        assert!(walls[1..].iter().all(|w| p.element(*w).unwrap().type_id == other));
     }
 }
