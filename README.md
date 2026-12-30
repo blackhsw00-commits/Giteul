@@ -143,9 +143,9 @@ PropertySet:	My_Pset	I	IfcWall,IfcSlab
 
 형식은 Text, Length, Real, Integer, Boolean입니다. 원본은 Mark, Comments, Type Name, Family, Thickness, Width, Height 또는 패밀리 매개변수 이름입니다.
 
-### IFC 링크
+### 모델 추가
 
-File → Link IFC…: IFC 파일의 형상을 참조용으로 불러옵니다(수정 불가). 평면에는 선으로, 3D와 렌더링에는 입체로 표시합니다. 원점끼리 맞추며, 벽의 문·창 구멍 빼기는 적용하지 않습니다.
+File → Append Model (IFC, GTL)…: IFC 파일이나 다른 기틀 프로젝트의 형상을 참조용으로 불러옵니다(수정 불가). 기틀 프로젝트는 측량 좌표를 맞춰 놓습니다. Clash Detective의 검사 대상으로 고를 수 있습니다. 평면에는 선으로, 3D와 렌더링에는 입체로 표시합니다. 원점끼리 맞추며, 벽의 문·창 구멍 빼기는 적용하지 않습니다.
 
 ### 옵션과 단축키
 

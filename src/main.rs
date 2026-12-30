@@ -1020,11 +1020,15 @@ impl App {
                     ViewId::Plan(l, _) => l,
                     _ => self.project.levels[0].id,
                 };
-                if let Some(path) = rfd::FileDialog::new().add_filter("IFC", &["ifc", "IFC"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("IFC, Giteul", &["ifc", "IFC", "gtl"]).pick_file() {
                     let name = path.file_name().map_or_else(|| "IFC".into(), |n| n.to_string_lossy().into_owned());
-                    let read = std::fs::read(&path)
-                        .map_err(|e| e.to_string())
-                        .and_then(|bytes| ifc_import::parse(&String::from_utf8_lossy(&bytes)));
+                    let read = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gtl")) {
+                        model::Project::load(&path).map(|source| self.project.appended_mesh(&source))
+                    } else {
+                        std::fs::read(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| ifc_import::parse(&String::from_utf8_lossy(&bytes)))
+                    };
                     match read {
                         Ok(mesh) => {
                             let count = mesh.len();
@@ -1035,7 +1039,7 @@ impl App {
                                     u.mesh = mesh;
                                 }
                             });
-                            self.message = trf!("Linked IFC: {count} triangles", "IFC 링크: 삼각형 {count}개");
+                            self.message = trf!("Appended model: {count} triangles", "모델 추가: 삼각형 {count}개");
                         }
                         Err(e) => self.message = e,
                     }
@@ -3226,7 +3230,7 @@ impl App {
                     (tr("Export Plan DXF…", "평면 DXF 내보내기…"), Action::ExportDxf),
                     (tr("Export 3D OBJ…", "3D OBJ 내보내기…"), Action::ExportObj),
                     (tr("Export IFC…", "IFC 내보내기…"), Action::ExportIfc),
-                    (tr("Link IFC…", "IFC 링크…"), Action::ImportIfc),
+                    (tr("Append Model (IFC, GTL)…", "모델 추가(IFC, GTL)…"), Action::ImportIfc),
                     (tr("IFC Property Mapping…", "IFC 속성 매핑…"), Action::IfcMapping),
                     (tr("Clear IFC Property Mapping", "IFC 속성 매핑 해제"), Action::ClearIfcMapping),
                     (tr("Recover Autosave", "자동 저장 복구"), Action::Recover),

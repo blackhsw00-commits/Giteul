@@ -7,5 +7,5 @@ Revit 방식에 더해 Navisworks에서 하는 검토 작업을 기틀 안에서
 - [x] 선택 세트·검색 세트 (Clash Detective 대상으로 사용)
 - [x] TimeLiner (4D 공정 시뮬레이션)
 - [x] Walk(보행) 모드: 중력·충돌
-- [ ] 모델 추가(Append)
-- [ ] Clash Detective에서 IFC 링크 모델 검사, 결과 그룹
+- [x] 모델 추가(Append): IFC·GTL
+- [x] Clash Detective에서 추가 모델 검사\n- [ ] Clash Detective 결과 그룹

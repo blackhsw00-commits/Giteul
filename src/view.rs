@@ -419,14 +419,19 @@ pub fn build_scene(
     }
     // IFC 링크
     let dim = paint.is_some_and(|f| f.dim);
-    for t in project.underlays.iter().filter(|_| !dim).flat_map(|u| &u.mesh) {
+    let painted_link = |id: u64| paint.and_then(|f| f.colors.get(&id).copied());
+    for (marked, t) in project.underlays.iter().flat_map(|u| u.mesh.iter().map(move |t| (painted_link(u.id), t))) {
+        if dim && marked.is_none() {
+            continue;
+        }
         let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
         let base = [0.62f32, 0.66, 0.72];
+        let base = marked.unwrap_or(base);
         let color = match style {
-            Style::Wireframe => continue,
-            Style::HiddenLine => [1.0; 3],
+            Style::Wireframe if marked.is_none() => continue,
+            Style::HiddenLine if marked.is_none() => [1.0; 3],
             Style::Consistent => base,
-            Style::Shaded => base.map(|c| c * (0.62 + 0.38 * normal.dot(light).abs()) as f32),
+            Style::Shaded | Style::Wireframe | Style::HiddenLine => base.map(|c| c * (0.62 + 0.38 * normal.dot(light).abs()) as f32),
         };
         scene.triangles.extend(t.map(|p| rel(p, color)));
     }

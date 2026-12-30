@@ -18,6 +18,8 @@ pub enum Selector {
     Elements(Vec<u64>),
     /// 선택 세트·검색 세트 번호
     Set(u64),
+    /// 추가·링크한 모델 하나 (밑그림 번호). 모델 전체가 한 객체다.
+    Link(u64),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
@@ -276,6 +278,18 @@ fn compare(x: &[Solid], y: &[Solid], kind: ClashType, tolerance: f64) -> Option<
     }
 }
 
+/// 검사 대상의 번호. 객체와, 형상이 있는 추가 모델.
+fn targets(p: &Project, selector: &Selector) -> Vec<u64> {
+    let mut out = members(p, selector);
+    let links = p.underlays.iter().filter(|u| !u.mesh.is_empty()).map(|u| u.id);
+    match selector {
+        Selector::All => out.extend(links),
+        Selector::Link(id) => out.extend(links.filter(|l| l == id)),
+        _ => {}
+    }
+    out
+}
+
 pub fn members(p: &Project, selector: &Selector) -> Vec<u64> {
     let visible = |e: &&Element| !p.hidden_categories.contains(&p.category_of(e));
     let set = match selector {
@@ -290,6 +304,7 @@ pub fn members(p: &Project, selector: &Selector) -> Vec<u64> {
             Selector::Category(c) => p.category_of(e) == *c,
             Selector::Elements(ids) => ids.contains(&e.id),
             Selector::Set(_) => set.contains(&e.id),
+            Selector::Link(_) => false,
         })
         .map(|e| e.id)
         .collect()
@@ -301,11 +316,15 @@ pub fn detect(p: &Project, test: &ClashTest) -> Vec<(u64, u64, f64, DVec3)> {
     for s in p.prisms() {
         shapes.entry(s.owner).or_default().extend(solids(&s));
     }
+    // 추가 모델은 겉면 삼각형 하나하나를 얇은 조각으로 검사한다.
+    for u in p.underlays.iter().filter(|u| !u.mesh.is_empty()) {
+        shapes.insert(u.id, u.mesh.iter().map(|t| Solid::new(t.to_vec(), vec![*t])).collect());
+    }
     let hosted = |a: u64, b: u64| p.element(a).is_some_and(|e| matches!(e.kind, Kind::Opening { host, .. } if host == b));
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    let second = members(p, &test.b);
-    for a in members(p, &test.a) {
+    let second = targets(p, &test.b);
+    for a in targets(p, &test.a) {
         for &b in &second {
             if a == b || hosted(a, b) || hosted(b, a) || !seen.insert((a.min(b), a.max(b))) {
                 continue;
@@ -350,6 +369,9 @@ pub fn run(p: &Project, test: &mut ClashTest) {
 
 /// 결과에 표시할 객체 이름
 pub fn label(p: &Project, id: u64) -> String {
+    if let Some(u) = p.underlays.iter().find(|u| u.id == id) {
+        return format!("{} [{id}]", u.name);
+    }
     p.element(id).and_then(|e| p.ty(e.type_id)).map_or_else(|| format!("[{id}]"), |t| format!("{} : {} [{id}]", t.category.label(), t.name))
 }
 
@@ -452,6 +474,26 @@ mod tests {
         assert!((apart.2 - width * 0.1).abs() < 1e-6, "{}", apart.2);
         assert_eq!(detect(&p, &test_of(ClashType::Duplicate, 0.0)).len(), 1);
         assert!(detect(&p, &test_of(ClashType::Hard, width * 2.0)).is_empty());
+    }
+
+    #[test]
+    fn appended_models_take_part_in_clashes() {
+        let (mut p, ids, width) = columns(&[0.0]);
+        let (other, _, _) = columns(&[0.5]);
+        let mesh = p.appended_mesh(&other);
+        let level = p.levels[0].id;
+        p.add_underlay(level, "other".into(), vec![], vec![]);
+        let link = p.underlays.last_mut().map(|u| {
+            u.mesh = mesh;
+            u.id
+        });
+        let link = link.unwrap();
+        let mut test = test_of(ClashType::Hard, TOUCH);
+        test.b = Selector::Link(link);
+        let found = detect(&p, &test);
+        assert_eq!(found.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), vec![(ids[0], link)]);
+        p.transform(&ids, |q| q + DVec2::new(width * 9.0, 0.0));
+        assert!(detect(&p, &test).is_empty());
     }
 
     #[test]

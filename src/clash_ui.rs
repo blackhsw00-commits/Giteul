@@ -32,6 +32,9 @@ fn selector_label(p: &crate::model::Project, s: &Selector) -> String {
             let count = ids.len();
             trf!("Selected items ({count})", "선택한 객체 ({count})")
         }
+        Selector::Link(id) => {
+            p.underlays.iter().find(|u| u.id == *id).map_or_else(|| tr("<removed model>", "<제거된 모델>").into(), |u| u.name.clone())
+        }
         Selector::Set(id) => {
             p.sets.iter().find(|s| s.id == *id).map_or_else(|| tr("<deleted set>", "<삭제된 세트>").into(), |s| s.name.clone())
         }
@@ -97,6 +100,9 @@ impl App {
                                 let now = Selector::Elements(self.selection.clone());
                                 let text = selector_label(&self.project, &now);
                                 ui.selectable_value(selector, now, text);
+                            }
+                            for u in self.project.underlays.iter().filter(|u| !u.mesh.is_empty()) {
+                                ui.selectable_value(selector, Selector::Link(u.id), &u.name);
                             }
                             for set in &self.project.sets {
                                 ui.selectable_value(selector, Selector::Set(set.id), &set.name);
@@ -210,6 +216,7 @@ impl App {
         // 두 객체 중 작은 쪽이 잘 보이는 거리
         let size = [a, b]
             .iter()
+            .filter(|id| self.project.element(**id).is_some())
             .map(|id| {
                 let mut camera = self.cam3;
                 camera.fit(&prisms.iter().filter(|s| s.owner == *id).cloned().collect::<Vec<_>>());
