@@ -38,11 +38,13 @@ fn flip_icon(ui: &mut egui::Ui, painter: &egui::Painter, response: &egui::Respon
     over && response.clicked()
 }
 
+const REVEAL: Color32 = Color32::from_rgb(255, 69, 255);
+
 /// 3D에서 한 객체의 모서리를 그린다.
-fn draw_edges(painter: &egui::Painter, rect: Rect, cam: &Camera3D, prisms: &[Prism], id: u64) {
+fn draw_edges(painter: &egui::Painter, rect: Rect, cam: &Camera3D, prisms: &[Prism], id: u64, color: Color32) {
     let line = |a: DVec3, b: DVec3| {
         if let (Some(a), Some(b)) = (cam.project(rect, a), cam.project(rect, b)) {
-            painter.line_segment([a, b], Stroke::new(1.5, HOVER));
+            painter.line_segment([a, b], Stroke::new(1.5, color));
         }
     };
     for s in prisms.iter().filter(|s| s.owner == id) {
@@ -251,13 +253,17 @@ impl App {
 
     /// 3D·입면·단면에서 커서 아래 객체의 모서리를 강조한다.
     pub(crate) fn hover_3d(&mut self, ui: &mut egui::Ui, rect: Rect, cam: &Camera3D, prisms: &[Prism], response: &egui::Response) {
+        let magenta = ui.painter_at(rect);
+        for &id in &self.revealed {
+            draw_edges(&magenta, rect, cam, prisms, id, REVEAL);
+        }
         if self.tool != crate::Tool::Select || ui.input(|i| i.pointer.any_down()) || !response.contains_pointer() {
             return;
         }
         let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) else { return };
         let Some(id) = cam.pick(rect, pointer, prisms) else { return };
         let painter = ui.painter_at(rect);
-        draw_edges(&painter, rect, cam, prisms, id);
+        draw_edges(&painter, rect, cam, prisms, id, HOVER);
         tooltip(&painter, pointer, self.describe(id));
         ui.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -451,7 +457,7 @@ impl App {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drag3d"))).with_clip_rect(rect);
             let moved = ghost.prisms();
             for id in shown {
-                draw_edges(&painter, rect, cam, &moved, id);
+                draw_edges(&painter, rect, cam, &moved, id, HOVER);
             }
             let text = if command { trf!("Copy {}", "복사 {}", crate::model::format_length(offset.length())) } else { trf!("Move {}", "이동 {}", crate::model::format_length(offset.length())) };
             tooltip(&painter, pointer, text);
@@ -517,6 +523,29 @@ impl App {
         }
         self.selection.retain(|s| view != ViewId::Section(*s));
         self.drop_missing_views();
+    }
+
+    /// 임시 숨김은 하늘색, 숨긴 요소 보기는 자홍색 테두리로 알린다.
+    pub(crate) fn visibility_frame(&self, ui: &egui::Ui, area: Rect) {
+        let temporary = self.hidden.iter().any(|id| !self.by_category.contains(id));
+        let (color, label) = if self.reveal {
+            (REVEAL, tr("Reveal Hidden Elements (RH)", "숨긴 요소 보기 (RH)"))
+        } else if temporary {
+            (Color32::from_rgb(100, 210, 255), tr("Temporary Hide/Isolate (HR)", "임시 숨기기/격리 (HR)"))
+        } else {
+            return;
+        };
+        let painter = ui.painter();
+        painter.rect_stroke(area, 12.0, Stroke::new(2.0, color), egui::StrokeKind::Inside);
+        painter.text(area.left_bottom() + egui::vec2(12.0, -8.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(13.0), color);
+    }
+
+    pub(crate) fn draw_revealed(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D) {
+        for &id in &self.revealed {
+            for line in outlines(&self.project, id) {
+                painter.add(egui::Shape::line(line.iter().map(|p| cam.to_screen(rect, *p)).collect(), Stroke::new(1.5, REVEAL)));
+            }
+        }
     }
 
     pub(crate) fn remember_zoom(&mut self) {

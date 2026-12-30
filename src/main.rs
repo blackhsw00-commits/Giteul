@@ -206,7 +206,7 @@ enum Tab { Architecture, Site, View, Family, Modify }
 #[derive(Clone, Copy, PartialEq)]
 enum DrawMode { Line, Arc, Circle }
 
-enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style), SelectPrevious, HideCategory, IsolateCategory, HideCategoryInView, ZoomOut, ZoomPrevious }
+enum Action { New, ImportDxf, NewSheet, Sample, ExportDxf, ExportObj, ExportIfc, ImportIfc, Render, Options, Recover, Open, Save, SaveAs, Undo, Redo, Delete, SetTool(Tool), AddLevel, Fit, OpenView(ViewId), Finish, Cancel, EditFamily, LoadFamily, MakeTerrain, Hide, Isolate, Unhide, Pin, Unpin, Copy, PasteStart, PasteLevel(u64), ToggleTags, Group, Ungroup, SelectAll, CreateSimilar, Visibility, Purge, EditInstanceFamily, Nudge(i8, i8, bool), ZoomRegion, SelectionBox, ViewStyle(Style), SelectPrevious, HideCategory, IsolateCategory, HideCategoryInView, ZoomOut, ZoomPrevious, RevealHidden, UnhideElement }
 
 struct Measure { started: Instant, from: Option<Instant>, frames: u32, done: bool }
 
@@ -231,6 +231,9 @@ struct App {
     /// ZP로 돌아갈 평면 뷰의 (레벨, 카메라)
     zoom_history: Vec<(u64, Camera2D)>,
     by_category: std::collections::HashSet<u64>,
+    /// 숨긴 요소 보기(RH). 켜져 있는 동안 숨긴 것은 여기에 옮겨 두고 자홍색으로 그린다.
+    reveal: bool,
+    revealed: std::collections::HashSet<u64>,
     visibility_open: bool,
     settings: settings::Settings,
     options_open: bool,
@@ -359,6 +362,8 @@ impl App {
             previous: vec![],
             zoom_history: vec![],
             by_category: Default::default(),
+            reveal: false,
+            revealed: Default::default(),
             visibility_open: false,
             settings: settings::Settings::load(&output_dir()),
             options_open: false,
@@ -519,6 +524,8 @@ impl App {
         self.path = path;
         self.history = History::default();
         self.hidden.clear();
+        self.revealed.clear();
+        self.reveal = false;
         self.clipboard = None;
         self.selection.clear();
         self.tool = Tool::Select;
@@ -625,7 +632,17 @@ impl App {
                     self.hidden = all.filter(|id| !keep(*id)).collect();
                 }
             }
-            Action::Unhide => self.hidden.clear(),
+            Action::Unhide => {
+                self.hidden.clear();
+                self.revealed.clear();
+            }
+            Action::RevealHidden => self.reveal = !self.reveal,
+            Action::UnhideElement => {
+                for id in &self.selection {
+                    self.hidden.remove(id);
+                    self.revealed.remove(id);
+                }
+            }
             Action::ToggleTags => self.edit(|p| p.tags = !p.tags),
             Action::ExportIfc => {
                 if let Some(path) = rfd::FileDialog::new().add_filter("IFC", &["ifc"]).set_file_name("model.ifc").save_file() {
@@ -1631,6 +1648,8 @@ impl App {
                                 "ZF" | "ZE" => Some(Action::Fit),
                                 "ZR" => Some(Action::ZoomRegion),
                                 "ZO" => Some(Action::ZoomOut),
+                                "RH" => Some(Action::RevealHidden),
+                                "EU" => Some(Action::UnhideElement),
                                 "ZP" => Some(Action::ZoomPrevious),
                                 "HC" => Some(Action::HideCategory),
                                 "IC" => Some(Action::IsolateCategory),
@@ -1952,6 +1971,7 @@ impl App {
                 response.context_menu(|ui| self.context_actions(ui));
                 let flipped = self.flip_handle(ui, &painter, rect, &cam, &response) || self.opening_handles(ui, &painter, rect, &cam, &response);
                 let holding = self.end_handles(ui, &painter, rect, &cam, &response);
+                self.draw_revealed(&painter, rect, &cam);
                 let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
                 if self.zoom_region {
                     ui.set_cursor_icon(egui::CursorIcon::ZoomIn);
@@ -2576,7 +2596,7 @@ impl App {
                         tool_button(ui, t, actions);
                     }
                     for (label, a) in [(tr("Delete (DE)", "삭제 (DE)"), Action::Delete), (tr("Copy to Clipboard (Ctrl+C)", "클립보드에 복사 (Ctrl+C)"), Action::Copy), (tr("Paste (Ctrl+V)", "붙여넣기 (Ctrl+V)"), Action::PasteStart),
-                        (tr("Pin (PN)", "고정 (PN)"), Action::Pin), (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin), (tr("Group (GP)", "그룹 (GP)"), Action::Group), (tr("Ungroup (UG)", "그룹 해제 (UG)"), Action::Ungroup), (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide), (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate), (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide)] {
+                        (tr("Pin (PN)", "고정 (PN)"), Action::Pin), (tr("Unpin (UP)", "고정 해제 (UP)"), Action::Unpin), (tr("Group (GP)", "그룹 (GP)"), Action::Group), (tr("Ungroup (UG)", "그룹 해제 (UG)"), Action::Ungroup), (tr("Hide (HH)", "숨기기 (HH)"), Action::Hide), (tr("Isolate (HI)", "격리 (HI)"), Action::Isolate), (tr("Reset Hidden (HR)", "숨김 해제 (HR)"), Action::Unhide), (tr("Reveal Hidden (RH)", "숨긴 요소 보기 (RH)"), Action::RevealHidden)] {
                         if theme::tool(ui, false, label).clicked() {
                             actions.push(a);
                         }
@@ -3365,7 +3385,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.run_measure(&ctx, frame);
+        self.hidden.extend(self.revealed.drain());
         self.sync_visibility();
+        if self.reveal {
+            self.revealed = std::mem::take(&mut self.hidden);
+        }
         self.visibility_window(&ctx);
         let typing = ctx.egui_wants_keyboard_input();
         self.history.group(typing || ctx.input(|i| i.pointer.primary_down()));
@@ -3491,11 +3515,15 @@ impl eframe::App for App {
                     }
                 }
             });
+            let area = ui.available_rect_before_wrap();
             match self.view {
                 ViewId::Plan(level, variant) => self.plan_view(ui, level, variant),
                 ViewId::Schedule(_) | ViewId::RoomSchedule | ViewId::Takeoff => self.schedule_view(ui),
                 ViewId::Sheet(id) => self.sheet_view(ui, id),
                 v => self.model_view(ui, v),
+            }
+            if self.view_key().is_some() {
+                self.visibility_frame(ui, area);
             }
         });
         for a in actions {

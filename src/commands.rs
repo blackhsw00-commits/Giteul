@@ -192,6 +192,18 @@ impl App {
             if item(ui, tr("Hide in View", "뷰에서 숨기기"), &shortcut_label("HH")) {
                 chosen = Some(Action::Hide);
             }
+            if item(ui, tr("Hide Category", "분류 숨기기"), &shortcut_label("HC")) {
+                chosen = Some(Action::HideCategory);
+            }
+            if item(ui, tr("Isolate Category", "분류 격리"), &shortcut_label("IC")) {
+                chosen = Some(Action::IsolateCategory);
+            }
+            if item(ui, tr("Hide Category in View", "뷰에서 분류 숨기기"), &shortcut_label("VH")) {
+                chosen = Some(Action::HideCategoryInView);
+            }
+            if self.selection.iter().any(|id| self.revealed.contains(id)) && item(ui, tr("Unhide Element", "선택 숨김 해제"), &shortcut_label("EU")) {
+                chosen = Some(Action::UnhideElement);
+            }
             if item(ui, tr("Delete", "삭제"), "Del") {
                 chosen = Some(Action::Delete);
             }
