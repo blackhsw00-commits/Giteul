@@ -65,6 +65,9 @@ pub struct ClashResult {
     pub status: Status,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    /// 결과 그룹 이름. 비어 있으면 그룹 없음.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     /// 음수면 겹친 깊이, 양수면 간격 (mm)
     pub distance: f64,
     /// 충돌 위치
@@ -358,13 +361,41 @@ pub fn run(p: &Project, test: &mut ClashTest) {
             }
             None => {
                 number += 1;
-                ClashResult { name: format!("Clash{number}"), a, b, status: Status::New, comment: String::new(), distance, point }
+                ClashResult {
+                    name: format!("Clash{number}"),
+                    a,
+                    b,
+                    status: Status::New,
+                    comment: String::new(),
+                    group: String::new(),
+                    distance,
+                    point,
+                }
             }
         };
         test.results.push(result);
     }
     // 이번에 나오지 않은 결과는 해결로 남긴다.
     test.results.extend(old.into_iter().map(|r| ClashResult { status: Status::Resolved, ..r }));
+}
+
+/// 같은 객체가 걸린 결과를 묶는다. 결과가 많이 겹친 객체부터 묶고, 이미 묶인 결과는 그대로 둔다.
+pub fn auto_group(results: &mut [ClashResult]) {
+    let mut number = results.iter().filter_map(|r| r.group.strip_prefix("Group")?.parse::<u32>().ok()).max().unwrap_or(0);
+    loop {
+        let mut counts = std::collections::BTreeMap::new();
+        for r in results.iter().filter(|r| r.group.is_empty()) {
+            for id in [r.a, r.b] {
+                *counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        // 개수가 같으면 번호가 작은 객체
+        let Some((id, _)) = counts.into_iter().filter(|c| c.1 >= 2).max_by_key(|c| (c.1, std::cmp::Reverse(c.0))) else { return };
+        number += 1;
+        for r in results.iter_mut().filter(|r| r.group.is_empty() && (r.a == id || r.b == id)) {
+            r.group = format!("Group{number}");
+        }
+    }
 }
 
 /// 결과에 표시할 객체 이름
@@ -474,6 +505,26 @@ mod tests {
         assert!((apart.2 - width * 0.1).abs() < 1e-6, "{}", apart.2);
         assert_eq!(detect(&p, &test_of(ClashType::Duplicate, 0.0)).len(), 1);
         assert!(detect(&p, &test_of(ClashType::Hard, width * 2.0)).is_empty());
+    }
+
+    #[test]
+    fn results_sharing_an_object_are_grouped() {
+        let result = |a, b| ClashResult {
+            name: String::new(),
+            a,
+            b,
+            status: Status::New,
+            comment: String::new(),
+            group: String::new(),
+            distance: -1.0,
+            point: DVec3::ZERO,
+        };
+        let mut results = vec![result(1, 2), result(1, 3), result(4, 5), result(1, 6)];
+        auto_group(&mut results);
+        assert_eq!(results.iter().map(|r| r.group.as_str()).collect::<Vec<_>>(), vec!["Group1", "Group1", "", "Group1"]);
+        results.push(result(5, 7));
+        auto_group(&mut results);
+        assert_eq!(results.iter().map(|r| r.group.as_str()).collect::<Vec<_>>(), vec!["Group1", "Group1", "Group2", "Group1", "Group2"]);
     }
 
     #[test]

@@ -155,21 +155,64 @@ impl App {
                     },
                 );
             });
+            ui.horizontal(|ui| {
+                if ui.button(tr("Group by object", "객체별 그룹")).clicked() {
+                    analysis::auto_group(&mut test.results);
+                }
+                if ui.button(tr("Ungroup", "그룹 해제")).clicked() {
+                    test.results.iter_mut().for_each(|r| r.group.clear());
+                }
+            });
             let filter = self.clash.filter;
-            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                for (i, r) in test.results.iter_mut().enumerate().filter(|(_, r)| filter.is_none_or(|s| r.status == s)) {
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt(("clash status", i)).width(80.0).selected_text(r.status.label()).show_ui(ui, |ui| {
+            let mut groups: Vec<String> = test.results.iter().map(|r| r.group.clone()).filter(|g| !g.is_empty()).collect();
+            groups.sort_by_key(|g| (g.len(), g.clone()));
+            groups.dedup();
+            groups.push(String::new());
+            egui::ScrollArea::vertical().max_height(140.0).min_scrolled_height(140.0).show(ui, |ui| {
+                for group in &groups {
+                    let shown: Vec<usize> = (0..test.results.len())
+                        .filter(|i| test.results[*i].group == *group && filter.is_none_or(|s| test.results[*i].status == s))
+                        .collect();
+                    if shown.is_empty() {
+                        continue;
+                    }
+                    let mut rows = |ui: &mut egui::Ui, results: &mut Vec<analysis::ClashResult>| {
+                        for &i in &shown {
+                            let r = &mut results[i];
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt(("clash status", i)).width(80.0).selected_text(r.status.label()).show_ui(
+                                    ui,
+                                    |ui| {
+                                        for s in STATUSES {
+                                            ui.selectable_value(&mut r.status, s, s.label());
+                                        }
+                                    },
+                                );
+                                let text = format!("{}  {:.0} mm", r.name, r.distance);
+                                let detail = format!("{}\n{}", analysis::label(&self.project, r.a), analysis::label(&self.project, r.b));
+                                if ui.selectable_label(self.clash.result == Some(i), text).on_hover_text(&detail).clicked() {
+                                    self.clash.result = Some(i);
+                                    show = Some((r.a, r.b, r.point));
+                                }
+                            });
+                        }
+                    };
+                    if group.is_empty() {
+                        rows(ui, &mut test.results);
+                        continue;
+                    }
+                    let title = format!("{group} ({})", shown.len());
+                    egui::CollapsingHeader::new(title).id_salt(("clash group", group)).default_open(true).show(ui, |ui| {
+                        // 그룹의 상태를 한 번에 바꾼다.
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Set all", "모두 변경"));
                             for s in STATUSES {
-                                ui.selectable_value(&mut r.status, s, s.label());
+                                if ui.small_button(s.label()).clicked() {
+                                    shown.iter().for_each(|&i| test.results[i].status = s);
+                                }
                             }
                         });
-                        let text = format!("{}  {:.0} mm", r.name, r.distance);
-                        let detail = format!("{}\n{}", analysis::label(&self.project, r.a), analysis::label(&self.project, r.b));
-                        if ui.selectable_label(self.clash.result == Some(i), text).on_hover_text(&detail).clicked() {
-                            self.clash.result = Some(i);
-                            show = Some((r.a, r.b, r.point));
-                        }
+                        rows(ui, &mut test.results);
                     });
                 }
             });

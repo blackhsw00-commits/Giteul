@@ -113,7 +113,7 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 
 ### Clash Detective
 
-View 탭 → Clash Detective. 검사를 추가하고 Selection A·B(전체, 분류, 선택한 객체), 유형(Hard, Clearance, 중복), 허용치를 정한 뒤 Run을 누릅니다. 결과를 누르면 3D에서 A는 빨강, B는 초록으로 표시하고 나머지는 윤곽선만 그립니다. 다시 실행해도 검토·승인 상태와 메모는 남고, 없어진 충돌은 Resolved가 됩니다. Report…에서 HTML 또는 CSV로 저장합니다.
+View 탭 → Clash Detective. 검사를 추가하고 Selection A·B(전체, 분류, 선택한 객체), 유형(Hard, Clearance, 중복), 허용치를 정한 뒤 Run을 누릅니다. 결과를 누르면 3D에서 A는 빨강, B는 초록으로 표시하고 나머지는 윤곽선만 그립니다. 다시 실행해도 검토·승인 상태와 메모는 남고, 없어진 충돌은 Resolved가 됩니다. Group by object는 같은 객체가 걸린 결과를 묶고, 그룹의 상태를 한 번에 바꿀 수 있습니다. Report…에서 HTML 또는 CSV로 저장합니다.
 
 ### 저장 뷰포인트
 
@@ -145,7 +145,7 @@ PropertySet:	My_Pset	I	IfcWall,IfcSlab
 
 ### 모델 추가
 
-File → Append Model (IFC, GTL)…: IFC 파일이나 다른 기틀 프로젝트의 형상을 참조용으로 불러옵니다(수정 불가). 기틀 프로젝트는 측량 좌표를 맞춰 놓습니다. Clash Detective의 검사 대상으로 고를 수 있습니다. 평면에는 선으로, 3D와 렌더링에는 입체로 표시합니다. 원점끼리 맞추며, 벽의 문·창 구멍 빼기는 적용하지 않습니다.
+File → Append Model (IFC, GTL)…: IFC 파일이나 다른 기틀 프로젝트의 형상을 참조용으로 불러옵니다(수정 불가). 기틀 프로젝트는 측량 좌표를 맞춰 놓습니다. Clash Detective의 검사 대상으로 고를 수 있습니다. 평면에는 선으로, 3D와 렌더링에는 입체로 표시합니다. IFC는 원점끼리 맞추며, 벽의 문·창 구멍 빼기는 적용하지 않습니다.
 
 ### 옵션과 단축키
 
