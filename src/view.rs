@@ -599,6 +599,9 @@ pub fn build_scene(
             for cx in 0..CHUNKS {
                 let near = |x: usize, y: usize| steps[y.min(CHUNKS - 1)][x.min(CHUNKS - 1)];
                 let neighbors = [near(cx.saturating_sub(1), cy), near(cx + 1, cy), near(cx, cy.saturating_sub(1)), near(cx, cy + 1)];
+                if project.terrain.as_ref().is_some_and(|t| t.hidden.contains(&(cy * CHUNKS + cx))) {
+                    continue;
+                }
                 for tri in terrain::chunk_triangles(&ground, cx, cy, steps[cy][cx], neighbors) {
                     if style == Style::Wireframe {
                         for k in 0..3 {
@@ -617,6 +620,26 @@ pub fn build_scene(
                             Style::Consistent => scene.triangles.push(rel(p, base)),
                             Style::Shaded => scene.triangles.push(rel(p, base.map(|c| (c * k).min(1.0)))),
                         }
+                    }
+                }
+            }
+        }
+    }
+    // 해수면. 물 아래 지형을 가린다.
+    if let Some(t) = project.terrain.as_ref().filter(|_| !elevation_view) {
+        if let Some(sea) = t.sea {
+            let water = [0.16, 0.36, 0.58];
+            for cy in 0..CHUNKS {
+                for cx in (0..CHUNKS).filter(|cx| !t.hidden.contains(&(cy * CHUNKS + cx))) {
+                    let corner = |x: usize, y: usize| terrain::position(x * CHUNK, y * CHUNK).extend(sea);
+                    let [a, b, c, d] = [corner(cx, cy), corner(cx + 1, cy), corner(cx + 1, cy + 1), corner(cx, cy + 1)];
+                    if style == Style::Wireframe {
+                        for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
+                            scene.lines.extend([rel(from, water), rel(to, water)]);
+                        }
+                    } else {
+                        let color = if style == Style::HiddenLine { [1.0; 3] } else { water };
+                        scene.triangles.extend([a, b, c, a, c, d].map(|p| rel(p, color)));
                     }
                 }
             }

@@ -44,7 +44,7 @@ use glam::{DVec2, DVec3};
 use model::*;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use terrain::{Brush, Terrain};
+use terrain::{Brush, Landform, Terrain};
 use view::{Camera2D, Camera3D};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -514,6 +514,7 @@ struct App {
     flatten_target: Option<f64>,
     seed: u64,
     amplitude: f64,
+    landform: Landform,
     angle: f64,
     draw: DrawMode,
     /// 원호를 그릴 때 정해 둔 끝점
@@ -583,6 +584,7 @@ impl App {
             flatten_target: None,
             seed: 1,
             amplitude: 6000.0,
+            landform: Landform::default(),
             angle: 0.0,
             draw: DrawMode::Line,
             arc_end: None,
@@ -1135,7 +1137,7 @@ impl App {
                 }
             }
             Action::MakeTerrain => {
-                let terrain = Terrain::generate(self.seed, self.amplitude);
+                let terrain = Terrain::landform(self.seed, self.amplitude, self.landform);
                 self.edit(|p| p.terrain = Some(terrain));
                 self.tool = Tool::Sculpt;
                 self.selection.clear();
@@ -2179,9 +2181,23 @@ impl App {
             for (interval, gray) in [(1000.0, 62), (5000.0, 96)] {
                 let stroke = Stroke::new(1.0, Color32::from_rgb(gray / 2, gray, gray / 2));
                 for [a, b] in terrain::contours(&ground, interval) {
+                    if self.project.terrain.as_ref().is_some_and(|t| t.is_hidden((a + b) / 2.0)) {
+                        continue;
+                    }
                     let (a, b) = (at(a), at(b));
                     if rect.contains(a) || rect.contains(b) {
                         painter.line_segment([a, b], stroke);
+                    }
+                }
+            }
+        }
+
+        // 물가선
+        if let (Some(ground), Some(t)) = (self.project.ground(), &self.project.terrain) {
+            if let Some(sea) = t.sea {
+                for [a, b] in terrain::shoreline(&ground, sea) {
+                    if !t.is_hidden((a + b) / 2.0) && (rect.contains(at(a)) || rect.contains(at(b))) {
+                        painter.line_segment([at(a), at(b)], Stroke::new(2.0, Color32::from_rgb(50, 120, 200)));
                     }
                 }
             }
@@ -3541,13 +3557,23 @@ impl App {
                 ui.label(tr("Seed", "시드"));
                 ui.add(egui::DragValue::new(&mut self.seed));
             });
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label) in [
+                    (Landform::Hills, tr("Hills", "구릉")),
+                    (Landform::Mountain, tr("Mountain", "산")),
+                    (Landform::Plain, tr("Plain", "평야")),
+                    (Landform::Coast, tr("Coast", "해안")),
+                ] {
+                    ui.selectable_value(&mut self.landform, kind, label);
+                }
+            });
             ui.horizontal(|ui| {
                 ui.label(tr("Height range", "높낮이"));
                 ui.add(crate::theme::length(&mut self.amplitude).range(0.0..=50000.0).speed(100.0));
             });
             ui.horizontal(|ui| {
                 if ui.button(tr("Regenerate", "다시 생성")).clicked() {
-                    let terrain = Terrain::generate(self.seed, self.amplitude);
+                    let terrain = Terrain::landform(self.seed, self.amplitude, self.landform);
                     self.edit(|p| p.terrain = Some(terrain));
                 }
                 if ui.button(tr("Delete terrain", "지형 삭제")).clicked() {
@@ -3555,6 +3581,45 @@ impl App {
                     self.tool = Tool::Select;
                 }
             });
+            if let Some((sea, hidden)) = self.project.terrain.as_ref().map(|t| (t.sea, t.hidden.clone())) {
+                let mut water = sea.is_some();
+                let mut level = sea.unwrap_or(0.0);
+                let mut changed = ui.checkbox(&mut water, tr("Sea level", "해수면")).changed();
+                if water {
+                    let field = crate::theme::length(&mut level).range(-100000.0..=100000.0).speed(100.0);
+                    changed |= ui.add(field.update_while_editing(false)).changed();
+                }
+                if changed {
+                    self.edit(|p| {
+                        if let Some(t) = &mut p.terrain {
+                            t.sea = water.then_some(level);
+                        }
+                    });
+                }
+                // 청크 켜기/끄기. 북쪽 행이 위에 온다.
+                ui.collapsing(tr("Chunks", "청크"), |ui| {
+                    for cy in (0..terrain::CHUNKS).rev() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for cx in 0..terrain::CHUNKS {
+                                let index = cy * terrain::CHUNKS + cx;
+                                let mut shown = !hidden.contains(&index);
+                                if ui.checkbox(&mut shown, "").changed() {
+                                    self.edit(|p| {
+                                        if let Some(t) = &mut p.terrain {
+                                            if shown {
+                                                t.hidden.remove(&index);
+                                            } else {
+                                                t.hidden.insert(index);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                });
+            }
             return;
         }
         if self.tool == Tool::Offset {

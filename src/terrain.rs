@@ -17,6 +17,22 @@ pub struct Terrain {
     pub amplitude: f64,
     /// 격자점 높이(mm), 행 우선
     pub heights: Vec<f32>,
+    /// 해수면 높이(mm). 없으면 물을 그리지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sea: Option<f64>,
+    /// 끈 청크 번호(행 우선)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub hidden: std::collections::BTreeSet<usize>,
+}
+
+/// 자동 생성하는 지형의 유형
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Landform {
+    #[default]
+    Hills,
+    Mountain,
+    Plain,
+    Coast,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,7 +66,13 @@ fn noise(seed: u64, x: f64, y: f64) -> f64 {
 
 impl Terrain {
     /// 여러 크기의 잡음을 겹쳐 만든다. 같은 시드는 같은 지형이 된다.
+    #[cfg(test)]
     pub fn generate(seed: u64, amplitude: f64) -> Self {
+        Terrain::landform(seed, amplitude, Landform::Hills)
+    }
+
+    /// 유형에 따라 같은 잡음의 모양을 바꾼다. 해안은 동쪽이 높고 해수면 0이 생긴다.
+    pub fn landform(seed: u64, amplitude: f64, kind: Landform) -> Self {
         let mut heights = Vec::with_capacity(SIDE * SIDE);
         for j in 0..SIDE {
             for i in 0..SIDE {
@@ -61,10 +83,25 @@ impl Terrain {
                     scale *= 2.0;
                     weight *= 0.45;
                 }
-                heights.push((total / 1.6 * amplitude).round() as f32);
+                let base = total / 1.6;
+                let shaped = match kind {
+                    Landform::Hills => base,
+                    // 잡음이 0인 곳을 능선으로 세운다.
+                    Landform::Mountain => (1.0 - base.abs() * 1.6).max(0.0).powi(2) * 2.0 - 1.0,
+                    Landform::Plain => base * 0.15,
+                    Landform::Coast => (i as f64 / CELLS as f64 - 0.5) * 1.4 + base * 0.3,
+                };
+                heights.push((shaped.clamp(-1.0, 1.0) * amplitude).round() as f32);
             }
         }
-        Terrain { seed, amplitude, heights }
+        Terrain { seed, amplitude, heights, sea: (kind == Landform::Coast).then_some(0.0), hidden: Default::default() }
+    }
+
+    /// 위치가 끈 청크 안에 있는가
+    pub fn is_hidden(&self, p: DVec2) -> bool {
+        let q = (p - position(0, 0)) / (SPACING * CHUNK as f64);
+        let cell = |v: f64| (v.max(0.0) as usize).min(CHUNKS - 1);
+        self.hidden.contains(&(cell(q.y) * CHUNKS + cell(q.x)))
     }
 
     pub fn valid(&self) -> bool {
@@ -205,6 +242,29 @@ pub fn normal(heights: &[f32], p: DVec3) -> DVec3 {
     DVec3::new(at(-SPACING, 0.0) - at(SPACING, 0.0), at(0.0, -SPACING) - at(0.0, SPACING), 2.0 * SPACING).normalize()
 }
 
+/// 지정한 높이 하나의 등고선 (물가선)
+pub fn shoreline(heights: &[f32], level: f64) -> Vec<[DVec2; 2]> {
+    let mut out = Vec::new();
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            let p = |a: usize, b: usize| position(a, b).extend(heights[b * SIDE + a] as f64);
+            let (a, b, c, d) = (p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1));
+            for t in [[a, b, c], [a, c, d]] {
+                let cut: Vec<DVec2> = (0..3)
+                    .filter_map(|k| {
+                        let (p, q) = (t[k], t[(k + 1) % 3]);
+                        ((p.z < level) != (q.z < level)).then(|| (p + (q - p) * ((level - p.z) / (q.z - p.z))).truncate())
+                    })
+                    .collect();
+                if cut.len() == 2 {
+                    out.push([cut[0], cut[1]]);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 등고선 선분
 pub fn contours(heights: &[f32], interval: f64) -> Vec<[DVec2; 2]> {
     let mut out = Vec::new();
@@ -237,6 +297,32 @@ pub fn contours(heights: &[f32], interval: f64) -> Vec<[DVec2; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn landforms_differ_and_coast_has_a_shore() {
+        let hills = Terrain::generate(3, 5000.0);
+        assert_eq!(hills, Terrain::landform(3, 5000.0, Landform::Hills));
+        let plain = Terrain::landform(3, 5000.0, Landform::Plain);
+        assert!(plain.heights.iter().all(|h| h.abs() <= 750.0));
+        let mountain = Terrain::landform(3, 5000.0, Landform::Mountain);
+        assert!(mountain.valid() && mountain.heights != hills.heights);
+        let coast = Terrain::landform(3, 5000.0, Landform::Coast);
+        assert_eq!(coast.sea, Some(0.0));
+        assert!(Terrain::height_at(&coast.heights, position(2, 128)).unwrap() < 0.0);
+        assert!(Terrain::height_at(&coast.heights, position(254, 128)).unwrap() > 0.0);
+        assert!(!shoreline(&coast.heights, 0.0).is_empty());
+    }
+
+    #[test]
+    fn hidden_chunks_are_saved_and_old_files_open() {
+        let mut t = Terrain::generate(1, 1000.0);
+        let old = serde_json::to_string(&t).unwrap();
+        assert!(!old.contains("sea") && !old.contains("hidden"));
+        t.hidden.insert(0);
+        assert!(t.is_hidden(position(1, 1)) && !t.is_hidden(position(CHUNK + 1, 1)));
+        let back: Terrain = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+    }
 
     #[test]
     fn same_seed_same_terrain() {
