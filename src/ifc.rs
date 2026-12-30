@@ -123,6 +123,26 @@ pub fn parse_mapping(source: &str) -> Result<Vec<Mapping>, String> {
     Ok(out)
 }
 
+/// 매핑에서 쓸 수 없는 항목: 내보내지 않는 IFC 클래스와 어디에도 없는 원본 매개변수.
+pub fn unknown_entries(project: &Project, source: &str) -> Result<Vec<String>, String> {
+    const BUILT_IN: [&str; 7] = ["Mark", "Comments", "Type Name", "Family", "Thickness", "Width", "Height"];
+    let classes: Vec<&str> = Category::ALL.iter().filter_map(|c| class(*c)).collect();
+    let mut out = Vec::new();
+    for m in parse_mapping(source)? {
+        for c in m.classes.iter().filter(|c| !classes.contains(&c.as_str())) {
+            out.push(trf!("{}: class {c} is never exported", "{}: {c} 클래스는 내보내지 않습니다", m.set));
+        }
+        for (name, _, from) in &m.props {
+            let known =
+                BUILT_IN.contains(&from.as_str()) || project.families.iter().any(|f| f.family.params.iter().any(|p| p.name == *from));
+            if !known {
+                out.push(trf!("{}.{name}: parameter '{from}' does not exist", "{}.{name}: '{from}' 매개변수가 없습니다", m.set));
+            }
+        }
+    }
+    Ok(out)
+}
+
 enum Value {
     Text(String),
     Number(f64),

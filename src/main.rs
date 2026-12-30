@@ -24,6 +24,8 @@ mod ifc;
 mod ifc_import;
 mod model;
 mod modify;
+mod quality;
+mod quality_ui;
 mod render;
 mod roof;
 #[cfg(test)]
@@ -505,6 +507,7 @@ struct App {
     /// 간섭 검토 창: 열림, 비교할 두 분류의 순번, 결과
     clash_open: bool,
     clash: clash_ui::Panel,
+    quality: quality_ui::Panel,
     viewpoints: viewpoint::Panel,
     sets: sets::Panel,
     walk: walk::Walk,
@@ -649,6 +652,7 @@ impl App {
             visibility_open: false,
             clash_open: false,
             clash: Default::default(),
+            quality: Default::default(),
             viewpoints: Default::default(),
             sets: Default::default(),
             walk: Default::default(),
@@ -3387,6 +3391,9 @@ impl App {
                     if theme::tool(ui, self.clash_open, tr("Clash Detective", "간섭 검토")).clicked() {
                         actions.push(Action::Clash);
                     }
+                    if theme::tool(ui, self.quality.open, tr("Model Check", "모델 검사")).clicked() {
+                        self.quality.open = !self.quality.open;
+                    }
                     if theme::tool(ui, self.viewpoints.open, tr("Viewpoints", "뷰포인트")).clicked() {
                         self.viewpoints.open = !self.viewpoints.open;
                     }
@@ -4640,6 +4647,7 @@ impl eframe::App for App {
         }
         self.visibility_window(&ctx);
         self.clash_window(&ctx);
+        self.quality_window(&ctx);
         self.viewpoint_window(&ctx);
         self.sets_window(&ctx);
         self.timeliner_window(&ctx);

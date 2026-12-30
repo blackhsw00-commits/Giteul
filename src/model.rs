@@ -2858,6 +2858,13 @@ impl Project {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
+        let project = Self::read_unchecked(path)?;
+        project.validate()?;
+        Ok(project)
+    }
+
+    /// 무결성 검사 없이 읽는다. 손상 파일 복구에만 쓴다.
+    pub fn read_unchecked(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         if value["format"] != "giteul-project" {
@@ -2866,10 +2873,7 @@ impl Project {
         if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 {
             return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into());
         }
-        let project: Self = serde_json::from_value(value)
-            .map_err(|e| trf!("Missing or invalid data: {e}", "필수 항목이 없거나 형식이 잘못되었습니다: {e}"))?;
-        project.validate()?;
-        Ok(project)
+        serde_json::from_value(value).map_err(|e| trf!("Missing or invalid data: {e}", "필수 항목이 없거나 형식이 잘못되었습니다: {e}"))
     }
 
     /// 파일 내용의 무결성 검사. 고치지 않고 원인만 알려 준다.
