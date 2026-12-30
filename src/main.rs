@@ -2234,7 +2234,9 @@ impl App {
                     painter.add(Shape::convex_polygon(vec![at(w[0][1]), at(w[1][1]), at(w[1][0]), at(w[0][0])], fill, Stroke::NONE));
                 }
                 for side in 0..2 {
-                    painter.add(Shape::line(sections.iter().map(|c| at(c[side])).collect(), Stroke::new(1.5 * weight(e.id), color(e.id))));
+                    for [a, b] in self.project.face_segments(e.id, &sections, if side == 0 { 1.0 } else { -1.0 }) {
+                        painter.line_segment([at(a), at(b)], Stroke::new(1.5 * weight(e.id), color(e.id)));
+                    }
                 }
             }
             for [a, b] in self.project.layer_segments(e.id, cut_z, graphics.detail) {
@@ -2894,6 +2896,8 @@ impl App {
             .iter()
             .filter_map(|e| Some((e.id, graphics.line(self.project.category_of(e)).color?.map(|c| c as f32 / 255.0))))
             .collect();
+        let line_weights: std::collections::HashMap<u64, f32> =
+            self.project.elements.iter().filter_map(|e| Some((e.id, graphics.line(self.project.category_of(e)).weight?))).collect();
         ui.painter().rect_filled(rect, 12.0, if settings.style == Style::HiddenLine { Color32::WHITE } else { theme::SKY });
         let mut prisms = self.project.prisms();
         prisms.retain(|s| !self.hidden.contains(&s.owner));
@@ -2998,7 +3002,7 @@ impl App {
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden, &line_colors),
+            view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden, &line_colors, &line_weights),
         ));
         match settings.section_box {
             Some([lo, hi]) => {

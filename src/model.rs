@@ -1045,7 +1045,11 @@ impl Project {
             (self.ty(e.type_id)?.family != CURTAIN).then_some(curve)
         };
         let Some(e) = self.element(id) else { return vec![] };
-        let (Some((mine, half)), Some((z0, z1))) = (straight(e), self.wall_z(id)) else { return vec![] };
+        let (Some((mine, half)), Some((z0, z1))) = (straight(e), self.wall_z(id)) else {
+            let mut curved = self.curved_gaps(id);
+            curved.sort_by(|a, b| a.from.total_cmp(&b.from));
+            return curved;
+        };
         let (dir, length) = (mine.tangent(0.0), mine.length());
         let normal = dir.perp() * half;
         let mut out = Vec::new();
@@ -1076,7 +1080,74 @@ impl Project {
             let to = ((left.1 + right.1) / 2.0).clamp(0.0, length);
             out.push(Gap { from, to, a: section(left.0, right.0), b: section(left.1, right.1), z0: oz0, z1: oz1 });
         }
+        out.extend(self.curved_gaps(id));
         out.sort_by(|a, b| a.from.total_cmp(&b.from));
+        out
+    }
+
+    /// 어느 한쪽이 곡선 벽인 관통. 양쪽 면을 따라가며 상대 벽 안에 들어가는 구간을 찾는다.
+    fn curved_gaps(&self, id: u64) -> Vec<Gap> {
+        const STEPS: usize = 400;
+        let solid = |e: &Element| self.ty(e.type_id).is_some_and(|t| t.family != CURTAIN);
+        let Some(e) = self.element(id).filter(|e| solid(e)) else { return vec![] };
+        let (Some((mine, half)), Some((z0, z1))) = (self.centerline(e), self.wall_z(id)) else { return vec![] };
+        let length = mine.length();
+        let mut out = Vec::new();
+        for o in &self.elements {
+            if o.id == id || !matches!(o.kind, Kind::Wall { .. }) || !solid(o) || self.join_priority(o.id) <= self.join_priority(id) {
+                continue;
+            }
+            let (Some((other, ohalf)), Some((oz0, oz1))) = (self.centerline(o), self.wall_z(o.id)) else { continue };
+            if (!mine.is_arc() && !other.is_arc()) || oz1.min(z1) - oz0.max(z0) <= 0.5 {
+                continue;
+            }
+            // 끝이 닿는 경우는 벽 끝 결합에서 처리한다.
+            let touches = |c: &Curve, p: DVec2, h: f64| c.project(p).1 <= h + 1.0;
+            let ends = [other.a, other.b].iter().any(|p| touches(&mine, *p, half));
+            if ends || [mine.a, mine.b].iter().any(|p| touches(&other, *p, ohalf)) {
+                continue;
+            }
+            let point = |s: f64, side: f64| mine.point(s) + mine.tangent(s).perp() * half * side;
+            let inside = |s: f64, side: f64| other.project(point(s, side)).1 < ohalf;
+            // 한쪽 면에서 상대 안에 있는 구간들
+            let spans = |side: f64| {
+                let mut list: Vec<(f64, f64)> = Vec::new();
+                let mut start = None;
+                for i in 0..=STEPS {
+                    let s = length * i as f64 / STEPS as f64;
+                    let edge = |mut lo: f64, mut hi: f64| {
+                        let at_lo = inside(lo, side);
+                        for _ in 0..30 {
+                            let m = (lo + hi) / 2.0;
+                            if inside(m, side) == at_lo { lo = m } else { hi = m }
+                        }
+                        (lo + hi) / 2.0
+                    };
+                    match (inside(s, side), start) {
+                        (true, None) if i > 0 => start = Some(edge(s - length / STEPS as f64, s)),
+                        (false, Some(from)) => {
+                            list.push((from, edge(s - length / STEPS as f64, s)));
+                            start = None;
+                        }
+                        _ => {}
+                    }
+                }
+                list
+            };
+            let (left, right) = (spans(1.0), spans(-1.0));
+            for (l, r) in left.iter().zip(&right) {
+                let from = (l.0 + r.0) / 2.0;
+                let to = (l.1 + r.1) / 2.0;
+                out.push(Gap {
+                    from,
+                    to,
+                    a: [point(l.0, 1.0), point(r.0, -1.0)],
+                    b: [point(l.1, 1.0), point(r.1, -1.0)],
+                    z0: oz0,
+                    z1: oz1,
+                });
+            }
+        }
         out
     }
 
@@ -2185,7 +2256,7 @@ impl Project {
                 })
                 .collect();
             let solid = loaded.family.solids.get(b.solid);
-            if let Some(section) = solid.and_then(|s| s.section.as_ref()).filter(|x| x.valid() && solid.is_some_and(|s| !s.void)) {
+            if let Some(section) = b.section.as_ref().filter(|x| x.valid() && solid.is_some_and(|s| !s.void)) {
                 for (bottom, top, z0, z1) in b.slices(section) {
                     let ring = |points: Vec<[f64; 2]>| points.into_iter().map(|p| at(p[0], p[1])).collect::<Vec<_>>();
                     out.push(Prism { z0: z + z0, z1: z + z1, top: Some(ring(top)), ..base(ring(bottom)) });
@@ -3326,5 +3397,20 @@ mod tests {
         let square = [v(0.0, 0.0), v(3000.0, 0.0), v(3000.0, 2400.0), v(0.0, 2400.0)];
         assert_eq!(p.grid_lines(&square, 600.0).len(), 4 + 3);
         assert_eq!(p.light_offset(level, v(0.0, 0.0), 60.0), 2510.0);
+    }
+
+    #[test]
+    fn curved_wall_is_cut_where_another_wall_crosses() {
+        let mut p = Project::new();
+        let level = p.levels[0].id;
+        let t = p.types[0].id;
+        let mut add = |a: DVec2, b: DVec2, bulge: f64| {
+            let top = WallTop::Unconnected(3000.0);
+            p.add(t, Kind::Wall { a, b, location: LocationLine::Center, base: level, base_offset: 0.0, top, bulge })
+        };
+        let arc = add(v(-3000.0, 0.0), v(3000.0, 0.0), 0.5);
+        let straight = add(v(0.0, -4000.0), v(0.0, 4000.0), 0.0);
+        let gaps = p.wall_gaps(arc).len() + p.wall_gaps(straight).len();
+        assert_eq!(gaps, 1);
     }
 }

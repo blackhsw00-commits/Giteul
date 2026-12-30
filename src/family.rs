@@ -92,6 +92,9 @@ pub struct Section {
     /// 수평 스윕 단면의 가로 폭 (상자 X 크기 대비)
     #[serde(skip_serializing_if = "is_zero")]
     pub width: f64,
+    /// 단면 점을 참조 평면에 구속: (점 번호, 0=X 1=Y, 평면 id). 수직 형상에만 적용한다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub locks: Vec<(usize, usize, u64)>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -125,6 +128,33 @@ impl Section {
             ..Default::default()
         }
     }
+    /// 단면에 점을 끼운다. 윗면은 점의 수를 맞추고, 구속의 점 번호를 옮긴다.
+    pub fn insert_point(&mut self, at: usize, point: [f64; 2]) {
+        let at = at.min(self.profile.len());
+        self.profile.insert(at, point);
+        if !self.top.is_empty() {
+            let (a, b) = (self.top[(at + self.top.len() - 1) % self.top.len()], self.top[at % self.top.len()]);
+            self.top.insert(at, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+        }
+        for l in self.locks.iter_mut().filter(|l| l.0 >= at) {
+            l.0 += 1;
+        }
+    }
+
+    pub fn remove_point(&mut self, at: usize) {
+        if self.profile.len() <= 3 || at >= self.profile.len() {
+            return;
+        }
+        self.profile.remove(at);
+        if at < self.top.len() {
+            self.top.remove(at);
+        }
+        self.locks.retain(|l| l.0 != at);
+        for l in self.locks.iter_mut().filter(|l| l.0 > at) {
+            l.0 -= 1;
+        }
+    }
+
     /// 높이에 따라 단면이 변하지 않는지 (보이드로 자를 수 있다)
     pub fn prismatic(&self) -> bool {
         self.top.is_empty() && self.path.is_empty()
@@ -192,7 +222,7 @@ pub struct Family {
     pub types: Vec<TypeDef>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub min: [f64; 3],
     pub max: [f64; 3],
@@ -205,6 +235,8 @@ pub struct Block {
     pub round: bool,
     /// 보이드에 잘리기 전의 상자 [최소, 최대]. 단면 비율 좌표의 기준.
     pub frame: [[f64; 3]; 2],
+    /// 참조 평면 구속을 적용한 단면
+    pub section: Option<Section>,
 }
 
 /// 단면 형상의 한 마디: 아랫면, 윗면, 아래·위 높이
@@ -331,19 +363,19 @@ impl Block {
     fn subtract(&self, cut: &Block) -> Vec<Block> {
         // 곡면 형상은 보이드로 자르지 않는다.
         if self.round || (0..3).any(|i| cut.max[i] <= self.min[i] || cut.min[i] >= self.max[i]) {
-            return vec![*self];
+            return vec![self.clone()];
         }
         let mut out = Vec::new();
-        let mut rest = Block { chamfer: 0.0, ..*self };
+        let mut rest = Block { chamfer: 0.0, ..self.clone() };
         for i in 0..3 {
             if cut.min[i] > rest.min[i] {
-                let mut piece = rest;
+                let mut piece = rest.clone();
                 piece.max[i] = cut.min[i];
                 out.push(piece);
                 rest.min[i] = cut.min[i];
             }
             if cut.max[i] < rest.max[i] {
-                let mut piece = rest;
+                let mut piece = rest.clone();
                 piece.min[i] = cut.max[i];
                 out.push(piece);
                 rest.max[i] = cut.max[i];
@@ -496,6 +528,7 @@ impl Family {
                 segments: s.segments,
                 round: !s.void && s.section.as_ref().map_or(s.profile.len() > 1, |x| !x.prismatic()),
                 frame: [[0.0; 3]; 2],
+                section: s.section.clone(),
             };
             for i in 0..3 {
                 let (a, c) = (get(s.min[i])?, get(s.max[i])?);
@@ -506,6 +539,14 @@ impl Family {
                 continue;
             }
             b.frame = [b.min, b.max];
+            if let Some(section) = b.section.as_mut().filter(|x| !x.horizontal) {
+                for &(point, axis, plane) in &section.locks {
+                    let (Some(at), Some(p)) = (pos.get(&plane), section.profile.get_mut(point)) else { continue };
+                    if axis < 2 {
+                        p[axis] = ((at - b.min[axis]) / (b.max[axis] - b.min[axis])).clamp(0.0, 1.0);
+                    }
+                }
+            }
             if s.void {
                 out = out.iter().flat_map(|o| o.subtract(&b)).collect();
             } else {
@@ -818,5 +859,26 @@ mod tests {
         assert_eq!(slices[0].0[1], slices[1].0[0]);
         assert_eq!(slices[0].0[0], [0.0, -50.0]);
         assert_eq!(slices[0].0[1], [1050.0, -50.0]);
+    }
+
+    #[test]
+    fn locked_profile_point_follows_reference_plane() {
+        let mut f = Family::template(FamilyCategory::Component);
+        let mid = f.add_plane(0, "Mid", "100");
+        let mut section = Section::extrusion();
+        section.locks = vec![(1, 0, mid)];
+        f.solids[0].section = Some(section);
+        let at = |f: &Family| {
+            let b = &f.blocks(None).unwrap()[0];
+            b.min[0] + (b.max[0] - b.min[0]) * b.section.as_ref().unwrap().profile[1][0]
+        };
+        assert!((at(&f) - 100.0).abs() < 1e-6);
+        f.planes.iter_mut().find(|p| p.id == mid).unwrap().expr = "150".into();
+        assert!((at(&f) - 150.0).abs() < 1e-6);
+        let s = f.solids[0].section.as_mut().unwrap();
+        s.insert_point(0, [0.0, 0.5]);
+        assert_eq!(s.locks, vec![(2, 0, mid)]);
+        s.remove_point(0);
+        assert_eq!(s.locks, vec![(1, 0, mid)]);
     }
 }

@@ -275,8 +275,8 @@ impl App {
         let mut view = old;
         // 선 설정과 상세 수준은 평면 뷰에 적용한다.
         let plan = matches!(self.view, ViewId::Plan(..));
-        // 선 두께는 평면 화면과, 입면·단면의 시트·PDF에 적용한다.
-        let weighted = plan || matches!(self.view, ViewId::Elevation(_) | ViewId::Section(_));
+        // 선 두께는 모든 모델 뷰에 적용한다.
+        let weighted = key.is_some();
         let old_graphics = key.as_ref().map(|k| self.project.graphics_of(k)).unwrap_or_default();
         let mut graphics = old_graphics.clone();
         let templates: Vec<String> = self.project.templates.iter().map(|t| t.name.clone()).collect();
@@ -296,7 +296,7 @@ impl App {
                         ui.label(tr("Line color", "선 색상"));
                     }
                     if weighted {
-                        ui.label(if plan { tr("Line weight", "선 두께") } else { tr("Weight (sheets)", "두께 (시트)") });
+                        ui.label(tr("Line weight", "선 두께"));
                     }
                     ui.end_row();
                     for (i, category) in CATEGORIES.into_iter().enumerate() {

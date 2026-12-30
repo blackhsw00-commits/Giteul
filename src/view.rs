@@ -347,6 +347,25 @@ pub struct Scene {
 }
 
 /// 현재 모델을 GPU에 보낼 꼭짓점으로 바꾼다.
+/// GPU 선은 1px이므로 두꺼운 선은 화면의 가로·세로 방향으로 조금씩 밀어 겹쳐 그린다. 1 미만은 1px이다.
+fn thicken(lines: &mut Vec<Vertex>, ranges: &[(usize, usize, f32)], cam: &Camera3D, rect: Rect) {
+    let pixel = cam.distance * 0.72 / rect.height().max(1.0) as f64;
+    for &(from, to, weight) in ranges {
+        let copies = ((weight - 1.0) * 2.0).round().max(0.0) as usize;
+        for k in 1..=copies {
+            let step = pixel * 0.7 * k.div_ceil(2) as f64 * if k % 2 == 0 { -1.0 } else { 1.0 };
+            for axis in [cam.right(), cam.up()] {
+                let shift = (axis * step).as_vec3();
+                for i in from..to {
+                    let mut v = lines[i];
+                    v.pos = (glam::Vec3::from(v.pos) + shift).to_array();
+                    lines.push(v);
+                }
+            }
+        }
+    }
+}
+
 pub fn build_scene(
     project: &Project,
     cam: &Camera3D,
@@ -355,6 +374,7 @@ pub fn build_scene(
     settings: &ViewSettings,
     hidden: &HashSet<u64>,
     line_colors: &std::collections::HashMap<u64, [f32; 3]>,
+    line_weights: &std::collections::HashMap<u64, f32>,
 ) -> Scene {
     let style = settings.style;
     let m = cam.matrix((rect.width() / rect.height()) as f64);
@@ -406,7 +426,9 @@ pub fn build_scene(
             scene.lines.extend(edge.map(|p| rel(p, ink)));
         }
     }
+    let mut thick: Vec<(usize, usize, f32)> = Vec::new();
     for s in &prisms {
+        let first_line = scene.lines.len();
         let selected = selection.contains(&s.owner);
         let base = if selected {
             [0.31, 0.65, 1.0]
@@ -459,6 +481,9 @@ pub fn build_scene(
                 scene.lines.extend([at(s.poly[i], s.z0), at(top[i], s.z1)]);
             }
         }
+        if let Some(w) = line_weights.get(&s.owner) {
+            thick.push((first_line, scene.lines.len(), *w));
+        }
     }
     // 개구부가 있는 바닥은 조각 이음선 대신 경계와 개구부만 긋는다.
     for e in &project.elements {
@@ -491,6 +516,7 @@ pub fn build_scene(
         } else {
             line_colors.get(&e.id).copied().unwrap_or(ink)
         };
+        let first_line = scene.lines.len();
         let at = |p: DVec2, z: f64| rel(DVec3::new(p.x, p.y, z), edge);
         for z in [z0, z1] {
             let runs = project.wall_runs(e.id, &w, z);
@@ -535,7 +561,11 @@ pub fn build_scene(
                 scene.lines.extend([at(l, low), at(r, low), at(l, high), at(r, high)]);
             }
         }
+        if let Some(weight) = line_weights.get(&e.id) {
+            thick.push((first_line, scene.lines.len(), *weight));
+        }
     }
+    thicken(&mut scene.lines, &thick, cam, rect);
     // 지형 (입면에서는 건물을 가리므로 그리지 않는다)
     let elevation_view = cam.ortho && cam.pitch == 0.0;
     if let Some(ground) = project.ground().filter(|_| !elevation_view) {
