@@ -10,6 +10,8 @@ use crate::{model::{Kind, Prism, Project}, theme, tr, trf, view::{Camera2D, Came
 const HOVER: Color32 = Color32::from_rgb(110, 190, 255);
 
 fn tooltip(painter: &egui::Painter, pointer: egui::Pos2, text: String) {
+    // 치수 글자에 가려지지 않게 맨 위 층에 그린다.
+    let painter = painter.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("hovertip")));
     let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), theme::TEXT);
     let at = pointer + Vec2::new(16.0, 18.0);
     painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 6.0, Color32::from_rgb(44, 44, 46));
@@ -239,6 +241,24 @@ impl App {
         self.need_fit = false;
         self.cam3.target = (lo + hi) / 2.0;
         self.cam3.distance = ((hi - lo).length() * 2.2).max(4000.0);
+    }
+
+    /// 객체를 골라야 하는 도구는 커서 아래 객체를 미리 강조한다.
+    pub(crate) fn highlight_target(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64, at: DVec2) {
+        use crate::Tool;
+        let of_element = |id: Option<u64>| id.map(|id| outlines(&self.project, id)).unwrap_or_default();
+        // 클릭했을 때 실제로 골라지는 대상을 그대로 보여 준다.
+        let lines = match self.tool {
+            Tool::Align if self.points.is_empty() => self.project.reference_line(level, at, 250.0).map(|(a, b)| vec![vec![a, b]]).unwrap_or_default(),
+            Tool::Align | Tool::Split | Tool::Offset | Tool::Extend | Tool::Trim => of_element(self.wall_at(level, at)),
+            Tool::Match => of_element(self.hit(level, at, 250.0)),
+            Tool::AngleDim if self.points.len() < 2 => self.centerline_at(level, at, 150.0).map(|c| vec![c.points()]).unwrap_or_default(),
+            Tool::RadiusDim => self.centerline_at(level, at, 150.0).filter(|c| c.is_arc()).map(|c| vec![c.points()]).unwrap_or_default(),
+            _ => return,
+        };
+        for line in lines {
+            painter.add(Shape::line(line.into_iter().map(|p| cam.to_screen(rect, p)).collect(), Stroke::new(2.0, HOVER)));
+        }
     }
 
     pub(crate) fn move_by(&mut self, ids: &[u64], offset: DVec2, copy: bool) {

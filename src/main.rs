@@ -1967,6 +1967,7 @@ impl App {
                             let mut zoomed = cam;
                             zoomed.fit(rect, &corners);
                             self.cam2.insert(level, zoomed);
+                            self.message.clear();
                         }
                         self.box_start = None;
                     }
@@ -2025,6 +2026,7 @@ impl App {
                     }
                     cursor = Some(point);
                     if response.contains_pointer() {
+                        self.highlight_target(&painter, rect, &cam, level, p);
                         ui.set_cursor_icon(egui::CursorIcon::Crosshair);
                     }
                     if matches!(self.tool, Tool::Component | Tool::Column) {
@@ -2841,7 +2843,7 @@ impl App {
                         }
                         WallTop::Unconnected(h) => number(ui, tr("Height", "높이"), h),
                     }
-                    ui.label(trf!("Length: {:.0} mm", "길이: {:.0} mm", a.distance(*b)));
+                    ui.label(trf!("Length: {} {}", "길이: {} {}", model::format_length(a.distance(*b)), model::unit().1));
                 }
                 Kind::Opening { sill, flip, hand, .. } => {
                     number(ui, tr("Sill Height", "씰 높이"), sill);
@@ -2862,7 +2864,7 @@ impl App {
                 Kind::Railing { level, offset, points } => {
                     level_combo(ui, tr("Level", "레벨"), level);
                     number(ui, tr("Height Offset", "높이 간격띄우기"), offset);
-                    ui.label(trf!("Length: {:.0} mm", "길이: {:.0} mm", points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()));
+                    ui.label(trf!("Length: {} {}", "길이: {} {}", model::format_length(points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()), model::unit().1));
                 }
                 Kind::Stair { level, offset, .. } => {
                     level_combo(ui, tr("Base Level", "베이스 레벨"), level);
