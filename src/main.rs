@@ -3515,6 +3515,9 @@ impl eframe::App for App {
                     }
                 }
             });
+            if self.view_key().is_some() {
+                egui::Panel::bottom("view_control").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 2))).show_separator_line(false).show(ui, |ui| self.view_control(ui, &mut actions));
+            }
             let area = ui.available_rect_before_wrap();
             match self.view {
                 ViewId::Plan(level, variant) => self.plan_view(ui, level, variant),
@@ -3532,6 +3535,10 @@ impl eframe::App for App {
         // 객체가 움직였으면 연결된 치수를 맞춘다.
         if !self.project.dimensions.is_empty() && self.project != self.saved {
             self.project.update_dimensions();
+        }
+        // 선택이 바뀌거나 풀리면 직전 선택을 기억한다 (이전 선택).
+        if !before.is_empty() && self.selection != before {
+            self.previous = before.clone();
         }
         // Revit처럼 객체를 선택하면 수정 탭을 연다.
         if before.is_empty() && !self.selection.is_empty() && self.tool == Tool::Select {

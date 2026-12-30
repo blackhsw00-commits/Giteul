@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, PointerButton, Rect, Shape, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 
-use crate::{model::{Kind, Prism, Project}, theme, tr, trf, view::{Camera2D, Camera3D}, App, ViewId};
+use crate::{model::{Kind, Prism, Project}, theme, tr, trf, view::{Camera2D, Camera3D}, Action, App, ViewId};
 
 const HOVER: Color32 = Color32::from_rgb(110, 190, 255);
 
@@ -523,6 +523,52 @@ impl App {
         }
         self.selection.retain(|s| view != ViewId::Section(*s));
         self.drop_missing_views();
+    }
+
+    /// 뷰 아래 조절 막대: 축척, 임시 숨기기/격리, 숨긴 요소 보기, 가시성, 확대.
+    pub(crate) fn view_control(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            if let ViewId::Plan(level, variant) = self.view {
+                let mut view = self.project.plan_settings(level, variant);
+                let old = view.scale;
+                egui::ComboBox::from_id_salt("view_scale").width(70.0).selected_text(format!("1:{old:.0}")).show_ui(ui, |ui| {
+                    for scale in [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0] {
+                        ui.selectable_value(&mut view.scale, scale, format!("1:{scale:.0}"));
+                    }
+                });
+                if view.scale != old {
+                    self.edit(|p| p.set_plan_settings(view));
+                }
+            }
+            let chosen = !self.selection.is_empty();
+            ui.menu_button(tr("Hide/Isolate", "숨기기/격리"), |ui| {
+                for (label, action) in [
+                    (tr("Hide Element (HH)", "요소 숨기기 (HH)"), Action::Hide),
+                    (tr("Isolate Element (HI)", "요소 격리 (HI)"), Action::Isolate),
+                    (tr("Hide Category (HC)", "분류 숨기기 (HC)"), Action::HideCategory),
+                    (tr("Isolate Category (IC)", "분류 격리 (IC)"), Action::IsolateCategory),
+                ] {
+                    if ui.add_enabled(chosen, egui::Button::new(label)).clicked() {
+                        actions.push(action);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button(tr("Reset Temporary Hide (HR)", "임시 숨김 해제 (HR)")).clicked() {
+                    actions.push(Action::Unhide);
+                    ui.close();
+                }
+            });
+            if ui.selectable_label(self.reveal, tr("Reveal Hidden", "숨긴 요소 보기")).clicked() {
+                actions.push(Action::RevealHidden);
+            }
+            if ui.button(tr("Visibility", "가시성")).clicked() {
+                actions.push(Action::Visibility);
+            }
+            if ui.button(tr("Zoom Fit", "전체 보기")).clicked() {
+                actions.push(Action::Fit);
+            }
+        });
     }
 
     /// 임시 숨김은 하늘색, 숨긴 요소 보기는 자홍색 테두리로 알린다.
