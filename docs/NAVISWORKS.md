@@ -1,0 +1,11 @@
+# Navisworks 기능
+
+Revit 방식에 더해 Navisworks에서 하는 검토 작업을 기틀 안에서 할 수 있게 한다.
+
+- [x] Clash Detective: 검사 저장, Hard·Clearance·중복, 허용치, 상태(New·Active·Reviewed·Approved·Resolved), 메모, 충돌 위치 이동·색 표시, HTML·CSV 보고서
+- [ ] 저장 뷰포인트와 주석(레드라인)
+- [ ] 선택 세트·검색 세트
+- [ ] TimeLiner (4D 공정 시뮬레이션)
+- [ ] Walk(보행) 모드
+- [ ] 모델 추가(Append)
+- [ ] Clash Detective에서 IFC 링크 모델 검사, 결과 그룹

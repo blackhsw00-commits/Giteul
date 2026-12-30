@@ -111,6 +111,10 @@ Rust로 만드는 취미용 3D 건축 모델링 프로그램입니다. 전체 �
 
 3D 뷰 위의 Render… 버튼. 현재 시점을 광선 추적으로 그려 PNG로 저장합니다. 태양 방향은 3D 뷰의 그림자 설정(Sun)을 따릅니다. 해상도 3종, 품질 3종.
 
+### Clash Detective
+
+View 탭 → Clash Detective. 검사를 추가하고 Selection A·B(전체, 분류, 선택한 객체), 유형(Hard, Clearance, 중복), 허용치를 정한 뒤 Run을 누릅니다. 결과를 누르면 3D에서 A는 빨강, B는 초록으로 표시하고 나머지는 윤곽선만 그립니다. 다시 실행해도 검토·승인 상태와 메모는 남고, 없어진 충돌은 Resolved가 됩니다. Report…에서 HTML 또는 CSV로 저장합니다.
+
 ### IFC 속성 매핑
 
 File → IFC Property Mapping…에서 탭으로 구분한 텍스트 파일을 불러옵니다. 내용은 프로젝트에 저장되고 IFC 내보내기에 반영됩니다.

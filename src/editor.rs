@@ -766,6 +766,7 @@ impl Editor {
                 &Default::default(),
                 &Default::default(),
                 &Default::default(),
+                None,
             ),
         ));
 

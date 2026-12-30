@@ -2,6 +2,7 @@
 
 mod analysis;
 mod annotate;
+mod clash_ui;
 mod clip;
 mod commands;
 mod curve;
@@ -493,8 +494,7 @@ struct App {
     visibility_open: bool,
     /// 간섭 검토 창: 열림, 비교할 두 분류의 순번, 결과
     clash_open: bool,
-    clash_pair: (usize, usize),
-    clash_found: Option<Vec<(u64, u64)>>,
+    clash: clash_ui::Panel,
     coordinates_open: bool,
     settings: settings::Settings,
     options_open: bool,
@@ -633,8 +633,7 @@ impl App {
             revealed: Default::default(),
             visibility_open: false,
             clash_open: false,
-            clash_pair: (0, 6),
-            clash_found: None,
+            clash: Default::default(),
             coordinates_open: false,
             settings: settings::Settings::load(&output_dir()),
             options_open: false,
@@ -3067,7 +3066,17 @@ impl App {
         let crop = section_view.map_or(rect, |id| self.crop(rect, &cam, id));
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            view::build_scene(&self.project, &cam, rect, &self.selection, &settings, &self.hidden, &line_colors, &line_weights),
+            view::build_scene(
+                &self.project,
+                &cam,
+                rect,
+                &self.selection,
+                &settings,
+                &self.hidden,
+                &line_colors,
+                &line_weights,
+                self.clash.focus(),
+            ),
         ));
         match settings.section_box {
             Some([lo, hi]) => {
@@ -3296,7 +3305,7 @@ impl App {
                     if theme::tool(ui, self.project.tags, tr("Tag All", "모두 태그")).clicked() {
                         actions.push(Action::ToggleTags);
                     }
-                    if theme::tool(ui, self.clash_open, tr("Interference", "간섭 검토")).clicked() {
+                    if theme::tool(ui, self.clash_open, tr("Clash Detective", "간섭 검토")).clicked() {
                         actions.push(Action::Clash);
                     }
                     tool_button(ui, Tool::Measure, actions);

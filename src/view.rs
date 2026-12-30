@@ -366,6 +366,14 @@ fn thicken(lines: &mut Vec<Vertex>, ranges: &[(usize, usize, f32)], cam: &Camera
     }
 }
 
+/// Clash Detective가 보여 주는 두 객체. dim이면 나머지는 윤곽선만 그린다.
+#[derive(Clone, Copy)]
+pub struct Focus {
+    pub a: u64,
+    pub b: u64,
+    pub dim: bool,
+}
+
 pub fn build_scene(
     project: &Project,
     cam: &Camera3D,
@@ -375,6 +383,7 @@ pub fn build_scene(
     hidden: &HashSet<u64>,
     line_colors: &std::collections::HashMap<u64, [f32; 3]>,
     line_weights: &std::collections::HashMap<u64, f32>,
+    focus: Option<Focus>,
 ) -> Scene {
     let style = settings.style;
     let m = cam.matrix((rect.width() / rect.height()) as f64);
@@ -410,7 +419,8 @@ pub fn build_scene(
         shadows(&mut scene, &prisms, settings, &rel);
     }
     // IFC 링크
-    for t in project.underlays.iter().flat_map(|u| &u.mesh) {
+    let dim = focus.is_some_and(|f| f.dim);
+    for t in project.underlays.iter().filter(|_| !dim).flat_map(|u| &u.mesh) {
         let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
         let base = [0.62f32, 0.66, 0.72];
         let color = match style {
@@ -439,7 +449,14 @@ pub fn build_scene(
     for s in &prisms {
         let first_line = scene.lines.len();
         let selected = selection.contains(&s.owner);
-        let base = if selected {
+        let marked = focus.and_then(|f| match s.owner {
+            id if id == f.a => Some([0.95, 0.24, 0.20]),
+            id if id == f.b => Some([0.18, 0.80, 0.36]),
+            _ => None,
+        });
+        let base = if let Some(color) = marked {
+            color
+        } else if selected {
             [0.31, 0.65, 1.0]
         } else {
             s.material.map_or_else(|| painted.get(&s.owner).copied().unwrap_or(base_color(s.category)), |m| m.color())
@@ -447,8 +464,9 @@ pub fn build_scene(
         for (normals, tri) in s.triangles() {
             for (normal, p) in normals.into_iter().zip(tri) {
                 let color = match style {
-                    Style::Wireframe => continue,
-                    Style::HiddenLine => {
+                    _ if dim && marked.is_none() => continue,
+                    Style::Wireframe if marked.is_none() => continue,
+                    Style::HiddenLine if marked.is_none() => {
                         if selected {
                             [0.75, 0.86, 1.0]
                         } else {
@@ -456,13 +474,13 @@ pub fn build_scene(
                         }
                     }
                     Style::Consistent => base,
-                    Style::Shaded => {
+                    Style::Shaded | Style::Wireframe | Style::HiddenLine => {
                         let k = (0.62 + 0.38 * normal.dot(light).max(0.0) + 0.08 * normal.z.max(0.0)) as f32;
                         base.map(|c| (c * k).min(1.0))
                     }
                 };
                 let mut vertex = rel(p, color);
-                if !selected && s.material.is_none() && style != Style::HiddenLine {
+                if !selected && marked.is_none() && s.material.is_none() && style != Style::HiddenLine {
                     vertex.pattern = patterns.get(&s.owner).copied().unwrap_or(0.0);
                 }
                 scene.triangles.push(vertex);

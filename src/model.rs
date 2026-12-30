@@ -375,6 +375,9 @@ pub struct Project {
     /// IFC 사용자 지정 속성 세트 정의 (탭 구분 텍스트)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ifc_mapping: String,
+    /// Clash Detective 검사와 결과
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clash_tests: Vec<crate::analysis::ClashTest>,
     /// 뷰 키 -> 선 표시와 상세 수준
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub graphics: std::collections::BTreeMap<String, crate::graphics::Graphics>,
@@ -1254,6 +1257,7 @@ impl Project {
             locks: vec![],
             location: Default::default(),
             ifc_mapping: String::new(),
+            clash_tests: vec![],
             folders: Default::default(),
             slopes: vec![],
             panels: vec![],
