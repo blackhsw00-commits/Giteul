@@ -18,7 +18,7 @@ pub enum Selector {
     Elements(Vec<u64>),
     /// 선택 세트·검색 세트 번호
     Set(u64),
-    /// 추가·링크한 모델 하나 (밑그림 번호). 모델 전체가 한 객체다.
+    /// 추가·링크한 모델 하나 (밑그림 번호). 객체 정보가 없으면 모델 전체가 한 객체다.
     Link(u64),
 }
 
@@ -281,14 +281,26 @@ fn compare(x: &[Solid], y: &[Solid], kind: ClashType, tolerance: f64) -> Option<
     }
 }
 
-/// 검사 대상의 번호. 객체와, 형상이 있는 추가 모델.
+/// 링크 하나에서 검사하는 단위: 객체별, 객체 정보가 없으면 통째로
+fn link_parts(u: &Underlay) -> Vec<(u64, &[[DVec3; 3]])> {
+    if u.objects.is_empty() {
+        vec![(u.id, u.mesh.as_slice())]
+    } else {
+        u.objects.iter().filter(|o| !o.hidden).map(|o| (o.id, u.triangles(o))).collect()
+    }
+}
+
+/// 검사 대상의 번호. 객체와, 형상이 있는 추가 모델의 객체.
 fn targets(p: &Project, selector: &Selector) -> Vec<u64> {
     let mut out = members(p, selector);
-    let links = p.underlays.iter().filter(|u| !u.mesh.is_empty()).map(|u| u.id);
-    match selector {
-        Selector::All => out.extend(links),
-        Selector::Link(id) => out.extend(links.filter(|l| l == id)),
-        _ => {}
+    for u in p.underlays.iter().filter(|u| !u.mesh.is_empty()) {
+        let ids = link_parts(u).into_iter().map(|part| part.0);
+        match selector {
+            Selector::All => out.extend(ids),
+            Selector::Link(id) if *id == u.id => out.extend(ids),
+            Selector::Elements(chosen) => out.extend(ids.filter(|i| chosen.contains(i))),
+            _ => {}
+        }
     }
     out
 }
@@ -320,8 +332,13 @@ pub fn detect(p: &Project, test: &ClashTest) -> Vec<(u64, u64, f64, DVec3)> {
         shapes.entry(s.owner).or_default().extend(solids(&s));
     }
     // 추가 모델은 겉면 삼각형 하나하나를 얇은 조각으로 검사한다.
+    // 같은 링크 안의 객체끼리는 검사하지 않는다.
+    let mut model: HashMap<u64, u64> = HashMap::new();
     for u in p.underlays.iter().filter(|u| !u.mesh.is_empty()) {
-        shapes.insert(u.id, u.mesh.iter().map(|t| Solid::new(t.to_vec(), vec![*t])).collect());
+        for (id, mesh) in link_parts(u) {
+            model.insert(id, u.id);
+            shapes.insert(id, mesh.iter().map(|t| Solid::new(t.to_vec(), vec![*t])).collect());
+        }
     }
     let hosted = |a: u64, b: u64| p.element(a).is_some_and(|e| matches!(e.kind, Kind::Opening { host, .. } if host == b));
     let mut seen = std::collections::HashSet::new();
@@ -329,7 +346,12 @@ pub fn detect(p: &Project, test: &ClashTest) -> Vec<(u64, u64, f64, DVec3)> {
     let second = targets(p, &test.b);
     for a in targets(p, &test.a) {
         for &b in &second {
-            if a == b || hosted(a, b) || hosted(b, a) || !seen.insert((a.min(b), a.max(b))) {
+            if a == b
+                || hosted(a, b)
+                || hosted(b, a)
+                || model.get(&a).is_some_and(|m| model.get(&b) == Some(m))
+                || !seen.insert((a.min(b), a.max(b)))
+            {
                 continue;
             }
             let (Some(x), Some(y)) = (shapes.get(&a), shapes.get(&b)) else { continue };
@@ -402,6 +424,10 @@ pub fn auto_group(results: &mut [ClashResult]) {
 pub fn label(p: &Project, id: u64) -> String {
     if let Some(u) = p.underlays.iter().find(|u| u.id == id) {
         return format!("{} [{id}]", u.name);
+    }
+    if let Some((u, o)) = p.link_object(id) {
+        let name = if o.name.is_empty() { &o.class } else { &o.name };
+        return format!("{} : {name} [{id}]", u.name);
     }
     p.element(id).and_then(|e| p.ty(e.type_id)).map_or_else(|| format!("[{id}]"), |t| format!("{} : {} [{id}]", t.category.label(), t.name))
 }
@@ -546,6 +572,27 @@ mod tests {
         assert_eq!(found.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), vec![(ids[0], link)]);
         p.transform(&ids, |q| q + DVec2::new(width * 9.0, 0.0));
         assert!(detect(&p, &test).is_empty());
+    }
+
+    #[test]
+    fn linked_objects_clash_one_by_one() {
+        let (mut p, ids, width) = columns(&[0.0]);
+        let (other, _, _) = columns(&[0.5, 6.0]);
+        let level = p.levels[0].id;
+        let link = p.add_link(level, "o".into(), String::new(), crate::link::from_gtl(&other, p.location, "o").unwrap());
+        let parts: Vec<u64> = p.underlays[0].objects.iter().map(|o| o.id).collect();
+        let pairs = |p: &Project, t: &ClashTest| detect(p, t).iter().map(|f| (f.0, f.1)).collect::<Vec<_>>();
+        let mut test = test_of(ClashType::Hard, TOUCH);
+        test.b = Selector::Link(link);
+        assert_eq!(pairs(&p, &test), vec![(ids[0], parts[0])]);
+        assert!(label(&p, parts[0]).starts_with("o : "));
+        // 직접 고른 링크 객체만 검사한다.
+        test.b = Selector::Elements(vec![parts[1]]);
+        assert!(pairs(&p, &test).is_empty());
+        // 같은 링크 안에서는 겹쳐도 검사하지 않는다.
+        p.transform(&ids, |q| q + DVec2::new(width * 20.0, 0.0));
+        (test.a, test.b) = (Selector::Link(link), Selector::Link(link));
+        assert!(pairs(&p, &test).is_empty());
     }
 
     #[test]

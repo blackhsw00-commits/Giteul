@@ -2600,6 +2600,15 @@ impl App {
                         found.extend(self.project.lines.iter().filter(|l| l.visible_on(level) && inside(&[l.a, l.b])).map(|l| l.id));
                         found.extend(self.project.spots.iter().filter(|s| s.level == level && inside(&[s.position])).map(|s| s.id));
                         found.extend(self.project.regions.iter().filter(|r| r.level == level && inside(&r.points)).map(|r| r.id));
+                        // 링크 객체: 평면의 꼭짓점으로 판정한다.
+                        for u in self.project.underlays.iter().filter(|u| u.level == level) {
+                            for o in u.objects.iter().filter(|o| !o.hidden) {
+                                let points: Vec<DVec2> = u.triangles(o).iter().flatten().map(|p| p.truncate()).collect();
+                                if !points.is_empty() && inside(&points) {
+                                    found.push(o.id);
+                                }
+                            }
+                        }
                         found.retain(|id| !self.hidden.contains(id));
                         let found = self.project.expand(&found);
                         let chosen = if self.zoom_region {

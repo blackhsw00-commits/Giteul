@@ -231,14 +231,18 @@ impl App {
         }
         let description = format!("{}\n{}", crate::analysis::label(&self.project, a), crate::analysis::label(&self.project, b));
         let topic = Topic { title: format!("{test} - {name}"), description, kind: "Clash".into(), clash: link, ..Topic::default() };
-        let selection: Vec<u64> = [a, b].into_iter().filter(|id| self.project.element(*id).is_some()).collect();
+        let exists = |id: &u64| self.project.element(*id).is_some() || self.project.link_object(*id).is_some();
+        let selection: Vec<u64> = [a, b].into_iter().filter(exists).collect();
         self.selection = selection.clone();
         self.new_topic(topic, &selection);
         // 다른 프로그램에서도 A는 빨강, B는 초록으로 보이게 한다.
         let coloring = [("F23D33", a), ("2ECC5C", b)]
             .iter()
             .filter(|(_, id)| selection.contains(id))
-            .map(|(color, id)| (color.to_string(), vec![crate::ifc::element_guid(*id)]))
+            .map(|(color, id)| {
+                let linked = self.project.link_object(*id).map(|(_, o)| o.guid.clone());
+                (color.to_string(), vec![linked.unwrap_or_else(|| crate::ifc::element_guid(*id))])
+            })
             .collect();
         let Some(guid) = self.issues.topic.clone() else { return };
         self.edit(|p| {

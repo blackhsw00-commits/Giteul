@@ -267,11 +267,15 @@ impl App {
         // 두 객체 중 작은 쪽이 잘 보이는 거리
         let size = [a, b]
             .iter()
-            .filter(|id| self.project.element(**id).is_some())
-            .map(|id| {
+            .filter_map(|id| {
                 let mut camera = self.cam3;
+                if let Some((u, o)) = self.project.link_object(*id) {
+                    let (lo, hi) = u.bounds(o)?;
+                    return Some((hi - lo).length() * 2.5);
+                }
+                self.project.element(*id)?;
                 camera.fit(&prisms.iter().filter(|s| s.owner == *id).cloned().collect::<Vec<_>>());
-                camera.distance
+                Some(camera.distance)
             })
             .fold(f64::MAX, f64::min);
         self.cam3.target = point;
