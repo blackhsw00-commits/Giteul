@@ -10,6 +10,18 @@ pub struct Table {
 }
 
 impl Table {
+    /// 열로 정렬한다. 두 값이 모두 숫자면 크기 순, 아니면 글자 순
+    pub fn sort(&mut self, column: usize, descending: bool) {
+        self.rows.sort_by(|a, b| {
+            let (x, y) = (a.1.get(column).map_or("", String::as_str), b.1.get(column).map_or("", String::as_str));
+            let order = match (x.parse::<f64>(), y.parse::<f64>()) {
+                (Ok(x), Ok(y)) => x.total_cmp(&y),
+                _ => x.to_lowercase().cmp(&y.to_lowercase()),
+            };
+            if descending { order.reverse() } else { order }
+        });
+    }
+
     pub fn to_csv(&self) -> String {
         let quote = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
         let line = |cells: &mut dyn Iterator<Item = &str>| cells.map(quote).collect::<Vec<_>>().join(",") + "\r\n";
@@ -253,6 +265,20 @@ mod tests {
         let quads = crate::docs::cut_quads(&s, glam::DVec2::new(-1000.0, 1000.0), glam::DVec2::X);
         assert_eq!(quads.len(), 1);
         assert!((quads[0][0].0 - 1000.0).abs() < 1e-6 && (quads[0][1].0 - 5000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tables_sort_numbers_and_text() {
+        let row = |id: u64, a: &str, b: &str| (id, vec![a.to_string(), b.to_string()]);
+        let mut t =
+            Table { headers: vec!["a", "b"], rows: vec![row(1, "b", "900"), row(2, "A", "1000"), row(3, "c", "20")], total: vec![] };
+        let ids = |t: &Table| t.rows.iter().map(|r| r.0).collect::<Vec<_>>();
+        t.sort(1, false);
+        assert_eq!(ids(&t), [3, 1, 2]);
+        t.sort(0, true);
+        assert_eq!(ids(&t), [3, 1, 2]);
+        t.sort(0, false);
+        assert_eq!(ids(&t), [2, 1, 3]);
     }
 
     #[test]

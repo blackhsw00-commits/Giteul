@@ -528,11 +528,19 @@ impl App {
     }
 
     pub(crate) fn schedule_view(&mut self, ui: &mut egui::Ui) {
-        let (table, file) = match self.view {
+        let (mut table, file) = match self.view {
             ViewId::Schedule(c) => (schedule::schedule(&self.project, c), c.english()),
             ViewId::Takeoff => (schedule::materials(&self.project), "Materials"),
             _ => (schedule::rooms(&self.project), "Rooms"),
         };
+        // 머리글을 누르면 그 열로 정렬하고, 다시 누르면 반대로 정렬한다.
+        let sort_id = egui::Id::unique(("schedule sort", file));
+        let mut sort = ui.data(|d| d.get_temp::<(usize, bool)>(sort_id));
+        if let Some((column, descending)) = sort.filter(|s| s.0 < table.headers.len()) {
+            table.sort(column, descending);
+        }
+        let rooms = !matches!(self.view, ViewId::Schedule(_) | ViewId::Takeoff);
+        let mut edited = None;
         let mut phase = self.project.schedule_phase;
         let phased = !self.project.phasing.is_empty() && matches!(self.view, ViewId::Schedule(_) | ViewId::Takeoff);
         theme::card(ui, |ui| {
@@ -557,15 +565,45 @@ impl App {
             });
             egui::ScrollArea::both().auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("schedule").striped(true).spacing([24.0, 8.0]).show(ui, |ui| {
-                    for h in &table.headers {
-                        ui.label(egui::RichText::new(*h).color(theme::MUTED));
+                    for (i, h) in table.headers.iter().enumerate() {
+                        let arrow = match sort {
+                            Some((column, down)) if column == i => {
+                                if down {
+                                    " ▼"
+                                } else {
+                                    " ▲"
+                                }
+                            }
+                            _ => "",
+                        };
+                        if ui.selectable_label(false, egui::RichText::new(format!("{h}{arrow}")).color(theme::MUTED)).clicked() {
+                            sort = Some((i, sort.is_some_and(|s| s.0 == i && !s.1)));
+                        }
                     }
                     ui.end_row();
                     for (id, row) in &table.rows {
                         for (i, cell) in row.iter().enumerate() {
-                            if i == 0 {
+                            if i == 0 && rooms {
+                                let mut text = cell.clone();
+                                let field = egui::TextEdit::singleline(&mut text).id_salt((*id, i)).desired_width(160.0);
+                                let response = ui.add(field);
+                                if response.has_focus() {
+                                    self.selection = vec![*id];
+                                }
+                                if response.changed() {
+                                    edited = Some((*id, false, text));
+                                }
+                            } else if i == 0 {
                                 if ui.selectable_label(self.selection.contains(id), cell).clicked() {
                                     self.selection = vec![*id];
+                                }
+                            } else if !matches!(self.view, ViewId::Takeoff)
+                                && (table.headers[i] == tr("Mark", "마크") || table.headers[i] == tr("Comments", "주석"))
+                            {
+                                let mut text = cell.clone();
+                                let field = egui::TextEdit::singleline(&mut text).id_salt((*id, i)).desired_width(120.0);
+                                if ui.add(field).changed() {
+                                    edited = Some((*id, table.headers[i] == tr("Mark", "마크"), text));
                                 }
                             } else {
                                 ui.label(cell);
@@ -580,6 +618,28 @@ impl App {
                 });
             });
         });
+        if let Some(sort) = sort {
+            ui.data_mut(|d| d.insert_temp(sort_id, sort));
+        }
+        if let Some((id, mark, text)) = edited {
+            self.edit(|p| {
+                if rooms {
+                    if let Some(r) = p.rooms.iter_mut().find(|r| r.id == id) {
+                        r.name = text;
+                    }
+                    return;
+                }
+                let remark = p.remarks.entry(id).or_default();
+                if mark {
+                    remark.mark = text;
+                } else {
+                    remark.comments = text;
+                }
+                if *remark == Default::default() {
+                    p.remarks.remove(&id);
+                }
+            });
+        }
         if phase != self.project.schedule_phase {
             self.edit(|p| p.schedule_phase = phase);
         }
