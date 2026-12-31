@@ -9,6 +9,8 @@ pub struct Entry {
     pub path: PathBuf,
     /// 읽지 못한 파일은 사유를 남긴다.
     pub family: Result<Family, String>,
+    /// 이름이나 식별자가 겹치는 다른 항목의 번호
+    pub duplicate: Option<usize>,
 }
 
 /// 폴더와 하위 폴더의 패밀리 파일. 이전 버전 보관 폴더는 건너뛴다.
@@ -26,14 +28,29 @@ pub fn scan(folder: &Path) -> Vec<Entry> {
                 }
             } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gfa")) {
                 let family = Family::load(&path);
-                out.push(Entry { path, family });
+                out.push(Entry { path, family, duplicate: None });
             }
         }
     }
     let mut out = Vec::new();
     visit(folder, 0, &mut out);
     out.sort_by(|a, b| a.path.cmp(&b.path));
+    mark_duplicates(&mut out);
     out
+}
+
+/// 같은 식별자나 이름을 가진 파일은 어느 것을 쓸지 알 수 없으므로 서로의 경로를 알린다.
+fn mark_duplicates(entries: &mut [Entry]) {
+    let keys: Vec<Option<(String, String)>> =
+        entries.iter().map(|e| e.family.as_ref().ok().map(|f| (f.uid.clone(), f.name.clone()))).collect();
+    for i in 0..entries.len() {
+        let Some((uid, name)) = &keys[i] else { continue };
+        entries[i].duplicate = keys
+            .iter()
+            .enumerate()
+            .find(|(j, k)| *j != i && k.as_ref().is_some_and(|(u, n)| n == name || (!uid.is_empty() && u == uid)))
+            .map(|(j, _)| j);
+    }
 }
 
 fn safe_name(name: &str) -> String {
@@ -48,6 +65,15 @@ pub fn store(folder: &Path, family: &Family) -> Result<PathBuf, String> {
     next.ensure_uid();
     if path.exists() {
         let old = Family::load(&path)?;
+        // 파일 이름으로 쓸 수 없는 글자 때문에 이름이 다른 패밀리가 같은 파일을 가리킬 수 있다.
+        if old.name != next.name && (old.uid.is_empty() || old.uid != next.uid) {
+            return Err(trf!(
+                "'{}' already uses the file of '{}'. Rename the family",
+                "'{}' 파일을 다른 패밀리 '{}'가 쓰고 있습니다. 패밀리 이름을 바꾸십시오",
+                path.display(),
+                old.name
+            ));
+        }
         next.revision = old.revision;
         if old == next {
             return Ok(path);
@@ -77,7 +103,11 @@ pub fn history(folder: &Path, name: &str) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix)))
+        // "Chair"의 이력에 "Chair-right"가 섞이지 않도록 접두어 뒤는 개정 번호여야 한다.
+        .filter(|p| {
+            let rest = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(&prefix));
+            rest.and_then(|r| r.strip_suffix(".gfa")).is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit() || c == '-'))
+        })
         .collect();
     out.sort();
     out
@@ -139,6 +169,13 @@ pub fn differences(loaded: &Family, source: &Family) -> Vec<String> {
     named(&mut out, tr("Solid", "솔리드"), &a.solids, &b.solids, |x| x.name.clone());
     named(&mut out, tr("Reference plane", "참조 평면"), &a.planes, &b.planes, |x| x.name.clone());
     named(&mut out, tr("Nested component", "중첩 구성요소"), &a.nested, &b.nested, |x| x.name.clone());
+    named(&mut out, tr("Nested family", "중첩 패밀리"), &a.children, &b.children, |x| x.name.clone());
+    if a.equal_spacing != b.equal_spacing {
+        out.push(tr("Equal spacing changed", "등간격 구속 변경").into());
+    }
+    if a.host_align != b.host_align {
+        out.push(tr("Host alignment changed", "호스트 면 자세 변경").into());
+    }
     if out.is_empty() && a != b {
         out.push(tr("Other settings differ", "기타 설정이 다릅니다").into());
     }
@@ -668,5 +705,58 @@ mod tests {
         let again: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(again["future_field"]["keep"], 7);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_name_collision_does_not_overwrite_another_family() {
+        let folder = std::env::temp_dir().join(format!("giteul-collide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let first = family("A/B");
+        let path = store(&folder, &first).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(store(&folder, &family("A_B")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn history_and_duplicates_are_kept_apart() {
+        let folder = std::env::temp_dir().join(format!("giteul-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for name in ["Chair", "Chair-right"] {
+            let mut f = family(name);
+            store(&folder, &f).unwrap();
+            f.types[0].name = "Changed".into();
+            store(&folder, &f).unwrap();
+        }
+        assert_eq!(history(&folder, "Chair").len(), 1);
+        assert_eq!(history(&folder, "Chair-right").len(), 1);
+        assert!(scan(&folder).iter().all(|e| e.duplicate.is_none()));
+        std::fs::create_dir_all(folder.join("copy")).unwrap();
+        std::fs::copy(folder.join("Chair.gfa"), folder.join("copy/Chair.gfa")).unwrap();
+        std::fs::write(folder.join("broken.gfa"), "{").unwrap();
+        let entries = scan(&folder);
+        assert_eq!(entries.iter().filter(|e| e.duplicate.is_some()).count(), 2);
+        assert_eq!(entries.iter().filter(|e| e.family.is_err()).count(), 1);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    #[ignore = "성능 측정용"]
+    fn measure_many_types() {
+        let f = family("Many");
+        let width = f.params[0].name.clone();
+        let text: String = (0..500).map(|i| format!("T{i},{}\n", 500 + i)).collect();
+        let text = format!("name,{width}\n{text}");
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            f.read_type_catalog(&text).unwrap();
+            let read = started.elapsed();
+            let mut many = f.clone();
+            many.apply_type_catalog(&text).unwrap();
+            let started = std::time::Instant::now();
+            Project::new().load_family(&many).unwrap();
+            println!("catalog {read:?} load {:?}", started.elapsed());
+        }
     }
 }

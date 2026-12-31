@@ -189,6 +189,11 @@ impl App {
                     }
                     Err(e) => format!("{file} — {e}"),
                 };
+                // 겹치는 파일은 상대 경로를 함께 보여 준다.
+                let text = match entry.duplicate.and_then(|j| self.library.entries.get(j)) {
+                    Some(other) => format!("{text}  [{} {}]", tr("duplicate of", "중복:"), other.path.display()),
+                    None => text,
+                };
                 if !search.is_empty() && !text.to_lowercase().contains(&search) && !file.to_lowercase().contains(&search) {
                     continue;
                 }
