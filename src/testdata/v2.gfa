@@ -1,0 +1,239 @@
+{
+  "format": "giteul-family",
+  "format_version": 2,
+  "name": "Desk",
+  "category": "Furniture",
+  "next_id": 13,
+  "params": [
+    {
+      "name": "Width",
+      "value": 800.0,
+      "formula": "",
+      "id": 8
+    },
+    {
+      "name": "Depth",
+      "value": 450.0,
+      "formula": "",
+      "id": 9
+    },
+    {
+      "name": "Height",
+      "value": 750.0,
+      "formula": "",
+      "id": 10
+    }
+  ],
+  "planes": [
+    {
+      "id": 1,
+      "axis": 0,
+      "name": "Width -",
+      "expr": "-Width/2"
+    },
+    {
+      "id": 2,
+      "axis": 0,
+      "name": "Width +",
+      "expr": "Width/2"
+    },
+    {
+      "id": 3,
+      "axis": 1,
+      "name": "Depth -",
+      "expr": "-Depth/2"
+    },
+    {
+      "id": 4,
+      "axis": 1,
+      "name": "Depth +",
+      "expr": "Depth/2"
+    },
+    {
+      "id": 5,
+      "axis": 2,
+      "name": "Floor",
+      "expr": "0"
+    },
+    {
+      "id": 6,
+      "axis": 2,
+      "name": "Top Ref",
+      "expr": "Height"
+    }
+  ],
+  "solids": [
+    {
+      "name": "Body",
+      "min": [
+        1,
+        3,
+        5
+      ],
+      "max": [
+        2,
+        4,
+        6
+      ],
+      "void": false,
+      "material": "Wood",
+      "profile": [],
+      "chamfer": 0.0,
+      "segments": 1
+    }
+  ],
+  "types": [
+    {
+      "id": 7,
+      "name": "800 x 450 x 750",
+      "values": []
+    }
+  ],
+  "children": [
+    {
+      "format": "giteul-family",
+      "format_version": 2,
+      "name": "Handle",
+      "category": "GenericModel",
+      "next_id": 11,
+      "params": [
+        {
+          "name": "Width",
+          "value": 100.0,
+          "formula": "",
+          "instance": true,
+          "id": 9
+        },
+        {
+          "name": "Depth",
+          "value": 100.0,
+          "formula": "",
+          "id": 10
+        },
+        {
+          "name": "Height",
+          "value": 100.0,
+          "formula": "",
+          "id": 11
+        }
+      ],
+      "planes": [
+        {
+          "id": 1,
+          "axis": 0,
+          "name": "Width -",
+          "expr": "-Width/2"
+        },
+        {
+          "id": 2,
+          "axis": 0,
+          "name": "Width +",
+          "expr": "Width/2"
+        },
+        {
+          "id": 3,
+          "axis": 1,
+          "name": "Depth -",
+          "expr": "-Depth/2"
+        },
+        {
+          "id": 4,
+          "axis": 1,
+          "name": "Depth +",
+          "expr": "Depth/2"
+        },
+        {
+          "id": 5,
+          "axis": 2,
+          "name": "Floor",
+          "expr": "0"
+        },
+        {
+          "id": 6,
+          "axis": 2,
+          "name": "Top Ref",
+          "expr": "Height"
+        }
+      ],
+      "solids": [
+        {
+          "name": "Body",
+          "min": [
+            1,
+            3,
+            5
+          ],
+          "max": [
+            2,
+            4,
+            6
+          ],
+          "void": false,
+          "material": "White",
+          "profile": [],
+          "chamfer": 0.0,
+          "segments": 1
+        }
+      ],
+      "types": [
+        {
+          "id": 7,
+          "name": "Small",
+          "values": []
+        },
+        {
+          "id": 8,
+          "name": "Tall",
+          "values": [
+            [
+              "Height",
+              300.0
+            ]
+          ]
+        }
+      ],
+      "uid": "1decdfcd5fb3b380"
+    }
+  ],
+  "nested": [
+    {
+      "id": 11,
+      "name": "Handle 1",
+      "child": "1decdfcd5fb3b380",
+      "type_name": "Small",
+      "x": "5500",
+      "y": "0",
+      "z": "0",
+      "angle": "0",
+      "links": [],
+      "shared": true,
+      "visible": ""
+    },
+    {
+      "id": 12,
+      "name": "Handle 2",
+      "child": "1decdfcd5fb3b380",
+      "type_name": "Small",
+      "x": "6000",
+      "y": "0",
+      "z": "0",
+      "angle": "0",
+      "links": [],
+      "shared": true,
+      "visible": ""
+    },
+    {
+      "id": 13,
+      "name": "Handle 3",
+      "child": "1decdfcd5fb3b380",
+      "type_name": "Small",
+      "x": "6500",
+      "y": "0",
+      "z": "0",
+      "angle": "0",
+      "links": [],
+      "shared": false,
+      "visible": ""
+    }
+  ]
+}

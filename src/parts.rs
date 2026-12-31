@@ -414,4 +414,31 @@ mod tests {
         assert_eq!(p.nested_values, values);
         assert!(crate::ifc::export(&p).contains(&guid(&path)));
     }
+
+    /// 3차 이전 버전(fefa0a3)으로 저장한 파일이 같은 형상·식별자로 열린다.
+    #[test]
+    fn files_saved_by_the_previous_version_open_unchanged() {
+        let project: crate::model::Project = serde_json::from_str(include_str!("testdata/v2.gtl")).unwrap();
+        let file = std::env::temp_dir().join(format!("giteul-old-{}.gtl", std::process::id()));
+        std::fs::write(&file, include_str!("testdata/v2.gtl")).unwrap();
+        let loaded = crate::model::Project::load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        for p in [&project, &loaded] {
+            let id = 25;
+            assert!(p.tilts.is_empty());
+            assert_eq!(crate::ifc::part_element_guid(id, "11"), "27_9C7jBeALm000000000P");
+            assert_eq!(crate::ifc::part_element_guid(id, "12"), "27_9G7jBeC2W000000000P");
+            let prisms: Vec<_> = p.prisms().into_iter().filter(|s| s.owner == id).collect();
+            assert_eq!(prisms.len(), 4);
+            let moved = &prisms[1];
+            assert!((moved.poly[0].x - 6584.644660940672).abs() < 1e-6 && (moved.poly[0].y + 101.23724356957945).abs() < 1e-6);
+            assert!((moved.z0 - 30.0).abs() < 1e-9);
+        }
+        let family = std::env::temp_dir().join(format!("giteul-old-{}.gfa", std::process::id()));
+        std::fs::write(&family, include_str!("testdata/v2.gfa")).unwrap();
+        let f = crate::family::Family::load(&family).unwrap();
+        std::fs::remove_file(&family).unwrap();
+        assert_eq!(f.host_align, crate::host::HostAlign::Vertical);
+        assert_eq!(f.nested.len(), 3);
+    }
 }

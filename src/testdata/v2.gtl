@@ -1,0 +1,591 @@
+{
+  "format": "giteul-project",
+  "format_version": 2,
+  "name": "New Project",
+  "next_id": 26,
+  "levels": [
+    {
+      "id": 1,
+      "name": "Level 1",
+      "elevation": 0.0
+    },
+    {
+      "id": 2,
+      "name": "Level 2",
+      "elevation": 3000.0
+    }
+  ],
+  "types": [
+    {
+      "id": 3,
+      "category": "Wall",
+      "family": "Basic Wall",
+      "name": "Generic 200mm",
+      "thickness": 200.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 4,
+      "category": "Wall",
+      "family": "Basic Wall",
+      "name": "Generic 100mm",
+      "thickness": 100.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 5,
+      "category": "Wall",
+      "family": "Basic Wall",
+      "name": "Exterior 300mm",
+      "thickness": 300.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 6,
+      "category": "Door",
+      "family": "Single Flush Door",
+      "name": "900 x 2100",
+      "thickness": 0.0,
+      "width": 900.0,
+      "height": 2100.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 7,
+      "category": "Door",
+      "family": "Single Flush Door",
+      "name": "800 x 2100",
+      "thickness": 0.0,
+      "width": 800.0,
+      "height": 2100.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 8,
+      "category": "Window",
+      "family": "Fixed Window",
+      "name": "1200 x 1200",
+      "thickness": 0.0,
+      "width": 1200.0,
+      "height": 1200.0,
+      "sill": 900.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 9,
+      "category": "Window",
+      "family": "Fixed Window",
+      "name": "600 x 600",
+      "thickness": 0.0,
+      "width": 600.0,
+      "height": 600.0,
+      "sill": 1500.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 10,
+      "category": "Floor",
+      "family": "Floor",
+      "name": "Generic 150mm",
+      "thickness": 150.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 11,
+      "category": "Roof",
+      "family": "Basic Roof",
+      "name": "Flat 250mm",
+      "thickness": 250.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 12,
+      "category": "Wall",
+      "family": "Curtain Wall",
+      "name": "1500 Grid",
+      "thickness": 100.0,
+      "width": 1500.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 13,
+      "category": "Pad",
+      "family": "Building Pad",
+      "name": "Generic 300mm",
+      "thickness": 300.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 14,
+      "category": "Column",
+      "family": "Rectangular Column",
+      "name": "400 x 400",
+      "thickness": 400.0,
+      "width": 400.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 15,
+      "category": "Column",
+      "family": "Round Column",
+      "name": "400 dia",
+      "thickness": 400.0,
+      "width": 400.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 16,
+      "category": "Beam",
+      "family": "Rectangular Beam",
+      "name": "300 x 600",
+      "thickness": 600.0,
+      "width": 300.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 17,
+      "category": "Stair",
+      "family": "Stair",
+      "name": "Width 1200",
+      "thickness": 0.0,
+      "width": 1200.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 18,
+      "category": "Railing",
+      "family": "Railing",
+      "name": "1100mm",
+      "thickness": 0.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 19,
+      "category": "Ceiling",
+      "family": "Ceiling",
+      "name": "30mm",
+      "thickness": 30.0,
+      "width": 0.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 20,
+      "category": "Stair",
+      "family": "Ramp",
+      "name": "Width 1200",
+      "thickness": 0.0,
+      "width": 1200.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 21,
+      "category": "Stair",
+      "family": "Spiral Stair",
+      "name": "Width 1000",
+      "thickness": 0.0,
+      "width": 1000.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": null,
+      "pattern": 0
+    },
+    {
+      "id": 22,
+      "category": "Component",
+      "family": "Ceiling Light",
+      "name": "300 dia",
+      "thickness": 60.0,
+      "width": 300.0,
+      "height": 0.0,
+      "sill": 0.0,
+      "source": 0,
+      "color": [
+        255,
+        236,
+        170
+      ],
+      "pattern": 0
+    },
+    {
+      "id": 24,
+      "category": "Component",
+      "family": "Desk",
+      "name": "800 x 450 x 750",
+      "thickness": 0.0,
+      "width": 800.0,
+      "height": 750.0,
+      "sill": 0.0,
+      "source": 23,
+      "color": null,
+      "pattern": 0
+    }
+  ],
+  "grids": [],
+  "elements": [
+    {
+      "id": 25,
+      "type_id": 24,
+      "kind": {
+        "Component": {
+          "level": 1,
+          "offset": 0.0,
+          "position": [
+            1000.0,
+            0.0
+          ],
+          "angle": 0.0
+        }
+      }
+    }
+  ],
+  "families": [
+    {
+      "id": 23,
+      "family": {
+        "format": "giteul-family",
+        "format_version": 2,
+        "name": "Desk",
+        "category": "Furniture",
+        "next_id": 13,
+        "params": [
+          {
+            "name": "Width",
+            "value": 800.0,
+            "formula": "",
+            "id": 8
+          },
+          {
+            "name": "Depth",
+            "value": 450.0,
+            "formula": "",
+            "id": 9
+          },
+          {
+            "name": "Height",
+            "value": 750.0,
+            "formula": "",
+            "id": 10
+          }
+        ],
+        "planes": [
+          {
+            "id": 1,
+            "axis": 0,
+            "name": "Width -",
+            "expr": "-Width/2"
+          },
+          {
+            "id": 2,
+            "axis": 0,
+            "name": "Width +",
+            "expr": "Width/2"
+          },
+          {
+            "id": 3,
+            "axis": 1,
+            "name": "Depth -",
+            "expr": "-Depth/2"
+          },
+          {
+            "id": 4,
+            "axis": 1,
+            "name": "Depth +",
+            "expr": "Depth/2"
+          },
+          {
+            "id": 5,
+            "axis": 2,
+            "name": "Floor",
+            "expr": "0"
+          },
+          {
+            "id": 6,
+            "axis": 2,
+            "name": "Top Ref",
+            "expr": "Height"
+          }
+        ],
+        "solids": [
+          {
+            "name": "Body",
+            "min": [
+              1,
+              3,
+              5
+            ],
+            "max": [
+              2,
+              4,
+              6
+            ],
+            "void": false,
+            "material": "Wood",
+            "profile": [],
+            "chamfer": 0.0,
+            "segments": 1
+          }
+        ],
+        "types": [
+          {
+            "id": 7,
+            "name": "800 x 450 x 750",
+            "values": []
+          }
+        ],
+        "children": [
+          {
+            "format": "giteul-family",
+            "format_version": 2,
+            "name": "Handle",
+            "category": "GenericModel",
+            "next_id": 11,
+            "params": [
+              {
+                "name": "Width",
+                "value": 100.0,
+                "formula": "",
+                "instance": true,
+                "id": 9
+              },
+              {
+                "name": "Depth",
+                "value": 100.0,
+                "formula": "",
+                "id": 10
+              },
+              {
+                "name": "Height",
+                "value": 100.0,
+                "formula": "",
+                "id": 11
+              }
+            ],
+            "planes": [
+              {
+                "id": 1,
+                "axis": 0,
+                "name": "Width -",
+                "expr": "-Width/2"
+              },
+              {
+                "id": 2,
+                "axis": 0,
+                "name": "Width +",
+                "expr": "Width/2"
+              },
+              {
+                "id": 3,
+                "axis": 1,
+                "name": "Depth -",
+                "expr": "-Depth/2"
+              },
+              {
+                "id": 4,
+                "axis": 1,
+                "name": "Depth +",
+                "expr": "Depth/2"
+              },
+              {
+                "id": 5,
+                "axis": 2,
+                "name": "Floor",
+                "expr": "0"
+              },
+              {
+                "id": 6,
+                "axis": 2,
+                "name": "Top Ref",
+                "expr": "Height"
+              }
+            ],
+            "solids": [
+              {
+                "name": "Body",
+                "min": [
+                  1,
+                  3,
+                  5
+                ],
+                "max": [
+                  2,
+                  4,
+                  6
+                ],
+                "void": false,
+                "material": "White",
+                "profile": [],
+                "chamfer": 0.0,
+                "segments": 1
+              }
+            ],
+            "types": [
+              {
+                "id": 7,
+                "name": "Small",
+                "values": []
+              },
+              {
+                "id": 8,
+                "name": "Tall",
+                "values": [
+                  [
+                    "Height",
+                    300.0
+                  ]
+                ]
+              }
+            ],
+            "uid": "1decdfcd5fb3b380"
+          }
+        ],
+        "nested": [
+          {
+            "id": 11,
+            "name": "Handle 1",
+            "child": "1decdfcd5fb3b380",
+            "type_name": "Small",
+            "x": "5500",
+            "y": "0",
+            "z": "0",
+            "angle": "0",
+            "links": [],
+            "shared": true,
+            "visible": ""
+          },
+          {
+            "id": 12,
+            "name": "Handle 2",
+            "child": "1decdfcd5fb3b380",
+            "type_name": "Small",
+            "x": "6000",
+            "y": "0",
+            "z": "0",
+            "angle": "0",
+            "links": [],
+            "shared": true,
+            "visible": ""
+          },
+          {
+            "id": 13,
+            "name": "Handle 3",
+            "child": "1decdfcd5fb3b380",
+            "type_name": "Small",
+            "x": "6500",
+            "y": "0",
+            "z": "0",
+            "angle": "0",
+            "links": [],
+            "shared": false,
+            "visible": ""
+          }
+        ]
+      }
+    }
+  ],
+  "nested_values": {
+    "25": {
+      "11": {
+        "type_name": "",
+        "values": {},
+        "offset": [
+          120.0,
+          -40.0,
+          30.0
+        ],
+        "turn": 15.0
+      }
+    }
+  },
+  "terrain": null,
+  "sections": [],
+  "dimensions": [],
+  "rooms": [],
+  "sheets": [],
+  "underlays": [],
+  "view_settings": {},
+  "pinned": [],
+  "notes": [],
+  "tags": false,
+  "holes": [],
+  "groups": [],
+  "lines": [],
+  "spots": [],
+  "plan_views": [],
+  "regions": [],
+  "remarks": {},
+  "hidden_categories": []
+}
