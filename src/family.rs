@@ -316,6 +316,9 @@ pub struct Section {
     /// 단면 점을 참조 평면에 구속: (점 번호, 0=X 1=Y, 평면 id). 수직 형상에만 적용한다.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<(usize, usize, u64)>,
+    /// 단면 점 사이의 기하 구속. 수직 형상에만 적용한다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<crate::constraint::Constraint>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -360,6 +363,9 @@ impl Section {
         for l in self.locks.iter_mut().filter(|l| l.0 >= at) {
             l.0 += 1;
         }
+        for c in &mut self.constraints {
+            c.points_mut().into_iter().filter(|i| **i >= at).for_each(|i| *i += 1);
+        }
     }
 
     pub fn remove_point(&mut self, at: usize) {
@@ -373,6 +379,10 @@ impl Section {
         self.locks.retain(|l| l.0 != at);
         for l in self.locks.iter_mut().filter(|l| l.0 > at) {
             l.0 -= 1;
+        }
+        self.constraints.retain(|c| !c.points().contains(&at));
+        for c in &mut self.constraints {
+            c.points_mut().into_iter().filter(|i| **i > at).for_each(|i| *i -= 1);
         }
     }
 
@@ -457,6 +467,9 @@ pub struct Family {
     pub planes: Vec<Plane>,
     pub solids: Vec<Solid>,
     pub types: Vec<TypeDef>,
+    /// 등간격(EQ) 구속: 순서대로 놓인 평면 id
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub equal_spacing: Vec<Vec<u64>>,
     /// 파일 경로와 무관한 식별자와 개정 번호
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
@@ -817,10 +830,12 @@ impl Family {
             }
             let parsed = crate::formula::parse(expr).map_err(|e| format!("{label}: {e}"))?;
             let got = crate::formula::dim(&parsed, &mut |n| {
+                let plane = self.planes.iter().any(|p| p.name == n).then_some(Dim(1, 0));
                 self.params
                     .iter()
                     .find(|p| p.name == n)
                     .map(|p| p.kind.dim())
+                    .or(plane)
                     .ok_or_else(|| trf!("Parameter '{n}' not found", "파라미터 '{n}' 없음"))
             })
             .map_err(|e| format!("{label}: {e}"))?;
@@ -840,6 +855,13 @@ impl Family {
         }
         for s in &self.solids {
             check(&s.name, &s.visible, None)?;
+            for c in s.section.iter().flat_map(|x| &x.constraints) {
+                let mut c = c.clone();
+                let want = if matches!(c, crate::constraint::Constraint::Angle(..)) { Dim::ANGLE } else { Dim(1, 0) };
+                if let Some(expr) = c.expr() {
+                    check(&s.name, expr, Some(want))?;
+                }
+            }
         }
         for n in &self.nested {
             for expr in [&n.x, &n.y, &n.z] {
@@ -895,6 +917,11 @@ impl Family {
         }
         self.planes.iter_mut().for_each(|p| fix(&mut p.expr));
         for s in &mut self.solids {
+            for c in s.section.iter_mut().flat_map(|x| &mut x.constraints) {
+                if let Some(expr) = c.expr() {
+                    fix(expr);
+                }
+            }
             fix(&mut s.visible);
             named(&mut s.material_param);
         }
@@ -946,21 +973,66 @@ impl Family {
         }
     }
 
+    /// 평면 수식은 매개변수와 다른 평면의 이름(글자·숫자·_로 된 이름)을 참조할 수 있다.
     pub fn plane_positions(&self, ty: Option<&TypeDef>) -> Result<HashMap<u64, f64>, String> {
         let values = self.values(ty)?;
-        self.planes
-            .iter()
-            .map(|pl| {
-                let v = evaluate(&pl.expr, &mut |n| {
-                    values.get(n).copied().ok_or_else(|| trf!("Parameter '{n}' not found", "파라미터 '{n}' 없음"))
-                })
-                .map_err(|e| format!("{}: {e}", pl.name))?;
-                if v.abs() > 1e7 {
-                    return Err(format!("{}: {}", pl.name, tr("Value out of range", "값의 범위를 벗어났습니다")));
+        let mut done = HashMap::new();
+        for plane in &self.planes {
+            self.plane_position(plane, &values, &mut Vec::new(), &mut done)?;
+        }
+        // 등간격: 첫 평면과 끝 평면 사이에 안쪽 평면을 고르게 놓는다.
+        let mut spaced = std::collections::HashSet::new();
+        for chain in &self.equal_spacing {
+            let at: Vec<f64> = chain.iter().filter_map(|id| done.get(id).copied()).collect();
+            if at.len() != chain.len() || chain.len() < 3 {
+                return Err(tr("Invalid equal spacing constraint", "등간격 구속 오류").into());
+            }
+            let (first, last) = (at[0], at[at.len() - 1]);
+            for (k, id) in chain.iter().enumerate().skip(1).take(chain.len() - 2) {
+                if !spaced.insert(*id) {
+                    return Err(tr("A plane is over-constrained by equal spacing", "평면이 등간격 구속에 중복되어 있습니다").into());
                 }
-                Ok((pl.id, v))
-            })
-            .collect()
+                done.insert(*id, first + (last - first) * k as f64 / (chain.len() - 1) as f64);
+            }
+        }
+        Ok(done)
+    }
+
+    fn plane_position(
+        &self,
+        plane: &Plane,
+        values: &HashMap<String, f64>,
+        stack: &mut Vec<u64>,
+        done: &mut HashMap<u64, f64>,
+    ) -> Result<f64, String> {
+        if let Some(v) = done.get(&plane.id) {
+            return Ok(*v);
+        }
+        if stack.contains(&plane.id) {
+            return Err(trf!("{}: planes refer to each other", "{}: 참조 평면이 서로를 참조합니다", plane.name));
+        }
+        stack.push(plane.id);
+        let v = evaluate(&plane.expr, &mut |n| {
+            if let Some(v) = values.get(n) {
+                return Ok(*v);
+            }
+            match self.planes.iter().find(|p| p.name == n) {
+                Some(other) => self.plane_position(other, values, stack, done),
+                None => Err(trf!("Parameter '{n}' not found", "파라미터 '{n}' 없음")),
+            }
+        })
+        .map_err(|e| format!("{}: {e}", plane.name))?;
+        stack.pop();
+        if v.abs() > 1e7 {
+            return Err(format!("{}: {}", plane.name, tr("Value out of range", "값의 범위를 벗어났습니다")));
+        }
+        done.insert(plane.id, v);
+        Ok(v)
+    }
+
+    pub fn solve_section(&self, section: &Section, size: [f64; 2], ty: Option<&TypeDef>) -> Result<crate::constraint::Solved, String> {
+        let fixed: Vec<(usize, usize)> = section.locks.iter().map(|l| (l.0, l.1)).collect();
+        crate::constraint::solve(&section.profile, size, &fixed, &section.constraints, &mut |e| self.value_of(e, ty))
     }
 
     /// 보이드를 적용한 최종 형상
@@ -1012,6 +1084,17 @@ impl Family {
                         p[axis] = ((at - b.min[axis]) / (b.max[axis] - b.min[axis])).clamp(0.0, 1.0);
                     }
                 }
+            }
+            if let Some(section) = b.section.as_mut().filter(|x| !x.horizontal && !x.constraints.is_empty()) {
+                let solved = self.solve_section(section, [b.max[0] - b.min[0], b.max[1] - b.min[1]], ty);
+                let solved = solved.map_err(|e| format!("{}: {e}", s.name))?;
+                if solved.profile.iter().flatten().any(|v| !(-0.001..=1.001).contains(v)) {
+                    return Err(trf!("{}: a constrained point leaves the solid bounds", "{}: 구속한 점이 형상 범위를 벗어납니다", s.name));
+                }
+                if !solved.redundant.is_empty() {
+                    warnings.push(trf!("{}: over-constrained (redundant constraints)", "{}: 과다 구속 (중복된 구속)", s.name));
+                }
+                section.profile = solved.profile;
             }
             if !s.void && !s.profile.is_empty() {
                 b.outline = void_ring(s, &b);
@@ -1107,6 +1190,9 @@ impl Family {
 
     /// 사용 중인 평면은 지우지 않는다.
     pub fn plane_in_use(&self, id: u64) -> bool {
+        if self.equal_spacing.iter().any(|c| c.contains(&id)) {
+            return true;
+        }
         self.solids
             .iter()
             .any(|s| s.min.contains(&id) || s.max.contains(&id) || s.section.as_ref().is_some_and(|x| x.locks.iter().any(|l| l.2 == id)))
@@ -1123,6 +1209,7 @@ impl Family {
             planes: vec![],
             solids: vec![],
             types: vec![],
+            equal_spacing: vec![],
             uid: String::new(),
             revision: 0,
             children: vec![],

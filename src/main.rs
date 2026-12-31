@@ -10,6 +10,7 @@ mod clip;
 mod commands;
 mod compare;
 mod compare_ui;
+mod constraint;
 mod curve;
 mod cut;
 mod depend;

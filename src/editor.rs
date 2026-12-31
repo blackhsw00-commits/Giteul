@@ -66,6 +66,7 @@ fn profile_canvas(ui: &mut egui::Ui, s: &mut Section) {
     for (i, p) in points.iter().enumerate() {
         let locked = s.locks.iter().any(|l| l.0 == i);
         painter.circle_filled(*p, 4.0, if locked { egui::Color32::from_rgb(255, 159, 10) } else { crate::BLUE });
+        painter.text(*p + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, i.to_string(), FontId::proportional(10.0), ink);
     }
     let near = |p: egui::Pos2| (0..points.len()).find(|&i| points[i].distance(p) < 10.0);
     let id = response.id.with("drag");
@@ -108,6 +109,56 @@ fn profile_canvas(ui: &mut egui::Ui, s: &mut Section) {
     }
 }
 
+/// 단면 구속 목록: 추가, 점 번호와 값 수정, 삭제
+fn constraint_list(ui: &mut egui::Ui, s: &mut Section) {
+    use crate::constraint::Constraint as C;
+    let count = s.profile.len();
+    ui.label(tr("Constraints (point numbers start at 0)", "구속 (점 번호는 0부터)"));
+    ui.menu_button(tr("Add Constraint", "구속 추가"), |ui| {
+        let value = || "100".to_string();
+        for c in [
+            C::Horizontal(0, 1),
+            C::Vertical(0, count - 1),
+            C::Coincident(0, 1),
+            C::Distance(0, 1, value()),
+            C::Radius(0, 1, value()),
+            C::Angle(1, 0, count - 1, "90".into()),
+            C::Midpoint(1, 0, 2),
+            C::Symmetric(0, 1, 0),
+            C::Equal(0, 1, 1, 2),
+            C::Offset(0, 0, "0".into()),
+        ] {
+            if ui.button(c.label()).clicked() {
+                s.constraints.push(c);
+                ui.close();
+            }
+        }
+    });
+    let mut remove = None;
+    for (i, c) in s.constraints.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(format!("#{} {}", i + 1, c.label()));
+            for point in c.points_mut() {
+                ui.add(egui::DragValue::new(point).range(0..=count - 1).speed(0.05));
+            }
+            if let C::Symmetric(_, _, axis) | C::Offset(_, axis, _) = c {
+                if ui.button(if *axis == 0 { "X" } else { "Y" }).clicked() {
+                    *axis = 1 - (*axis).min(1);
+                }
+            }
+            if let Some(expr) = c.expr() {
+                ui.add(egui::TextEdit::singleline(expr).desired_width(80.0));
+            }
+            if ui.small_button("×").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        s.constraints.remove(i);
+    }
+}
+
 fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, String)]) {
     if s.horizontal {
         ui.horizontal(|ui| {
@@ -126,6 +177,9 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
     ui.collapsing(title, |ui| {
         profile_canvas(ui, s);
         ui.label(tr("Drag: move / Double-click: add / Right-click: remove", "끌기: 이동 / 두 번 클릭: 추가 / 오른쪽 클릭: 삭제"));
+        if !s.horizontal {
+            constraint_list(ui, s);
+        }
         for i in 0..s.profile.len() {
             percent_row(ui, &mut s.profile[i], 0.0..=100.0);
             if s.horizontal {
@@ -807,6 +861,35 @@ impl Editor {
             if let Some(i) = delete {
                 f.planes.remove(i);
             }
+            // 같은 방향의 평면을 현재 위치 순으로 묶어 등간격으로 만든다.
+            let positions = f.plane_positions(f.types.get(self.current)).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                let mut remove = None;
+                for (k, chain) in f.equal_spacing.iter().enumerate() {
+                    let names: Vec<&str> =
+                        chain.iter().filter_map(|id| f.planes.iter().find(|p| p.id == *id)).map(|p| p.name.as_str()).collect();
+                    if ui.small_button(format!("EQ {} ×", names.join(" | "))).clicked() {
+                        remove = Some(k);
+                    }
+                }
+                if let Some(k) = remove {
+                    f.equal_spacing.remove(k);
+                }
+                if ui
+                    .button(tr("Equal Spacing", "등간격"))
+                    .on_hover_text(tr("All planes of the chosen axis", "선택한 방향의 모든 평면"))
+                    .clicked()
+                {
+                    let mut chain: Vec<u64> = f.planes.iter().filter(|p| p.axis == self.new_plane_axis).map(|p| p.id).collect();
+                    chain.sort_by(|a, b| positions.get(a).unwrap_or(&0.0).total_cmp(positions.get(b).unwrap_or(&0.0)));
+                    if chain.len() >= 3 {
+                        f.equal_spacing.retain(|c| !c.iter().any(|id| chain.contains(id)));
+                        f.equal_spacing.push(chain);
+                    } else {
+                        self.message = tr("At least 3 planes are needed", "평면이 3개 이상 필요합니다").into();
+                    }
+                }
+            });
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("axis").selected_text(axes()[self.new_plane_axis]).show_ui(ui, |ui| {
                     for (i, a) in axes().into_iter().enumerate() {
