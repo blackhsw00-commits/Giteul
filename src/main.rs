@@ -2333,6 +2333,10 @@ impl App {
             painter.line_segment([c[1], c[3]], stroke);
         }
 
+        if settings.color_fill {
+            self.color_fill(&painter, rect, &cam, level);
+        }
+
         // 벽
         for e in &self.project.elements {
             if !matches!(e.kind, Kind::Wall { .. }) || !self.visible_wall(e.id, elevation) {
@@ -2524,6 +2528,9 @@ impl App {
 
         self.plan_changes(&painter, rect, &cam, level, elevation);
         self.annotations(&painter, rect, &cam, level);
+        if settings.color_fill {
+            self.color_legend(&painter, rect, level);
+        }
 
         // ---- 입력 처리
         let raw = hover.map(|p| cam.to_world(rect, p));
@@ -4199,6 +4206,7 @@ impl App {
             ui.label(tr("Cut plane", "절단 높이"));
             ui.add(crate::theme::length(&mut view.cut).range(0.0..=100000.0).speed(10.0).update_while_editing(false));
         });
+        ui.checkbox(&mut view.color_fill, tr("Color fill rooms", "룸 색 채우기"));
         let mut cropped = view.crop.is_some();
         if ui.checkbox(&mut cropped, tr("Crop Region", "자르기 영역")).changed() {
             view.crop = cropped.then(|| {

@@ -457,6 +457,9 @@ pub struct PlanView {
     /// 자르기 영역 [최소, 최대]
     #[serde(default)]
     pub crop: Option<[DVec2; 2]>,
+    /// 룸 이름별로 바닥을 색으로 채운다 (Color Fill).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub color_fill: bool,
 }
 
 /// 채워진 영역(해치) 또는 구름형 수정기호
@@ -1488,6 +1491,7 @@ impl Project {
             scale: 100.0,
             cut: 1200.0,
             crop: None,
+            color_fill: false,
         })
     }
 

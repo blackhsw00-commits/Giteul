@@ -371,6 +371,29 @@ impl App {
         }
     }
 
+    /// 룸을 이름별 색으로 채운다. 벽과 객체보다 먼저 그린다.
+    pub(crate) fn color_fill(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, level: u64) {
+        let scheme = annotate::color_scheme(&self.project, level);
+        for r in self.project.rooms.iter().filter(|r| r.level == level && !self.hidden.contains(&r.id)) {
+            let Some(boundary) = annotate::room_boundary(&self.project, level, r.position) else { continue };
+            let Some(&(_, [red, green, blue])) = scheme.iter().find(|s| s.0 == r.name) else { continue };
+            let color = Color32::from_rgba_unmultiplied(red, green, blue, 90);
+            for t in triangulate(&boundary) {
+                painter.add(Shape::convex_polygon(t.map(|p| cam.to_screen(rect, p)).to_vec(), color, Stroke::NONE));
+            }
+        }
+    }
+
+    /// 색 채우기 범례 (왼쪽 위)
+    pub(crate) fn color_legend(&self, painter: &egui::Painter, rect: Rect, level: u64) {
+        let mut at = rect.left_top() + egui::vec2(16.0, 16.0);
+        for (name, [red, green, blue]) in annotate::color_scheme(&self.project, level) {
+            painter.rect_filled(Rect::from_min_size(at, egui::vec2(14.0, 14.0)), 3.0, Color32::from_rgb(red, green, blue));
+            painter.text(at + egui::vec2(22.0, 7.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), crate::theme::ink());
+            at.y += 20.0;
+        }
+    }
+
     pub(crate) fn draw_dimension(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D, d: &Dimension, color: Color32) {
         let at = |p| cam.to_screen(rect, p);
         let (label_at, label) = d.label();

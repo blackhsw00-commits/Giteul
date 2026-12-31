@@ -7,6 +7,26 @@ use glam::DVec2;
 const REACH: f64 = 600.0;
 
 /// 그 레벨 평면에서 점을 둘러싼 벽 안쪽 경계. 닫혀 있지 않으면 None.
+/// 색 채우기 색상표
+pub const FILL: [[u8; 3]; 10] = [
+    [78, 121, 167],
+    [242, 142, 43],
+    [89, 161, 79],
+    [225, 87, 89],
+    [176, 122, 161],
+    [118, 183, 178],
+    [237, 201, 72],
+    [255, 157, 167],
+    [156, 117, 95],
+    [186, 176, 172],
+];
+
+/// 그 층의 룸 이름(가나다순)과 색. 같은 이름은 같은 색이다.
+pub fn color_scheme(p: &Project, level: u64) -> Vec<(String, [u8; 3])> {
+    let names: std::collections::BTreeSet<&str> = p.rooms.iter().filter(|r| r.level == level).map(|r| r.name.as_str()).collect();
+    names.into_iter().zip(FILL.iter().cycle()).map(|(n, c)| (n.to_string(), *c)).collect()
+}
+
 pub fn room_boundary(p: &Project, level: u64, at: DVec2) -> Option<Vec<DVec2>> {
     let z = p.level(level)?.elevation;
     // (시작, 끝, 반두께)
@@ -241,6 +261,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn rooms_with_the_same_name_share_a_color() {
+        let mut p = Project::new();
+        let level = p.levels[0].id;
+        for name in ["B", "A", "B"] {
+            let id = p.take_id();
+            p.rooms.push(crate::model::Room { id, level, name: name.into(), position: DVec2::ZERO, tag: DVec2::ZERO });
+        }
+        let scheme = color_scheme(&p, level);
+        assert_eq!(scheme.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        assert_ne!(scheme[0].1, scheme[1].1);
+    }
 
     #[test]
     fn room_area_inside_wall_faces() {
