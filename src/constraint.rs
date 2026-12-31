@@ -765,4 +765,91 @@ mod tests {
         h.undo(&mut f);
         assert_eq!(f, before);
     }
+
+    /// 돌출에 윗면 단면을 만든 가구 패밀리. 오른쪽 면과 가운데 평면을 쓴다.
+    fn tapered() -> (crate::family::Family, u64) {
+        use crate::family::{Family, FamilyCategory, Section};
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        let mid = f.add_plane(0, "Mid", "100");
+        let mut section = Section::extrusion();
+        section.profile = vec![[0.0, 0.0], [0.8, 0.0], [0.8, 1.0], [0.0, 1.0]];
+        section.top = section.profile.clone();
+        f.solids[0].section = Some(section);
+        (f, mid)
+    }
+
+    fn top_x(f: &crate::family::Family, point: usize) -> f64 {
+        f.blocks(f.types.first()).unwrap()[0].section.as_ref().unwrap().top[point][0]
+    }
+
+    #[test]
+    fn top_points_lock_to_planes_and_follow_them() {
+        let (mut f, mid) = tapered();
+        f.solids[0].section.as_mut().unwrap().top_locks = vec![(1, 0, mid)];
+        assert!(f.validate().is_ok(), "{:?}", f.validate());
+        let before = top_x(&f, 1);
+        f.planes.iter_mut().find(|p| p.id == mid).unwrap().expr = "200".into();
+        assert!(top_x(&f, 1) > before);
+        assert_eq!(f.blocks(None).unwrap()[0].section.as_ref().unwrap().profile[1][0], 0.8);
+        // 이름을 바꿔도 연결은 남고, 쓰는 평면은 지울 수 없다.
+        f.rename_plane(mid, "Edge").unwrap();
+        assert_eq!(f.solids[0].section.as_ref().unwrap().top_locks, vec![(1, 0, mid)]);
+        assert!(f.plane_in_use(mid));
+        let file = std::env::temp_dir().join(format!("giteul-toplock-{}.gfa", std::process::id()));
+        f.save(&file).unwrap();
+        let again = crate::family::Family::load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(again.solids[0].section, f.solids[0].section);
+    }
+
+    #[test]
+    fn linked_top_points_follow_the_base_and_report_bad_links() {
+        let (mut f, mid) = tapered();
+        {
+            let s = f.solids[0].section.as_mut().unwrap();
+            s.top[1][0] = 0.7;
+            s.locks = vec![(1, 0, mid)];
+            s.top_links = vec![(1, 1)];
+        }
+        let base = |f: &crate::family::Family| f.blocks(None).unwrap()[0].section.as_ref().unwrap().profile[1][0];
+        // 저장한 차이(-0.1)를 유지하며 따라간다.
+        assert!((top_x(&f, 1) - (base(&f) - 0.1)).abs() < 1e-9);
+        f.planes.iter_mut().find(|p| p.id == mid).unwrap().expr = "200".into();
+        assert!((top_x(&f, 1) - (base(&f) - 0.1)).abs() < 1e-9);
+        let mut s = f.solids[0].section.clone().unwrap();
+        s.top_links = vec![(1, 1), (2, 3)];
+        assert!(s.link_error().unwrap().contains("order"));
+        s.top_links = vec![(1, 1), (1, 2)];
+        assert!(s.link_error().unwrap().contains("duplicate"));
+        s.top_links = vec![(1, 1)];
+        s.top_locks = vec![(1, 0, mid)];
+        assert!(s.link_error().unwrap().contains("over-constrained"));
+        s.top_locks.clear();
+        s.top.pop();
+        assert!(s.link_error().unwrap().contains("point count"));
+        // 점을 지우면 연결 번호가 따라간다.
+        let mut s = f.solids[0].section.clone().unwrap();
+        s.top_links = vec![(2, 2)];
+        s.remove_point(0);
+        assert_eq!(s.top_links, vec![(1, 1)]);
+        s.insert_point(0, [0.1, 0.1]);
+        assert_eq!(s.top_links, vec![(2, 2)]);
+        s.remove_point(2);
+        assert!(s.top_links.is_empty());
+    }
+
+    #[test]
+    fn a_top_constraint_against_a_lock_is_reported_and_recoverable() {
+        let (mut f, mid) = tapered();
+        {
+            let s = f.solids[0].section.as_mut().unwrap();
+            s.top_locks = vec![(0, 0, mid), (1, 0, mid)];
+            s.top_constraints = vec![Constraint::Distance(0, 1, "300".into())];
+        }
+        assert!(f.blocks(f.types.first()).is_err());
+        let issues = f.issues(&f.solids[0], f.types.first());
+        assert!(!issues[1].is_empty(), "{issues:?}");
+        f.solids[0].section.as_mut().unwrap().top_constraints.clear();
+        assert!(f.blocks(f.types.first()).is_ok());
+    }
 }

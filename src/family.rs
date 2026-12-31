@@ -322,6 +322,12 @@ pub struct Section {
     /// 윗면 단면 점의 구속
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub top_constraints: Vec<crate::constraint::Constraint>,
+    /// 윗면 단면 점을 참조 평면에 구속: (점 번호, 0=X 1=Y, 평면 id)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top_locks: Vec<(usize, usize, u64)>,
+    /// 윗면 점이 아랫면 대응점을 따라간다: (윗면 점, 아랫면 점). 저장한 두 점의 차이는 유지한다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top_links: Vec<(usize, usize)>,
     /// 경로 점의 구속 (점 번호는 path의 번호)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub path_constraints: Vec<crate::constraint::Constraint>,
@@ -387,8 +393,12 @@ impl Section {
             let (a, b) = (self.top[(at + self.top.len() - 1) % self.top.len()], self.top[at % self.top.len()]);
             self.top.insert(at, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
         }
-        for l in self.locks.iter_mut().filter(|l| l.0 >= at) {
+        for l in self.locks.iter_mut().chain(&mut self.top_locks).filter(|l| l.0 >= at) {
             l.0 += 1;
+        }
+        for l in &mut self.top_links {
+            l.0 += usize::from(l.0 >= at);
+            l.1 += usize::from(l.1 >= at);
         }
         crate::constraint::point_inserted(&mut self.constraints, at);
         crate::constraint::point_inserted(&mut self.top_constraints, at);
@@ -429,8 +439,14 @@ impl Section {
             self.top.remove(at);
         }
         self.locks.retain(|l| l.0 != at);
-        for l in self.locks.iter_mut().filter(|l| l.0 > at) {
+        self.top_locks.retain(|l| l.0 != at);
+        for l in self.locks.iter_mut().chain(&mut self.top_locks).filter(|l| l.0 > at) {
             l.0 -= 1;
+        }
+        self.top_links.retain(|l| l.0 != at && l.1 != at);
+        for l in &mut self.top_links {
+            l.0 -= usize::from(l.0 > at);
+            l.1 -= usize::from(l.1 > at);
         }
         crate::constraint::point_removed(&mut self.constraints, at);
         crate::constraint::point_removed(&mut self.top_constraints, at);
@@ -440,6 +456,62 @@ impl Section {
     pub fn prismatic(&self) -> bool {
         self.top.is_empty() && self.path.is_empty()
     }
+    /// 윗면 연결과 잠금의 문제. 점의 수, 순서, 중복, 연결과 잠금이 겹친 것을 구분한다.
+    pub fn link_error(&self) -> Option<String> {
+        if self.top_links.is_empty() && self.top_locks.is_empty() {
+            return None;
+        }
+        let (n, m) = (self.profile.len(), self.top.len());
+        if m == 0 {
+            return Some(tr("This shape has no top profile", "윗면 단면이 없는 형상입니다").into());
+        }
+        if n != m {
+            return Some(trf!(
+                "Base and top profiles differ in point count ({n} and {m})",
+                "아랫면과 윗면의 점 수가 다릅니다 ({n}개, {m}개)"
+            ));
+        }
+        let mut shift = None;
+        for (i, &(t, b)) in self.top_links.iter().enumerate() {
+            let (top, base) = (t + 1, b + 1);
+            if t >= n || b >= n {
+                return Some(trf!("Top link P{top}-P{base}: no such point", "윗면 연결 P{top}-P{base}: 점이 없습니다"));
+            }
+            if self.top_links[..i].iter().any(|l| l.0 == t || l.1 == b) {
+                return Some(trf!("Top link P{top}-P{base}: duplicate connection", "윗면 연결 P{top}-P{base}: 중복 연결입니다"));
+            }
+            let step = (b + n - t) % n;
+            if *shift.get_or_insert(step) != step {
+                return Some(trf!("Top link P{top}-P{base}: point order differs", "윗면 연결 P{top}-P{base}: 점 순서가 다릅니다"));
+            }
+            if self.top_locks.iter().any(|l| l.0 == t) {
+                return Some(trf!(
+                    "Top point P{top} is both linked and locked (over-constrained)",
+                    "윗면 점 P{top}이 연결과 잠금을 함께 가집니다 (과구속)"
+                ));
+            }
+        }
+        None
+    }
+
+    /// 연결한 윗면 점을 풀어 놓은 아랫면에 맞춘다. stored는 풀기 전의 단면이다.
+    fn follow_links(&mut self, stored: &Section) {
+        for &(t, b) in &self.top_links {
+            let (Some(&base), Some(&was), Some(&own)) = (self.profile.get(b), stored.profile.get(b), stored.top.get(t)) else {
+                continue;
+            };
+            if let Some(p) = self.top.get_mut(t) {
+                *p = [base[0] + own[0] - was[0], base[1] + own[1] - was[1]];
+            }
+        }
+    }
+
+    /// 윗면에서 값이 정해진 좌표: 평면에 잠긴 축과 아랫면에 연결한 점
+    fn top_fixed(&self) -> Vec<(usize, usize)> {
+        let locked = self.top_locks.iter().map(|l| (l.0, l.1));
+        locked.chain(self.top_links.iter().flat_map(|l| [(l.0, 0), (l.0, 1)])).collect()
+    }
+
     pub fn valid(&self) -> bool {
         self.profile.len() >= 3
             && (self.top.is_empty() || self.top.len() == self.profile.len())
@@ -1159,6 +1231,16 @@ impl Family {
         Ok(v)
     }
 
+    /// 평면에 잠긴 점을 상자 [min, max] 안의 비율 좌표로 옮긴다.
+    fn apply_locks(ring: &mut [[f64; 2]], locks: &[(usize, usize, u64)], pos: &HashMap<u64, f64>, min: [f64; 3], max: [f64; 3]) {
+        for &(point, axis, plane) in locks {
+            let (Some(at), Some(p)) = (pos.get(&plane), ring.get_mut(point)) else { continue };
+            if axis < 2 {
+                p[axis] = ((at - min[axis]) / (max[axis] - min[axis]).max(1e-6)).clamp(0.0, 1.0);
+            }
+        }
+    }
+
     pub fn solve_section(&self, section: &Section, size: [f64; 2], ty: Option<&TypeDef>) -> Result<crate::constraint::Solved, String> {
         let fixed: Vec<(usize, usize)> = section.locks.iter().map(|l| (l.0, l.1)).collect();
         crate::constraint::solve(&section.profile, size, &fixed, &section.constraints, &mut |e| self.value_of(e, ty))
@@ -1176,9 +1258,18 @@ impl Family {
             return out;
         };
         let ring = if x.horizontal { [x.width * size[0], size[2]] } else { [size[0], size[1]] };
+        // 평면에 잠긴 점과 연결한 점은 옮긴 값으로 진단한다.
+        let mut shown = x.clone();
+        if !x.horizontal {
+            let corner = [0, 1, 2].map(|i| pos.get(&s.min[i]).unwrap_or(&0.0).min(*pos.get(&s.max[i]).unwrap_or(&0.0)));
+            let far = [0, 1, 2].map(|i| corner[i] + size[i]);
+            Self::apply_locks(&mut shown.profile, &x.locks, &pos, corner, far);
+            Self::apply_locks(&mut shown.top, &x.top_locks, &pos, corner, far);
+        }
+        shown.follow_links(x);
         let fixed = |locks: &[(usize, usize, u64)]| locks.iter().map(|l| (l.0, l.1)).collect::<Vec<_>>();
-        out[0] = diagnose(&x.profile, ring, &fixed(&x.locks), &x.constraints, &mut value);
-        out[1] = diagnose(&x.top, ring, &[], &x.top_constraints, &mut value);
+        out[0] = diagnose(&shown.profile, ring, &fixed(&x.locks), &x.constraints, &mut value);
+        out[1] = diagnose(&shown.top, ring, &x.top_fixed(), &x.top_constraints, &mut value);
         out[2] = diagnose(&x.path, [size[0], size[1]], &fixed(&x.path_locks), &x.path_constraints, &mut value);
         out
     }
@@ -1227,13 +1318,12 @@ impl Family {
                 continue;
             }
             b.frame = [b.min, b.max];
+            if let Some(e) = b.section.as_ref().and_then(Section::link_error) {
+                return Err(format!("{}: {e}", s.name));
+            }
             if let Some(section) = b.section.as_mut().filter(|x| !x.horizontal) {
-                for &(point, axis, plane) in &section.locks {
-                    let (Some(at), Some(p)) = (pos.get(&plane), section.profile.get_mut(point)) else { continue };
-                    if axis < 2 {
-                        p[axis] = ((at - b.min[axis]) / (b.max[axis] - b.min[axis])).clamp(0.0, 1.0);
-                    }
-                }
+                Self::apply_locks(&mut section.profile, &section.locks, &pos, b.min, b.max);
+                Self::apply_locks(&mut section.top, &section.top_locks, &pos, b.min, b.max);
             }
             let (dx, dy, dz) = (b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
             let outside = |p: &[[f64; 2]]| p.iter().flatten().any(|v| !(-0.001..=1.001).contains(v));
@@ -1251,12 +1341,19 @@ impl Family {
                 }
                 section.profile = solved.profile;
             }
+            if let (Some(section), Some(stored)) = (b.section.as_mut().filter(|x| !x.top_links.is_empty()), s.section.as_ref()) {
+                section.follow_links(stored);
+                if outside(&section.top) {
+                    return Err(leaves());
+                }
+            }
             if let Some(section) = b.section.as_mut().filter(|x| !x.top_constraints.is_empty()) {
                 if section.top.is_empty() {
                     return Err(trf!("{}: this shape has no top profile", "{}: 윗면 단면이 없는 형상입니다", s.name));
                 }
                 let size = if section.horizontal { [section.width * dx, dz] } else { [dx, dy] };
-                let solved = crate::constraint::solve(&section.top, size, &[], &section.top_constraints, &mut |e| self.value_of(e, ty))
+                let fixed = section.top_fixed();
+                let solved = crate::constraint::solve(&section.top, size, &fixed, &section.top_constraints, &mut |e| self.value_of(e, ty))
                     .map_err(|e| format!("{} ({}): {e}", s.name, tr("top", "윗면")))?;
                 if outside(&solved.profile) {
                     return Err(leaves());
@@ -1485,7 +1582,7 @@ impl Family {
         self.solids.iter().any(|s| {
             s.min.contains(&id)
                 || s.max.contains(&id)
-                || s.section.as_ref().is_some_and(|x| x.locks.iter().chain(&x.path_locks).any(|l| l.2 == id))
+                || s.section.as_ref().is_some_and(|x| x.locks.iter().chain(&x.top_locks).chain(&x.path_locks).any(|l| l.2 == id))
         })
     }
 
@@ -1699,6 +1796,8 @@ impl Family {
                             || !x.top_constraints.is_empty()
                             || !x.path_constraints.is_empty()
                             || !x.path_locks.is_empty()
+                            || !x.top_locks.is_empty()
+                            || !x.top_links.is_empty()
                             || x.turn != 0.0
                     })
             })

@@ -245,7 +245,7 @@ fn point_canvas(
 fn shape_tools(ui: &mut egui::Ui, s: &mut Section) {
     ui.horizontal_wrapped(|ui| {
         // 상자 중심을 기준으로 하므로 범위를 벗어나지 않는다. 평면에 잠긴 점이 있으면 쓸 수 없다.
-        let free = s.locks.is_empty();
+        let free = s.locks.is_empty() && s.top_locks.is_empty();
         let locked = tr("Points are locked to planes", "평면에 잠긴 점이 있습니다");
         let turn =
             ui.add_enabled(free, egui::Button::new(tr("Rotate Profile 90°", "단면 90° 회전"))).on_disabled_hover_text(locked).clicked();
@@ -449,8 +449,42 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
             point_canvas(ui, &mut s.top, true, (0.0, 1.0), false, egui::Id::unique("top points"));
             let count = s.top.len();
             constraint_list(ui, &mut s.top_constraints, count, egui::Id::unique("top points"), Target::Profile, &issues[1]);
-            for point in &mut s.top {
-                percent_row(ui, point, 0.0..=100.0);
+            if ui
+                .button(tr("Link every point to the base", "모든 점을 아랫면에 연결"))
+                .on_hover_text(tr(
+                    "Top points follow their base points and keep the current difference",
+                    "윗면 점이 현재 차이를 유지하며 아랫면 점을 따라갑니다",
+                ))
+                .clicked()
+            {
+                let locked: Vec<usize> = s.top_locks.iter().map(|l| l.0).collect();
+                s.top_links = (0..s.top.len().min(s.profile.len())).filter(|i| !locked.contains(i)).map(|i| (i, i)).collect();
+            }
+            if let Some(error) = s.link_error() {
+                ui.colored_label(Color32::from_rgb(255, 130, 110), error);
+            }
+            for i in 0..s.top.len() {
+                percent_row(ui, &mut s.top[i], 0.0..=100.0);
+                let base = s.top_links.iter().find(|l| l.0 == i).map(|l| l.1);
+                let mut chosen = base;
+                let name = |b: usize| format!("P{}", b + 1);
+                let text = base.map_or_else(|| "-".to_string(), name);
+                egui::ComboBox::from_id_salt(("top link", i))
+                    .width(80.0)
+                    .selected_text(format!("{}: {text}", tr("Base", "아랫면")))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut chosen, None, tr("Free", "구속 없음"));
+                        for b in 0..s.profile.len() {
+                            ui.selectable_value(&mut chosen, Some(b), name(b));
+                        }
+                    });
+                if chosen != base {
+                    s.top_links.retain(|l| l.0 != i);
+                    s.top_links.extend(chosen.map(|b| (i, b)));
+                }
+                if !s.horizontal {
+                    plane_locks(ui, "top lock", i, &mut s.top_locks, planes);
+                }
             }
         });
     } else if ui
