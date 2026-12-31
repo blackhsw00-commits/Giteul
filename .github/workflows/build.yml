@@ -1,6 +1,6 @@
 name: build
 
-# 일반 push는 요금이 싼 Linux 테스트만 실행한다.
+# 일반 push는 요금이 싼 Linux 테스트만 실행한다. Windows·macOS 작업은 같은 자동 테스트를 돌린 뒤 빌드한다.
 # 실행 파일은 v 태그 또는 수동 실행에서 만들고, v 태그면 각 작업이 바로 Releases에 올린다.
 # (한쪽 서버가 대기 중이어도 다른 쪽 파일을 받을 수 있게 한다.)
 on:
@@ -34,6 +34,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: 자동 테스트 (Windows)
+        run: cargo test --locked --target x86_64-pc-windows-msvc
       - run: cargo build --release --locked --target x86_64-pc-windows-msvc
       - name: 실행 확인
         shell: bash
@@ -73,6 +75,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add ${{ matrix.target }}
+      - name: 자동 테스트 (macOS)
+        run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: 앱 묶음 만들기
         run: |
