@@ -296,7 +296,7 @@ impl Family {
     }
 
     /// 펼쳤을 때의 하위 구성요소 수
-    fn part_count(&self) -> usize {
+    pub(crate) fn part_count(&self) -> usize {
         self.nested.iter().map(|n| 1 + self.child(&n.child).map_or(0, Family::part_count)).fold(0, usize::saturating_add)
     }
 

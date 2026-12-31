@@ -168,8 +168,9 @@ impl Project {
         let first = next.load_family(family)?;
         let new = next.ty(first).map(|t| (t.source, t.category));
         let Some((source, category)) = new.filter(|n| n.0 != old) else {
+            // 같은 이름은 제자리에서 갱신된다. 갱신된 객체 수를 알린다.
             *self = next;
-            return Ok(0);
+            return Ok(self.family_users(old));
         };
         if next.types.iter().any(|t| t.source == old && t.category != category) {
             return Err(tr("Doors, windows and components cannot replace each other", "문·창·구성요소는 서로 바꿀 수 없습니다").into());
@@ -578,5 +579,93 @@ mod tests {
         b.params.push(Param { name: "Extra".into(), ..Default::default() });
         let text = differences(&a, &b).join("\n");
         assert!(text.contains("r2") && text.contains(&b.params[0].name) && text.contains("Extra"), "{text}");
+    }
+
+    /// 한계 크기의 시간 측정. `cargo test --release -- --nocapture limits` 로 값을 본다.
+    #[test]
+    fn limits_hold_at_the_boundary_with_repeats_reload_and_roundtrip() {
+        use crate::nested::{MAX_PARTS, Nested};
+        let mut child = family("Part");
+        child.ensure_uid();
+        let mut host = family("Rack");
+        host.insert_child(child).unwrap();
+        let base = host.nested[0].clone();
+        let copy = |i: u64| Nested { id: base.id + i, name: format!("P{i}"), shared: i.is_multiple_of(2), ..base.clone() };
+        host.nested.extend((1..MAX_PARTS as u64).map(copy));
+        host.next_id += MAX_PARTS as u64 + 1;
+        assert_eq!(host.part_count(), MAX_PARTS);
+        host.validate().unwrap();
+        let mut over = host.clone();
+        over.nested.push(copy(MAX_PARTS as u64));
+        assert!(over.validate().is_err());
+
+        let mut time = std::time::Instant::now();
+        let mut lap = |what: &str| {
+            println!("{what}: {:?}", time.elapsed());
+            time = std::time::Instant::now();
+        };
+        let mut p = Project::new();
+        let t = p.load_family(&host).unwrap();
+        lap("load 2000 parts");
+        let level = p.levels[0].id;
+        let ids: Vec<u64> = (0..3)
+            .map(|i| p.add(t, Kind::Component { level, offset: 0.0, position: DVec2::new(i as f64 * 5000.0, 0.0), angle: 0.0 }))
+            .collect();
+        assert!(p.prisms().len() >= MAX_PARTS * 3);
+        lap("prisms of 3 placements");
+        // 공유 구성요소의 식별자는 객체·경로마다 달라야 한다.
+        let mut guids = std::collections::BTreeSet::new();
+        for &id in &ids {
+            for part in p.parts(id) {
+                assert!(guids.insert(crate::ifc::part_element_guid(id, &part.path)));
+            }
+        }
+        assert_eq!(guids.len(), MAX_PARTS * 3);
+        lap("6000 part identifiers");
+        let text = serde_json::to_string(&p).unwrap();
+        let saved: Project = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved, p);
+        lap("project save and load");
+        // 부모를 바꿔 다시 로드하면 하위 형상이 바로 갱신된다.
+        let old = p.families[0].id;
+        let top = |p: &Project| p.prisms().iter().map(|s| s.z1).fold(f64::MIN, f64::max);
+        let before = top(&p);
+        let mut taller = host.clone();
+        taller.children = taller.children.iter().map(taller_child).collect();
+        assert_eq!(p.replace_family(old, &taller).unwrap(), 3);
+        // 같은 내용을 다시 로드해도 늘어나지 않는다.
+        for _ in 0..3 {
+            assert_eq!(p.replace_family(p.families[0].id, &taller).unwrap(), 3);
+        }
+        assert_eq!(p.families.len(), 1);
+        assert!(top(&p) > before + 1.0);
+        lap("reload 3 times");
+    }
+
+    fn taller_child(f: &Family) -> Family {
+        let mut f = f.clone();
+        f.types.iter_mut().for_each(|t| t.values.retain(|v| v.0 != "Height"));
+        f.params.iter_mut().filter(|p| p.name == "Height").for_each(|p| p.value = 900.0);
+        f
+    }
+
+    #[test]
+    fn bad_files_are_rejected_and_unknown_fields_survive() {
+        let folder = std::env::temp_dir().join(format!("giteul-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, text) in [("a", ""), ("b", "{"), ("c", "[1,2]"), ("d", "{\"format\":\"other\"}")] {
+            let path = folder.join(format!("{name}.gfa"));
+            std::fs::write(&path, text).unwrap();
+            assert!(Family::load(&path).is_err(), "{name}");
+        }
+        let mut json = serde_json::to_value(family("Future")).unwrap();
+        json["future_field"] = serde_json::json!({ "keep": 7 });
+        let path = folder.join("e.gfa");
+        std::fs::write(&path, json.to_string()).unwrap();
+        let loaded = Family::load(&path).unwrap();
+        loaded.save(&path).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(again["future_field"]["keep"], 7);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
