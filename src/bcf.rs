@@ -1539,4 +1539,89 @@ pub(crate) mod tests {
         }
         println!("BCF files {} read {ok} topics {topics} views {views}\n{}", files.len(), failed.join("\n"));
     }
+
+    /// 외부 프로그램(tools/verify_interop.py)으로 검사할 파일을 GITEUL_INTEROP 폴더에 쓴다.
+    #[test]
+    #[ignore = "tools/verify_interop.py에서 실행"]
+    fn write_interop_samples() {
+        use crate::model::{History, Kind};
+        let Ok(out) = std::env::var("GITEUL_INTEROP") else { return };
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        // 공유·비공유 중첩 구성요소, 기운 객체, 벽이 있는 모델
+        let mut p: Project = serde_json::from_str(include_str!("testdata/v2.gtl")).unwrap();
+        let mut history: History<Project> = Default::default();
+        let level = p.levels[0].id;
+        let wall = p.types.iter().find(|t| t.category == crate::model::Category::Wall).unwrap().id;
+        let wall = history.run(&mut p, |p| {
+            p.add(
+                wall,
+                Kind::Wall {
+                    a: DVec2::new(0.0, 3000.0),
+                    b: DVec2::new(5000.0, 3000.0),
+                    location: crate::model::LocationLine::Center,
+                    base: level,
+                    base_offset: 0.0,
+                    top: crate::model::WallTop::Unconnected(2700.0),
+                    bulge: 0.0,
+                },
+            )
+        });
+        let ty = p.element(25).unwrap().type_id;
+        let tilted = p.add(ty, Kind::Component { level, offset: 200.0, position: DVec2::new(-3000.0, -1000.0), angle: 0.6 });
+        p.tilts.insert(tilted, crate::host::Tilt { up: [0.3, 0.4, 0.75f64.sqrt()], pivot: 0.0 });
+        let parts: Vec<String> = vec!["11".into(), "12".into()];
+        let mut expected = serde_json::Map::new();
+        for s in p.prisms() {
+            let guid = s.part.as_deref().map_or_else(|| crate::ifc::element_guid(s.owner), |x| crate::ifc::part_element_guid(s.owner, x));
+            let top = s.top_poly().to_vec();
+            let corners = s.poly.iter().map(|q| q.extend(s.z0 + s.lift(*q))).chain(top.iter().map(|q| q.extend(s.z1 + s.lift(*q))));
+            let entry = expected.entry(guid).or_insert_with(|| serde_json::json!([[1e12, 1e12, 1e12], [-1e12, -1e12, -1e12]]));
+            for c in corners {
+                for (i, v) in c.to_array().into_iter().enumerate() {
+                    entry[0][i] = serde_json::json!(entry[0][i].as_f64().unwrap().min(v));
+                    entry[1][i] = serde_json::json!(entry[1][i].as_f64().unwrap().max(v));
+                }
+            }
+        }
+        std::fs::write(out.join("model.ifc"), crate::ifc::export(&p)).unwrap();
+        let camera = Camera3D { target: DVec3::new(2500.0, 3000.0, 1000.0), yaw: 0.7, pitch: 0.4, distance: 8000.0, ..Camera3D::new() };
+        let mut view = TopicView::capture(&p, &camera, ViewSettings::default(), &[wall, tilted], &[], vec![]);
+        view.selection.extend(parts.iter().map(|x| crate::ifc::part_element_guid(25, x)));
+        view.snapshot = encode_png(4, 2, &[200; 32]).unwrap();
+        let topic = Topic {
+            guid: new_guid(),
+            title: "Interop 확인".into(),
+            description: "Shared parts".into(),
+            status: "Open".into(),
+            kind: "Issue".into(),
+            author: "a@example.com".into(),
+            created: iso(1_790_000_000),
+            comments: vec![Comment {
+                guid: new_guid(),
+                author: "a@example.com".into(),
+                date: iso(1_790_000_100),
+                text: "마크업 <확인>".into(),
+                view: view.guid.clone(),
+            }],
+            views: vec![view.clone()],
+            ..Topic::default()
+        };
+        for (name, v21) in [("issues21.bcfzip", true), ("issues30.bcfzip", false)] {
+            let data = write(&p, std::slice::from_ref(&topic), v21).unwrap();
+            let (back, problems) = read(&data, &p).unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!((back[0].comments.len(), back[0].views.len()), (1, 1));
+            std::fs::write(out.join(name), data).unwrap();
+        }
+        let eye = camera.eye();
+        let manifest = serde_json::json!({
+            "boxes": expected,
+            "selection": view.selection,
+            "eye": eye.to_array(),
+            "target": camera.target.to_array(),
+            "location": [p.location.east, p.location.north, p.location.elevation, p.location.angle],
+        });
+        std::fs::write(out.join("expected.json"), manifest.to_string()).unwrap();
+    }
 }
