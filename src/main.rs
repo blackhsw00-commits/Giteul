@@ -20,6 +20,7 @@ mod editor;
 mod extras;
 mod family;
 mod feel;
+mod formula;
 mod graphics;
 mod group;
 mod handles;
@@ -32,6 +33,7 @@ mod link_ui;
 mod model;
 mod modify;
 mod nested;
+mod params;
 mod phase;
 mod quality;
 mod quality_ui;
@@ -3781,22 +3783,35 @@ impl App {
         };
         let own = self.project.instance_values.get(&id).cloned().unwrap_or_default();
         let values = family.values(Some(&family.with_instance(def, &own))).unwrap_or_default();
-        let rows: Vec<(String, f64, family::ParamKind, bool)> = family
+        // (이름, 값, 종류, 객체별로 바꿨는지, 읽기 전용)
+        let rows: Vec<(String, f64, family::ParamKind, bool, bool)> = family
             .params
             .iter()
-            .filter(|p| family.is_instance(&p.name))
-            .map(|p| (p.name.clone(), values.get(&p.name).copied().unwrap_or(p.value), p.kind, own.contains_key(&p.name)))
+            .filter(|p| !p.kind.is_text() && (family.is_instance(&p.name) || (p.instance && p.read_only)))
+            .map(|p| {
+                let value = values.get(&p.name).copied().unwrap_or(p.value);
+                (p.name.clone(), value, p.kind, own.contains_key(&p.name), p.read_only)
+            })
+            .collect();
+        let texts: Vec<(String, String)> = family
+            .params
+            .iter()
+            .filter(|p| p.kind.is_text() && family.is_instance(&p.name))
+            .map(|p| {
+                let value = self.project.text_value(id, &p.name).map_or_else(|| family.text_of(def, &p.name), str::to_string);
+                (p.name.clone(), value)
+            })
             .collect();
         let mut change = None;
-        for (name, value, kind, changed) in rows {
+        for (name, value, kind, changed, read_only) in rows {
             ui.horizontal(|ui| {
                 ui.label(&name);
-                let mut shown = value / kind.scale();
-                let speed = if kind.scale() > 1.0 { 0.05 } else { 5.0 };
-                let field = egui::DragValue::new(&mut shown).speed(speed).range(0.0..=100000.0).suffix(format!(" {}", kind.unit()));
-                if ui.add(field.update_while_editing(false)).changed() {
-                    change = Some((name.clone(), Some(shown * kind.scale())));
-                }
+                ui.add_enabled_ui(!read_only, |ui| {
+                    if let Some(v) = editor::value_field(ui, ("instance", &name), kind, value) {
+                        change = Some((name.clone(), Some(v)));
+                    }
+                });
+                ui.label(kind.unit());
                 if changed && ui.small_button(tr("Reset", "유형 값")).clicked() {
                     change = Some((name.clone(), None));
                 }
@@ -3807,6 +3822,84 @@ impl App {
                 self.message = e;
             }
         }
+        for (name, value) in texts {
+            self.text_field(ui, id, &name, &value);
+        }
+    }
+
+    /// 문자 값 한 칸. 입력을 마치면 저장한다.
+    fn text_field(&mut self, ui: &mut egui::Ui, id: u64, name: &str, value: &str) {
+        let key = egui::Id::unique(("text value", id, name));
+        let mut text = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| value.to_string());
+        let response = ui.horizontal(|ui| {
+            ui.label(name);
+            ui.text_edit_singleline(&mut text)
+        });
+        let response = response.inner;
+        if response.has_focus() {
+            ui.data_mut(|d| d.insert_temp(key, text));
+            return;
+        }
+        ui.data_mut(|d| d.remove_temp::<String>(key));
+        if response.lost_focus() && text != value {
+            if let Err(e) = self.edit(|p| p.set_text(id, name, &text)) {
+                self.message = e;
+            }
+        }
+    }
+
+    /// 프로젝트 매개변수의 값 입력과 추가·삭제
+    fn project_parameters(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(category) = self.project.element(id).map(|e| self.project.category_of(e)) else { return };
+        ui.collapsing(tr("Project Parameters", "프로젝트 매개변수"), |ui| {
+            let list: Vec<(String, String)> = self
+                .project
+                .project_params
+                .iter()
+                .filter(|p| p.applies(category))
+                .map(|p| (p.name.clone(), self.project.text_value(id, &p.name).unwrap_or_default().to_string()))
+                .collect();
+            let mut remove = None;
+            for (name, value) in list {
+                ui.horizontal(|ui| {
+                    self.text_field(ui, id, &name, &value);
+                    if ui.small_button("×").on_hover_text(tr("Remove from project", "프로젝트에서 삭제")).clicked() {
+                        remove = Some(name.clone());
+                    }
+                });
+            }
+            if let Some(name) = remove {
+                self.edit(|p| p.remove_project_param(&name));
+            }
+            let key = egui::Id::unique("new project parameter");
+            let (mut name, mut kind, mut all) = ui.data(|d| d.get_temp::<(String, family::ParamKind, bool)>(key)).unwrap_or((
+                String::new(),
+                family::ParamKind::Text,
+                false,
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text(tr("New parameter name", "새 파라미터 이름")).desired_width(120.0));
+                egui::ComboBox::from_id_salt("project param kind").selected_text(kind.label()).show_ui(ui, |ui| {
+                    for k in family::ParamKind::ALL {
+                        ui.selectable_value(&mut kind, k, k.label());
+                    }
+                });
+            });
+            let mut add = false;
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut all, tr("All categories", "모든 분류"));
+                add = ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tr("Add", "추가"))).clicked();
+            });
+            if add {
+                let categories = if all { vec![] } else { vec![category] };
+                match self.edit(|p| p.add_project_param(&name, kind, categories)) {
+                    Ok(()) => name.clear(),
+                    Err(e) => self.message = e,
+                }
+            }
+            ui.data_mut(|d| d.insert_temp(key, (name, kind, all)));
+        });
     }
 
     /// 3D·입면·단면에 뷰 필터 색을 입힌다. 선택한 객체는 선택 색을 유지한다.
@@ -4215,6 +4308,7 @@ impl App {
             self.edit(|p| p.replace_element(e));
             self.instance_parameters(ui, id);
             self.shared_parts(ui, id);
+            self.project_parameters(ui, id);
             self.slope_and_panels(ui, id);
             self.identity_data(ui, id);
             if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {

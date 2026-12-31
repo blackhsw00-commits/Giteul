@@ -185,6 +185,7 @@ impl Family {
             id: 0,
             name: String::new(),
             values: vec![],
+            ..Default::default()
         });
         let mut set = |name: &str, value: f64| match def.values.iter_mut().find(|v| v.0 == name) {
             Some(v) => v.1 = value,
@@ -313,7 +314,7 @@ mod tests {
             p.instance = p.name == "Width";
         }
         f.types[0].name = "Small".into();
-        f.types.push(TypeDef { id: 0, name: "Tall".into(), values: vec![("Height".into(), 300.0)] });
+        f.types.push(TypeDef { id: 0, name: "Tall".into(), values: vec![("Height".into(), 300.0)], ..Default::default() });
         f.ensure_type_ids();
         f
     }

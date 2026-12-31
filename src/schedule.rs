@@ -4,7 +4,7 @@ use crate::i18n::tr;
 use crate::model::*;
 
 pub struct Table {
-    pub headers: Vec<&'static str>,
+    pub headers: Vec<String>,
     pub rows: Vec<(u64, Vec<String>)>,
     pub total: Vec<String>,
 }
@@ -27,7 +27,7 @@ impl Table {
         let line = |cells: &mut dyn Iterator<Item = &str>| cells.map(quote).collect::<Vec<_>>().join(",") + "\r\n";
         // 엑셀에서 한글이 깨지지 않도록 BOM을 붙인다.
         let mut out = String::from("\u{feff}");
-        out += &line(&mut self.headers.iter().copied());
+        out += &line(&mut self.headers.iter().map(String::as_str));
         for (_, r) in &self.rows {
             out += &line(&mut r.iter().map(String::as_str));
         }
@@ -174,7 +174,9 @@ pub fn schedule(p: &Project, category: Category) -> Table {
             }
         })
         .collect();
-    Table { headers, rows, total }
+    let mut table = Table { headers: headers.into_iter().map(str::to_string).collect(), rows, total };
+    crate::params::extend_schedule(p, category, &mut table);
+    table
 }
 
 /// 층별 재료 물량: 벽·바닥·천장·지붕을 유형과 층으로 묶어 면적과 체적을 낸다.
@@ -220,12 +222,12 @@ pub fn materials(p: &Project) -> Table {
     ];
     Table {
         headers: vec![
-            tr("Type", "유형"),
-            tr("Layer", "층"),
-            tr("Function", "기능"),
-            tr("Thickness (mm)", "두께 (mm)"),
-            tr("Area (m²)", "면적 (m²)"),
-            tr("Volume (m³)", "체적 (m³)"),
+            tr("Type", "유형").to_string(),
+            tr("Layer", "층").to_string(),
+            tr("Function", "기능").to_string(),
+            tr("Thickness (mm)", "두께 (mm)").to_string(),
+            tr("Area (m²)", "면적 (m²)").to_string(),
+            tr("Volume (m³)", "체적 (m³)").to_string(),
         ],
         rows,
         total,
@@ -246,7 +248,11 @@ pub fn rooms(p: &Project) -> Table {
         })
         .collect();
     let total = vec![format!("{} {}", tr("Total:", "합계:"), rows.len()), String::new(), format!("{sum:.2}")];
-    Table { headers: vec![tr("Name", "이름"), tr("Level", "레벨"), tr("Area (m²)", "면적 (m²)")], rows, total }
+    Table {
+        headers: vec![tr("Name", "이름").to_string(), tr("Level", "레벨").to_string(), tr("Area (m²)", "면적 (m²)").to_string()],
+        rows,
+        total,
+    }
 }
 
 #[cfg(test)]
@@ -299,8 +305,11 @@ mod tests {
     #[test]
     fn tables_sort_numbers_and_text() {
         let row = |id: u64, a: &str, b: &str| (id, vec![a.to_string(), b.to_string()]);
-        let mut t =
-            Table { headers: vec!["a", "b"], rows: vec![row(1, "b", "900"), row(2, "A", "1000"), row(3, "c", "20")], total: vec![] };
+        let mut t = Table {
+            headers: vec!["a".to_string(), "b".to_string()],
+            rows: vec![row(1, "b", "900"), row(2, "A", "1000"), row(3, "c", "20")],
+            total: vec![],
+        };
         let ids = |t: &Table| t.rows.iter().map(|r| r.0).collect::<Vec<_>>();
         t.sort(1, false);
         assert_eq!(ids(&t), [3, 1, 2]);

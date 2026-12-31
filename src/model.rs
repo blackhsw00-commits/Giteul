@@ -360,6 +360,11 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub instance_values: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>,
     /// 객체 -> 하위 구성요소 경로 -> 객체별 유형과 값
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_params: Vec<crate::params::ProjectParam>,
+    /// 객체의 문자 값: 매개변수 이름 -> 값
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub instance_texts: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub nested_values: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, crate::nested::PartValue>>,
     #[serde(default)]
@@ -1369,6 +1374,8 @@ impl Project {
             families: vec![],
             instance_values: Default::default(),
             nested_values: Default::default(),
+            project_params: Default::default(),
+            instance_texts: Default::default(),
             terrain: None,
             sections: vec![],
             dimensions: vec![],
@@ -2503,7 +2510,9 @@ impl Project {
             None => values.remove(name),
         };
         let def = family.types.iter().find(|d| d.name == type_name);
-        if family.blocks(Some(&family.with_instance(def, &values)))?.is_empty() {
+        let changed = family.with_instance(def, &values);
+        family.check_range(Some(&changed))?;
+        if family.blocks(Some(&changed))?.is_empty() && family.nested.is_empty() {
             return Err(tr("The value leaves no geometry", "이 값으로는 형상이 없어집니다").into());
         }
         if values.is_empty() {
@@ -2773,6 +2782,30 @@ impl Project {
                 .filter_map(|d| was.types.iter().find(|o| o.id == d.id && o.name != d.name).map(|o| (d.name.clone(), o.name.clone())))
                 .collect()
         });
+        // 이름을 바꾼 매개변수: 식별자가 같으면 객체 값의 이름도 바꾼다.
+        let moved: Vec<(String, String)> = old.map_or_else(Vec::new, |i| {
+            let was = &self.families[i].family;
+            family
+                .params
+                .iter()
+                .filter(|p| p.id != 0)
+                .filter_map(|p| was.params.iter().find(|o| o.id == p.id && o.name != p.name).map(|o| (o.name.clone(), p.name.clone())))
+                .collect()
+        });
+        if !moved.is_empty() {
+            let ids: Vec<u64> =
+                self.elements.iter().filter(|e| self.ty(e.type_id).is_some_and(|t| t.source == fid)).map(|e| e.id).collect();
+            for id in ids {
+                for (from, to) in &moved {
+                    if let Some(v) = self.instance_values.get_mut(&id).and_then(|m| m.remove(from)) {
+                        self.instance_values.entry(id).or_default().insert(to.clone(), v);
+                    }
+                    if let Some(v) = self.instance_texts.get_mut(&id).and_then(|m| m.remove(from)) {
+                        self.instance_texts.entry(id).or_default().insert(to.clone(), v);
+                    }
+                }
+            }
+        }
         match old {
             Some(i) => self.families[i].family = family.clone(),
             None => self.families.push(LoadedFamily { id: fid, family: family.clone() }),
@@ -2823,6 +2856,7 @@ impl Project {
         let kept = &self.elements;
         self.instance_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.nested_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
+        self.instance_texts.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.grids.retain(|g| !ids.contains(&g.id));
         self.sections.retain(|s| !ids.contains(&s.id));
         self.dimensions.retain(|d| !ids.contains(&d.id));
@@ -2958,6 +2992,9 @@ impl Project {
             }
             if let Some(values) = self.instance_values.get(&e.id).cloned() {
                 self.instance_values.insert(map[&e.id], values);
+            }
+            if let Some(values) = self.instance_texts.get(&e.id).cloned() {
+                self.instance_texts.insert(map[&e.id], values);
             }
             if let Some(values) = self.nested_values.get(&e.id).cloned() {
                 self.nested_values.insert(map[&e.id], values);

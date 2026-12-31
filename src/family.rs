@@ -2,6 +2,7 @@
 //! Revit처럼 형상의 각 면을 참조 평면에 잠그고, 참조 평면 위치를 치수 레이블(수식)로 정한다.
 //! 좌표: X 폭, Y 깊이(문·창은 벽 두께 방향), Z 높이. 원점은 바닥 중심.
 
+use crate::formula::Dim;
 use crate::i18n::{tr, trf};
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -166,7 +167,7 @@ impl Material {
 }
 
 /// formula가 비어 있으면 value를 그대로 쓴다.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Param {
     pub name: String,
     pub value: f64,
@@ -177,6 +178,22 @@ pub struct Param {
     /// 배치한 객체마다 값을 바꿀 수 있는 매개변수
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instance: bool,
+    /// 이름을 바꿔도 유지되는 식별자
+    #[serde(default, skip_serializing_if = "no_id")]
+    pub id: u64,
+    /// 문자·URL의 기본값
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// 프로젝트에서 바꿀 수 없는 매개변수
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// 표시 그룹
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
@@ -186,10 +203,54 @@ pub enum ParamKind {
     Area,
     Volume,
     Number,
+    Angle,
+    Integer,
+    Text,
+    Boolean,
+    Material,
+    Url,
 }
 
 impl ParamKind {
-    pub const ALL: [ParamKind; 4] = [ParamKind::Length, ParamKind::Area, ParamKind::Volume, ParamKind::Number];
+    pub const ALL: [ParamKind; 10] = [
+        ParamKind::Length,
+        ParamKind::Area,
+        ParamKind::Volume,
+        ParamKind::Angle,
+        ParamKind::Number,
+        ParamKind::Integer,
+        ParamKind::Boolean,
+        ParamKind::Text,
+        ParamKind::Material,
+        ParamKind::Url,
+    ];
+    pub fn is_text(self) -> bool {
+        matches!(self, ParamKind::Text | ParamKind::Url)
+    }
+    pub fn dim(self) -> Dim {
+        match self {
+            ParamKind::Length => Dim(1, 0),
+            ParamKind::Area => Dim(2, 0),
+            ParamKind::Volume => Dim(3, 0),
+            ParamKind::Angle => Dim::ANGLE,
+            _ => Dim::NONE,
+        }
+    }
+    /// 종류에 맞는 값으로 정리한다.
+    pub fn normalize(self, v: f64) -> f64 {
+        match self {
+            ParamKind::Integer => v.round(),
+            ParamKind::Boolean => {
+                if v != 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            ParamKind::Material => v.round().clamp(0.0, (Material::ALL.len() - 1) as f64),
+            _ => v,
+        }
+    }
     fn is_length(&self) -> bool {
         *self == ParamKind::Length
     }
@@ -199,6 +260,12 @@ impl ParamKind {
             ParamKind::Area => tr("Area", "면적"),
             ParamKind::Volume => tr("Volume", "체적"),
             ParamKind::Number => tr("Number", "숫자"),
+            ParamKind::Angle => tr("Angle", "각도"),
+            ParamKind::Integer => tr("Integer", "정수"),
+            ParamKind::Text => tr("Text", "문자"),
+            ParamKind::Boolean => tr("Yes/No", "예/아니오"),
+            ParamKind::Material => tr("Material", "재료"),
+            ParamKind::Url => "URL",
         }
     }
     pub fn unit(self) -> &'static str {
@@ -206,7 +273,8 @@ impl ParamKind {
             ParamKind::Length => "mm",
             ParamKind::Area => "m²",
             ParamKind::Volume => "m³",
-            ParamKind::Number => "",
+            ParamKind::Angle => "°",
+            _ => "",
         }
     }
     /// 저장 값 = 화면 값 x scale
@@ -339,6 +407,12 @@ pub struct Solid {
     pub segments: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<Section>,
+    /// 재료를 정하는 재료 매개변수 이름
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub material_param: String,
+    /// 0이면 숨기는 수식. 비어 있으면 항상 보인다.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub visible: String,
 }
 
 pub fn cylinder() -> Vec<[f64; 2]> {
@@ -360,13 +434,16 @@ fn no_id(v: &u64) -> bool {
     *v == 0
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct TypeDef {
     /// 이름을 바꿔도 배치한 객체가 유형을 잃지 않게 하는 번호. 0이면 아직 없음.
     #[serde(default, skip_serializing_if = "no_id")]
     pub id: u64,
     pub name: String,
     pub values: Vec<(String, f64)>,
+    /// 문자·URL 매개변수의 유형별 값
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -666,96 +743,7 @@ impl Block {
 
 // ---------------------------------------------------------------- 수식
 
-struct Parser<'a> {
-    s: Vec<char>,
-    i: usize,
-    lookup: &'a mut dyn FnMut(&str) -> Result<f64, String>,
-    depth: usize,
-}
-
-impl Parser<'_> {
-    fn peek(&mut self) -> Option<char> {
-        while self.s.get(self.i).is_some_and(|c| c.is_whitespace()) {
-            self.i += 1;
-        }
-        self.s.get(self.i).copied()
-    }
-    fn expr(&mut self) -> Result<f64, String> {
-        let mut v = self.term()?;
-        while let Some(op @ ('+' | '-')) = self.peek() {
-            self.i += 1;
-            let r = self.term()?;
-            v = if op == '+' { v + r } else { v - r };
-        }
-        Ok(v)
-    }
-    fn term(&mut self) -> Result<f64, String> {
-        let mut v = self.factor()?;
-        while let Some(op @ ('*' | '/')) = self.peek() {
-            self.i += 1;
-            let r = self.factor()?;
-            if op == '/' && r == 0.0 {
-                return Err(tr("Division by zero", "0으로 나눌 수 없습니다").into());
-            }
-            v = if op == '*' { v * r } else { v / r };
-        }
-        Ok(v)
-    }
-    fn factor(&mut self) -> Result<f64, String> {
-        self.depth += 1;
-        if self.depth > 100 {
-            return Err(tr("Formula is too complex", "수식이 너무 복잡합니다").into());
-        }
-        let out = match self.peek() {
-            Some('-') => {
-                self.i += 1;
-                Ok(-self.factor()?)
-            }
-            Some('(') => {
-                self.i += 1;
-                let v = self.expr()?;
-                if self.peek() != Some(')') {
-                    return Err(tr("Unclosed parenthesis", "괄호가 닫히지 않았습니다").into());
-                }
-                self.i += 1;
-                Ok(v)
-            }
-            Some(c) if c.is_ascii_digit() || c == '.' => {
-                let start = self.i;
-                while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == '.') {
-                    self.i += 1;
-                }
-                self.s[start..self.i].iter().collect::<String>().parse().map_err(|_| tr("Invalid number", "숫자 형식 오류").to_string())
-            }
-            Some(c) if c.is_alphabetic() || c == '_' => {
-                let start = self.i;
-                while self.s.get(self.i).is_some_and(|c| c.is_alphanumeric() || *c == '_') {
-                    self.i += 1;
-                }
-                let name: String = self.s[start..self.i].iter().collect();
-                (self.lookup)(&name)
-            }
-            _ => Err(tr("Formula error", "수식 오류").into()),
-        };
-        self.depth -= 1;
-        out
-    }
-}
-
-pub fn evaluate(text: &str, lookup: &mut dyn FnMut(&str) -> Result<f64, String>) -> Result<f64, String> {
-    if text.len() > 200 {
-        return Err(tr("Formula is too long", "수식이 너무 깁니다").into());
-    }
-    let mut p = Parser { s: text.chars().collect(), i: 0, lookup, depth: 0 };
-    let v = p.expr()?;
-    if p.peek().is_some() {
-        return Err(tr("Formula error", "수식 오류").into());
-    }
-    if !v.is_finite() || v.abs() > 1e16 {
-        return Err(tr("Value out of range", "값의 범위를 벗어났습니다").into());
-    }
-    Ok(v)
-}
+pub use crate::formula::evaluate;
 
 impl Family {
     /// done에는 계산을 마친 값을 넣어, 서로 여러 번 참조하는 수식도 한 번씩만 계산한다.
@@ -765,11 +753,17 @@ impl Family {
         }
         let p =
             self.params.iter().find(|p| p.name == name).ok_or_else(|| trf!("Parameter '{name}' not found", "파라미터 '{name}' 없음"))?;
-        let v = if p.formula.trim().is_empty() {
+        if p.kind.is_text() && !stack.is_empty() {
+            return Err(trf!("Text parameter '{name}' cannot be used in a formula", "문자 매개변수 '{name}'은 수식에 쓸 수 없습니다"));
+        }
+        let v = if p.kind.is_text() {
+            0.0
+        } else if p.formula.trim().is_empty() {
             ty.and_then(|t| t.values.iter().find(|v| v.0 == name)).map_or(p.value, |v| v.1)
         } else {
-            if stack.iter().any(|n| n == name) {
-                return Err(trf!("Formula of '{name}' refers to itself", "'{name}' 수식이 자기 자신을 참조합니다"));
+            if let Some(start) = stack.iter().position(|n| n == name) {
+                let chain = stack[start..].iter().map(String::as_str).chain([name]).collect::<Vec<_>>().join(" → ");
+                return Err(trf!("Formula of '{name}' refers to itself: {chain}", "'{name}' 수식이 자기 자신을 참조합니다: {chain}"));
             }
             if stack.len() >= 200 {
                 return Err(tr("Formula chain is too long", "수식의 연결이 너무 깁니다").into());
@@ -777,8 +771,9 @@ impl Family {
             stack.push(name.to_string());
             let v = evaluate(&p.formula, &mut |n| self.resolve(n, ty, stack, done));
             stack.pop();
-            v?
+            v.map_err(|e| if stack.is_empty() { format!("{name}: {e}") } else { e })?
         };
+        let v = p.kind.normalize(v);
         done.insert(name.to_string(), v);
         Ok(v)
     }
@@ -792,9 +787,131 @@ impl Family {
         Ok(done)
     }
 
+    /// 매개변수 값으로 수식 하나를 계산한다.
+    pub fn value_of(&self, expr: &str, ty: Option<&TypeDef>) -> Result<f64, String> {
+        let values = self.values(ty)?;
+        evaluate(expr, &mut |n| values.get(n).copied().ok_or_else(|| trf!("Parameter '{n}' not found", "파라미터 '{n}' 없음")))
+    }
+
+    fn solid_material(&self, s: &Solid, ty: Option<&TypeDef>) -> Material {
+        if s.material_param.is_empty() {
+            return s.material;
+        }
+        let value = self.values(ty).ok().and_then(|v| v.get(&s.material_param).copied());
+        value.and_then(|v| Material::ALL.get(v as usize).copied()).unwrap_or(s.material)
+    }
+
+    /// 문자·URL 매개변수의 값
+    pub fn text_of(&self, ty: Option<&TypeDef>, name: &str) -> String {
+        ty.and_then(|t| t.texts.iter().find(|v| v.0 == name))
+            .map(|v| v.1.clone())
+            .or_else(|| self.params.iter().find(|p| p.name == name).map(|p| p.text.clone()))
+            .unwrap_or_default()
+    }
+
+    /// 수식의 단위가 맞는지 확인한다. 이미 저장된 프로젝트의 형상 계산에는 영향을 주지 않는다.
+    pub fn check_units(&self) -> Result<(), String> {
+        let check = |label: &str, expr: &str, want: Option<Dim>| -> Result<(), String> {
+            if expr.trim().is_empty() {
+                return Ok(());
+            }
+            let parsed = crate::formula::parse(expr).map_err(|e| format!("{label}: {e}"))?;
+            let got = crate::formula::dim(&parsed, &mut |n| {
+                self.params
+                    .iter()
+                    .find(|p| p.name == n)
+                    .map(|p| p.kind.dim())
+                    .ok_or_else(|| trf!("Parameter '{n}' not found", "파라미터 '{n}' 없음"))
+            })
+            .map_err(|e| format!("{label}: {e}"))?;
+            match want {
+                Some(want) if got != Dim::NONE && got != want => Err(format!(
+                    "{label}: {}",
+                    trf!("Result is {} but {} is expected", "결과는 {}인데 {}이어야 합니다", got.label(), want.label())
+                )),
+                _ => Ok(()),
+            }
+        };
+        for p in self.params.iter().filter(|p| !p.kind.is_text()) {
+            check(&p.name, &p.formula, Some(p.kind.dim()))?;
+        }
+        for plane in &self.planes {
+            check(&plane.name, &plane.expr, Some(Dim(1, 0)))?;
+        }
+        for s in &self.solids {
+            check(&s.name, &s.visible, None)?;
+        }
+        for n in &self.nested {
+            for expr in [&n.x, &n.y, &n.z] {
+                check(&n.name, expr, Some(Dim(1, 0)))?;
+            }
+            check(&n.name, &n.angle, Some(Dim::ANGLE))?;
+            check(&n.name, &n.visible, None)?;
+            let child = self.child(&n.child);
+            for (param, expr) in &n.links {
+                let want = child.and_then(|c| c.params.iter().find(|p| p.name == *param)).map(|p| p.kind.dim());
+                check(&n.name, expr, want)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 최소·최대 범위를 벗어난 값
+    pub fn check_range(&self, ty: Option<&TypeDef>) -> Result<(), String> {
+        let values = self.values(ty)?;
+        for p in &self.params {
+            let v = values.get(&p.name).copied().unwrap_or(p.value);
+            let scale = p.kind.scale();
+            if p.min.is_some_and(|m| v < m - 1e-9) || p.max.is_some_and(|m| v > m + 1e-9) {
+                let shown = |x: Option<f64>| x.map_or_else(|| "-".to_string(), |x| format!("{}", x / scale));
+                return Err(trf!(
+                    "{}: {} is outside the range {} to {}",
+                    "{}: {} 값이 범위 {}~{}를 벗어났습니다",
+                    p.name,
+                    v / scale,
+                    shown(p.min),
+                    shown(p.max)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 매개변수 이름을 바꾸고 모든 참조를 함께 고친다.
+    pub fn rename_param(&mut self, old: &str, new: &str) -> Result<(), String> {
+        let valid = new.chars().next().is_some_and(|c| c.is_alphabetic()) && new.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !valid || self.params.iter().any(|p| p.name == new) || !self.params.iter().any(|p| p.name == old) {
+            return Err(tr("Invalid or duplicate parameter name", "잘못되었거나 중복된 파라미터 이름입니다").into());
+        }
+        let fix = |text: &mut String| *text = crate::formula::rename(text, old, new);
+        let named = |text: &mut String| {
+            if text == old {
+                *text = new.to_string();
+            }
+        };
+        for p in &mut self.params {
+            fix(&mut p.formula);
+            named(&mut p.name);
+        }
+        self.planes.iter_mut().for_each(|p| fix(&mut p.expr));
+        for s in &mut self.solids {
+            fix(&mut s.visible);
+            named(&mut s.material_param);
+        }
+        for n in &mut self.nested {
+            [&mut n.x, &mut n.y, &mut n.z, &mut n.angle, &mut n.visible].into_iter().for_each(fix);
+            n.links.iter_mut().for_each(|l| fix(&mut l.1));
+        }
+        for t in &mut self.types {
+            t.values.iter_mut().for_each(|v| named(&mut v.0));
+            t.texts.iter_mut().for_each(|v| named(&mut v.0));
+        }
+        Ok(())
+    }
+
     /// 유형 값 위에 객체별 값을 덮어쓴다. 인스턴스 매개변수만 받는다.
     pub fn with_instance(&self, ty: Option<&TypeDef>, values: &std::collections::BTreeMap<String, f64>) -> TypeDef {
-        let mut out = ty.cloned().unwrap_or(TypeDef { id: 0, name: String::new(), values: vec![] });
+        let mut out = ty.cloned().unwrap_or(TypeDef { id: 0, name: String::new(), values: vec![], ..Default::default() });
         for (name, value) in values {
             if !self.is_instance(name) {
                 continue;
@@ -810,7 +927,7 @@ impl Family {
     /// 객체별로 바꿀 수 있는지. 문·창의 폭과 높이는 벽 개구부와 맞아야 하므로 유형 값만 쓴다.
     pub fn is_instance(&self, name: &str) -> bool {
         let opening = self.category.is_opening() && ["Width", "Height", "폭", "높이"].contains(&name);
-        !opening && self.params.iter().any(|p| p.name == name && p.instance && p.formula.trim().is_empty())
+        !opening && self.params.iter().any(|p| p.name == name && p.instance && !p.read_only && p.formula.trim().is_empty())
     }
 
     /// 번호가 없는 유형에 번호를 붙인다.
@@ -819,6 +936,12 @@ impl Family {
             if self.types[i].id == 0 {
                 self.next_id += 1;
                 self.types[i].id = self.next_id;
+            }
+        }
+        for i in 0..self.params.len() {
+            if self.params[i].id == 0 {
+                self.next_id += 1;
+                self.params[i].id = self.next_id;
             }
         }
     }
@@ -856,10 +979,13 @@ impl Family {
         let mut out: Vec<Block> = Vec::new();
         for (index, s) in self.solids.iter().enumerate() {
             let get = |id: u64| pos.get(&id).copied().ok_or_else(|| trf!("{}: reference plane missing", "{}: 참조 평면 없음", s.name));
+            if !s.visible.trim().is_empty() && self.value_of(&s.visible, ty).map_err(|e| format!("{}: {e}", s.name))? == 0.0 {
+                continue;
+            }
             let mut b = Block {
                 min: [0.0; 3],
                 max: [0.0; 3],
-                material: s.material,
+                material: self.solid_material(s, ty),
                 solid: index,
                 chamfer: s.chamfer,
                 segments: s.segments,
@@ -974,6 +1100,8 @@ impl Family {
             chamfer: 0.0,
             segments: 1,
             section: None,
+            material_param: String::new(),
+            visible: String::new(),
         });
     }
 
@@ -1004,7 +1132,14 @@ impl Family {
     }
 
     fn param(&mut self, name: &str, value: f64) {
-        self.params.push(Param { name: name.into(), value, formula: String::new(), kind: ParamKind::Length, instance: false });
+        self.params.push(Param {
+            name: name.into(),
+            value,
+            formula: String::new(),
+            kind: ParamKind::Length,
+            instance: false,
+            ..Default::default()
+        });
     }
 
     /// 분류별 기본 틀
@@ -1031,8 +1166,18 @@ impl Family {
                     f.add_solid(&format!("Leg {}", i + 1), lx, ly, (floor, under), false, Material::Metal);
                 }
                 f.types = vec![
-                    TypeDef { id: 0, name: "1200 x 700".into(), values: vec![("Width".into(), 1200.0), ("Depth".into(), 700.0)] },
-                    TypeDef { id: 0, name: "1800 x 900".into(), values: vec![("Width".into(), 1800.0), ("Depth".into(), 900.0)] },
+                    TypeDef {
+                        id: 0,
+                        name: "1200 x 700".into(),
+                        values: vec![("Width".into(), 1200.0), ("Depth".into(), 700.0)],
+                        ..Default::default()
+                    },
+                    TypeDef {
+                        id: 0,
+                        name: "1800 x 900".into(),
+                        values: vec![("Width".into(), 1800.0), ("Depth".into(), 900.0)],
+                        ..Default::default()
+                    },
                 ];
                 f
             }
@@ -1067,6 +1212,7 @@ impl Family {
                         id: 0,
                         name: format!("{w:.0} x {h:.0}"),
                         values: vec![("Width".into(), *w), ("Height".into(), *h)],
+                        ..Default::default()
                     })
                     .collect();
                 f
@@ -1087,7 +1233,7 @@ impl Family {
                 let y = f.add_symmetric(1, "Depth");
                 let z = (f.add_plane(2, "Floor", "0"), f.add_plane(2, "Top Ref", "Height"));
                 f.add_solid("Body", x, y, z, false, material);
-                f.types = vec![TypeDef { id: 0, name: format!("{width:.0} x {depth:.0} x {height:.0}"), values: vec![] }];
+                f.types = vec![TypeDef { id: 0, name: format!("{width:.0} x {depth:.0} x {height:.0}"), ..Default::default() }];
                 f
             }
         }
@@ -1149,6 +1295,10 @@ impl Family {
                     .into());
                 }
             }
+        }
+        self.check_units()?;
+        for t in &self.types {
+            self.check_range(Some(t))?;
         }
         self.validate_nested()
     }
@@ -1356,7 +1506,7 @@ mod tests {
         let y = f.add_symmetric(1, "Size");
         let z = (f.add_plane(2, "Bottom", "0"), f.add_plane(2, "Top", "100"));
         f.add_solid("Slab", x, y, z, false, Material::Wood);
-        f.types = vec![TypeDef { id: 0, name: "A".into(), values: vec![] }];
+        f.types = vec![TypeDef { id: 0, name: "A".into(), values: vec![], ..Default::default() }];
         (f, x, y, z)
     }
 
@@ -1464,7 +1614,7 @@ mod tests {
     fn formulas_handle_units_cycles_and_errors() {
         let mut f = Family::template(FamilyCategory::Component);
         let mut add = |name: &str, formula: &str, kind| {
-            f.params.push(Param { name: name.into(), value: 0.0, formula: formula.into(), kind, instance: false });
+            f.params.push(Param { name: name.into(), value: 0.0, formula: formula.into(), kind, instance: false, ..Default::default() });
         };
         add("Top", "Width*Depth", ParamKind::Area);
         add("Body", "Top*Height", ParamKind::Volume);
@@ -1472,8 +1622,22 @@ mod tests {
         assert_eq!(v["Top"], 1200.0 * 700.0);
         assert_eq!(v["Body"], 1200.0 * 700.0 * 750.0);
         // 간접 순환, 0으로 나누기, 없는 이름
-        f.params.push(Param { name: "A".into(), value: 0.0, formula: "B+1".into(), kind: ParamKind::Length, instance: false });
-        f.params.push(Param { name: "B".into(), value: 0.0, formula: "A+1".into(), kind: ParamKind::Length, instance: false });
+        f.params.push(Param {
+            name: "A".into(),
+            value: 0.0,
+            formula: "B+1".into(),
+            kind: ParamKind::Length,
+            instance: false,
+            ..Default::default()
+        });
+        f.params.push(Param {
+            name: "B".into(),
+            value: 0.0,
+            formula: "A+1".into(),
+            kind: ParamKind::Length,
+            instance: false,
+            ..Default::default()
+        });
         assert!(f.values(None).unwrap_err().contains("itself") || f.values(None).unwrap_err().contains("자기"));
         f.params.truncate(f.params.len() - 2);
         for bad in ["1/(Width-Width)", "Nothing+1", "(1+2", "1e3"] {
@@ -1489,7 +1653,14 @@ mod tests {
         for i in 0..60 {
             let name = format!("p{i}");
             let formula = format!("({last}+{last})/2");
-            f.params.push(Param { name: name.clone(), value: 0.0, formula, kind: ParamKind::Length, instance: false });
+            f.params.push(Param {
+                name: name.clone(),
+                value: 0.0,
+                formula,
+                kind: ParamKind::Length,
+                instance: false,
+                ..Default::default()
+            });
             last = name;
         }
         assert_eq!(f.values(None).unwrap()["p59"], 1200.0);

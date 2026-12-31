@@ -286,6 +286,7 @@ fn drop_references(p: &mut Project) {
     p.remarks.retain(|id, _| has.contains(id));
     p.instance_values.retain(|id, _| has.contains(id));
     p.nested_values.retain(|id, _| has.contains(id));
+    p.instance_texts.retain(|id, _| has.contains(id));
 }
 
 fn references(r: &mut Report) {

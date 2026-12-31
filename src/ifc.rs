@@ -237,6 +237,19 @@ fn properties(f: &mut File, element: u64, product: usize, project: &Project, ty:
     if ty.thickness > 0.0 {
         ids.push(f.add(format!("IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE({}),$)", real(ty.thickness))));
     }
+    // 패밀리 매개변수와 프로젝트 매개변수
+    let mut extra = project.family_values(element);
+    if let Some(e) = project.element(element) {
+        let category = project.category_of(e);
+        for x in project.project_params.iter().filter(|x| x.applies(category)) {
+            if let Some(v) = project.text_value(element, &x.name) {
+                extra.push((x.name.clone(), v.to_string()));
+            }
+        }
+    }
+    for (name, value) in extra {
+        ids.push(f.add(format!("IFCPROPERTYSINGLEVALUE({},$,IFCTEXT({}),$)", text(&name), text(&value))));
+    }
     // 공정은 IFC의 Status 값으로 쓴다.
     if let Some(phase) = project.phase_of(element) {
         let status = match phase {

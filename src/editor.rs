@@ -230,6 +230,161 @@ fn round_table() -> Family {
     f
 }
 
+/// 종류에 맞는 값 입력 칸. 바뀌면 새 저장 값을 돌려준다.
+pub fn value_field(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, kind: ParamKind, value: f64) -> Option<f64> {
+    match kind {
+        ParamKind::Boolean => {
+            let mut on = value != 0.0;
+            ui.checkbox(&mut on, "").changed().then_some(if on { 1.0 } else { 0.0 })
+        }
+        ParamKind::Material => {
+            let mut chosen = (value as usize).min(Material::ALL.len() - 1);
+            let before = chosen;
+            egui::ComboBox::from_id_salt(salt).width(90.0).selected_text(Material::ALL[chosen].label()).show_ui(ui, |ui| {
+                for (i, m) in Material::ALL.into_iter().enumerate() {
+                    ui.selectable_value(&mut chosen, i, m.label());
+                }
+            });
+            (chosen != before).then_some(chosen as f64)
+        }
+        _ => {
+            let scale = kind.scale();
+            let mut shown = value / scale;
+            let speed = match kind {
+                ParamKind::Area | ParamKind::Volume => 0.05,
+                ParamKind::Integer => 0.1,
+                ParamKind::Angle => 0.5,
+                _ => 5.0,
+            };
+            let limit = if kind == ParamKind::Angle { -360.0..=360.0 } else { 0.0..=100000.0 };
+            let field = egui::DragValue::new(&mut shown).speed(speed).range(limit).update_while_editing(false);
+            ui.add(field).changed().then(|| kind.normalize(shown * scale))
+        }
+    }
+}
+
+/// 매개변수 표: 값, 수식, 종류, 객체별 여부, 순서, 상세 설정
+fn params_editor(ui: &mut egui::Ui, f: &mut Family, current: usize) -> Result<(), String> {
+    let values = f.values(f.types.get(current)).unwrap_or_default();
+    let (mut remove, mut swap, mut rename) = (None, None, None);
+    let mut group = String::new();
+    egui::Grid::new("params").num_columns(6).striped(true).show(ui, |ui| {
+        ui.label(tr("Name", "이름"));
+        ui.label(tr("Value", "값"));
+        ui.label(tr("Formula", "수식"));
+        ui.label(tr("Unit", "단위"));
+        ui.label(tr("Inst.", "객체별"));
+        ui.end_row();
+        for i in 0..f.params.len() {
+            let p = f.params[i].clone();
+            if p.group != group {
+                group = p.group.clone();
+                ui.strong(if group.is_empty() { tr("Other", "기타") } else { &group });
+                ui.end_row();
+            }
+            // 이름은 입력을 마치면 모든 참조와 함께 바꾼다.
+            let id = egui::Id::unique(("param name", i));
+            let mut name = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| p.name.clone());
+            let response = ui.add(egui::TextEdit::singleline(&mut name).desired_width(90.0));
+            if response.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, name));
+            } else {
+                if response.lost_focus() && name != p.name {
+                    rename = Some((p.name.clone(), name.trim().to_string()));
+                }
+                ui.data_mut(|d| d.remove_temp::<String>(id));
+            }
+            let t = f.types.get_mut(current);
+            if p.kind.is_text() {
+                let mut text = match &t {
+                    Some(t) => t.texts.iter().find(|x| x.0 == p.name).map_or_else(|| p.text.clone(), |x| x.1.clone()),
+                    None => p.text.clone(),
+                };
+                if ui.add(egui::TextEdit::singleline(&mut text).desired_width(90.0)).changed() {
+                    match t {
+                        Some(t) => match t.texts.iter_mut().find(|x| x.0 == p.name) {
+                            Some(x) => x.1 = text,
+                            None => t.texts.push((p.name.clone(), text)),
+                        },
+                        None => f.params[i].text = text,
+                    }
+                }
+            } else if p.formula.trim().is_empty() {
+                let shown = values.get(&p.name).copied().unwrap_or(p.value);
+                if let Some(v) = value_field(ui, ("value", i), p.kind, shown) {
+                    match t {
+                        Some(t) => match t.values.iter_mut().find(|x| x.0 == p.name) {
+                            Some(x) => x.1 = v,
+                            None => t.values.push((p.name.clone(), v)),
+                        },
+                        None => f.params[i].value = v,
+                    }
+                }
+            } else {
+                let digits = if p.kind.scale() > 1.0 { 2 } else { 0 };
+                let shown = values.get(&p.name).map(|v| format!("{:.digits$}", v / p.kind.scale()));
+                ui.label(shown.unwrap_or_else(|| tr("Error", "오류").into()));
+            }
+            ui.add_enabled(!p.kind.is_text(), egui::TextEdit::singleline(&mut f.params[i].formula).desired_width(90.0));
+            egui::ComboBox::from_id_salt(("kind", i)).width(56.0).selected_text(p.kind.label()).show_ui(ui, |ui| {
+                for k in ParamKind::ALL {
+                    ui.selectable_value(&mut f.params[i].kind, k, k.label());
+                }
+            });
+            ui.add_enabled(p.formula.trim().is_empty(), egui::Checkbox::without_text(&mut f.params[i].instance));
+            ui.menu_button("…", |ui| {
+                let p = &mut f.params[i];
+                ui.horizontal(|ui| {
+                    ui.label(tr("Group", "그룹"));
+                    ui.text_edit_singleline(&mut p.group);
+                });
+                let scale = p.kind.scale();
+                let start = p.value;
+                for (label, limit) in [(tr("Minimum", "최솟값"), &mut p.min), (tr("Maximum", "최댓값"), &mut p.max)] {
+                    ui.horizontal(|ui| {
+                        let mut on = limit.is_some();
+                        if ui.checkbox(&mut on, label).changed() {
+                            *limit = on.then_some(start);
+                        }
+                        if let Some(v) = limit {
+                            let mut shown = *v / scale;
+                            if ui.add(egui::DragValue::new(&mut shown)).changed() {
+                                *v = shown * scale;
+                            }
+                        }
+                    });
+                }
+                ui.checkbox(&mut p.read_only, tr("Read-only in projects", "프로젝트에서 읽기 전용"));
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Move Up", "위로")).clicked() && i > 0 {
+                        swap = Some((i, i - 1));
+                        ui.close();
+                    }
+                    if ui.button(tr("Move Down", "아래로")).clicked() {
+                        swap = Some((i, i + 1));
+                        ui.close();
+                    }
+                });
+                if ui.button(tr("Delete", "삭제")).clicked() {
+                    remove = Some(i);
+                    ui.close();
+                }
+            });
+            ui.end_row();
+        }
+    });
+    if let Some((a, b)) = swap.filter(|x| x.1 < f.params.len()) {
+        f.params.swap(a, b);
+    }
+    if let Some(i) = remove {
+        f.params.remove(i);
+    }
+    match rename {
+        Some((old, new)) => f.rename_param(&old, &new),
+        None => Ok(()),
+    }
+}
+
 /// 중첩 패밀리의 삽입·배치·매개변수 연결·교체·삭제
 fn nested_editor(ui: &mut egui::Ui, f: &mut Family, current: usize) -> Result<(), String> {
     let pick = || rfd::FileDialog::new().add_filter(tr("Giteul Family", "기틀 패밀리"), &["gfa"]).pick_file();
@@ -562,7 +717,12 @@ impl Editor {
                     }
                 });
             if ui.button(tr("Duplicate", "복제")).clicked() {
-                let mut t = f.types.get(self.current).cloned().unwrap_or(TypeDef { id: 0, name: "Type".into(), values: vec![] });
+                let mut t = f.types.get(self.current).cloned().unwrap_or(TypeDef {
+                    id: 0,
+                    name: "Type".into(),
+                    values: vec![],
+                    ..Default::default()
+                });
                 while f.types.iter().any(|o| o.name == t.name) {
                     t.name += " 2";
                 }
@@ -589,52 +749,8 @@ impl Editor {
 
         ui.separator();
         ui.strong(tr("Parameters (mm)", "파라미터 (mm)"));
-        let values = f.values(f.types.get(self.current)).unwrap_or_default();
-        let mut remove = None;
-        egui::Grid::new("params").num_columns(6).striped(true).show(ui, |ui| {
-            ui.label(tr("Name", "이름"));
-            ui.label(tr("Value", "값"));
-            ui.label(tr("Formula", "수식"));
-            ui.label(tr("Unit", "단위"));
-            ui.label(tr("Inst.", "객체별"));
-            ui.end_row();
-            for i in 0..f.params.len() {
-                let p = f.params[i].clone();
-                ui.label(&p.name);
-                if p.formula.trim().is_empty() {
-                    let scale = p.kind.scale();
-                    let mut shown = values.get(&p.name).copied().unwrap_or(p.value) / scale;
-                    let speed = if scale > 1.0 { 0.05 } else { 5.0 };
-                    if ui.add(egui::DragValue::new(&mut shown).speed(speed).range(0.0..=100000.0).update_while_editing(false)).changed() {
-                        let v = shown * scale;
-                        match f.types.get_mut(self.current) {
-                            Some(t) => match t.values.iter_mut().find(|x| x.0 == p.name) {
-                                Some(x) => x.1 = v,
-                                None => t.values.push((p.name.clone(), v)),
-                            },
-                            None => f.params[i].value = v,
-                        }
-                    }
-                } else {
-                    let digits = if p.kind.scale() > 1.0 { 2 } else { 0 };
-                    let shown = values.get(&p.name).map(|v| format!("{:.digits$}", v / p.kind.scale()));
-                    ui.label(shown.unwrap_or_else(|| tr("Error", "오류").into()));
-                }
-                ui.add(egui::TextEdit::singleline(&mut f.params[i].formula).desired_width(90.0));
-                egui::ComboBox::from_id_salt(("kind", i)).width(56.0).selected_text(p.kind.label()).show_ui(ui, |ui| {
-                    for k in ParamKind::ALL {
-                        ui.selectable_value(&mut f.params[i].kind, k, k.label());
-                    }
-                });
-                ui.add_enabled(p.formula.trim().is_empty(), egui::Checkbox::without_text(&mut f.params[i].instance));
-                if ui.small_button("×").clicked() {
-                    remove = Some(i);
-                }
-                ui.end_row();
-            }
-        });
-        if let Some(i) = remove {
-            f.params.remove(i);
+        if let Err(e) = params_editor(ui, f, self.current) {
+            self.message = e;
         }
         ui.horizontal(|ui| {
             ui.add(
@@ -647,7 +763,14 @@ impl Editor {
                 && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                 && !f.params.iter().any(|p| p.name == name);
             if ui.add_enabled(valid, egui::Button::new(tr("Add", "추가"))).clicked() {
-                f.params.push(Param { name, value: 100.0, formula: String::new(), kind: ParamKind::Length, instance: false });
+                f.params.push(Param {
+                    name,
+                    value: 100.0,
+                    formula: String::new(),
+                    kind: ParamKind::Length,
+                    instance: false,
+                    ..Default::default()
+                });
                 self.new_param.clear();
             }
         });
@@ -709,6 +832,7 @@ impl Editor {
         ui.collapsing(tr("Solids and Voids (faces locked to planes)", "솔리드·보이드 (면을 참조 평면에 잠금)"), |ui| {
             let planes = f.planes.clone();
             let mut delete = None;
+            let material_params: Vec<String> = f.params.iter().filter(|p| p.kind == ParamKind::Material).map(|p| p.name.clone()).collect();
             let lock_planes: Vec<(u64, usize, String)> = f.planes.iter().map(|p| (p.id, p.axis, p.name.clone())).collect();
             for (i, s) in f.solids.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
@@ -802,6 +926,20 @@ impl Editor {
                             }
                         });
                     }
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Material parameter", "재료 매개변수"));
+                        let selected = if s.material_param.is_empty() { "-" } else { &s.material_param };
+                        egui::ComboBox::from_id_salt("material_param").selected_text(selected.to_string()).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut s.material_param, String::new(), "-");
+                            for name in &material_params {
+                                ui.selectable_value(&mut s.material_param, name.clone(), name);
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Visible (0 = hide)", "표시 (0이면 숨김)"));
+                        ui.add(egui::TextEdit::singleline(&mut s.visible).desired_width(150.0));
+                    });
                     for axis in 0..3 {
                         ui.horizontal(|ui| {
                             ui.label(["X", "Y", "Z"][axis]);
