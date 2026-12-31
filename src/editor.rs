@@ -70,7 +70,10 @@ fn draw_points(ui: &egui::Ui, painter: &egui::Painter, points: &[Pos2], key: egu
             painter.circle_stroke(*p, 6.5, Stroke::new(2.0, Color32::WHITE));
         }
         painter.circle_filled(*p, 4.0, if locked.contains(&i) { orange } else { crate::BLUE });
-        painter.text(*p + egui::vec2(7.0, -7.0), Align2::LEFT_BOTTOM, format!("P{i}"), FontId::proportional(11.0), ink);
+        // 오른쪽 끝의 점은 번호를 왼쪽에 적는다.
+        let (offset, align) =
+            if p.x > painter.clip_rect().right() - 28.0 { (-7.0, Align2::RIGHT_BOTTOM) } else { (7.0, Align2::LEFT_BOTTOM) };
+        painter.text(*p + egui::vec2(offset, -7.0), align, format!("P{i}"), FontId::proportional(11.0), ink);
     }
 }
 
