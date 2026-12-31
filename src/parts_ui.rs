@@ -3,12 +3,14 @@
 use crate::model::{Prism, Project, point_in_polygon};
 use crate::nested::under;
 use crate::view::{Camera2D, Camera3D};
-use crate::{App, BLUE, Tool, ViewId, tr, trf};
+use crate::{App, Tool, ViewId, tr, trf};
 use eframe::egui::{self, Color32, PointerButton, Rect, Shape, Stroke};
 use glam::{DVec2, DVec3};
 
 /// 끌어 옮길 때의 간격 (mm)
 const STEP: f64 = 10.0;
+/// 고른 하위 구성요소의 색. 상위 객체의 파란색과 구분한다.
+const ORANGE: Color32 = Color32::from_rgb(255, 159, 10);
 
 impl App {
     /// 고른 하위 구성요소의 (객체, 경로)
@@ -33,6 +35,10 @@ impl App {
         self.part_more.retain(|p| exists(p) && *p != path);
         if !exists(&path) {
             self.part = (!self.part_more.is_empty()).then(|| (id, self.part_more.remove(0)));
+            // 되돌리기 등으로 대상이 사라지면 수정 도구가 상위 객체에 이어서 적용되지 않게 한다.
+            if self.part.is_none() && self.tool != Tool::Select {
+                self.set_tool(Tool::Select);
+            }
         }
     }
 
@@ -82,6 +88,14 @@ impl App {
         prisms.iter().filter(chosen).cloned().collect()
     }
 
+    /// 고른 하위 구성요소의 윤곽. 다른 강조 표시 위에 그린다.
+    pub(crate) fn draw_parts(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D) {
+        for s in self.selected_prisms(&self.project.prisms()) {
+            let points = s.poly.iter().map(|p| cam.to_screen(rect, *p)).collect();
+            painter.add(Shape::closed_line(points, Stroke::new(2.5, ORANGE)));
+        }
+    }
+
     /// 평면에서의 하위 구성요소 선택, 강조, 끌기. 처리했으면 true
     pub(crate) fn plan_parts(
         &mut self,
@@ -101,7 +115,6 @@ impl App {
             }
         };
         let chosen = self.selected_prisms(&self.project.prisms());
-        outline(&chosen, DVec2::ZERO, BLUE);
 
         if let [id] = self.selection[..] {
             if response.drag_started_by(PointerButton::Primary) && self.part.is_some() {
@@ -129,7 +142,7 @@ impl App {
         let Some(start) = self.part_drag else { return false };
         if let Some(now) = latest.map(|p| cam.to_world(rect, p)) {
             let offset = ((now - start.truncate()) / STEP).round() * STEP;
-            outline(&chosen, offset, Color32::from_rgb(255, 159, 10));
+            outline(&chosen, offset, ORANGE);
             if response.drag_stopped() {
                 self.part_drag = None;
                 if offset != DVec2::ZERO {

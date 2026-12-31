@@ -2641,6 +2641,7 @@ impl App {
                 self.draw_revealed(&painter, rect, &cam);
                 let part = self.plan_parts(ui, &painter, rect, &cam, &response);
                 let moving = part || self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
+                self.draw_parts(&painter, rect, &cam);
                 if self.zoom_region {
                     ui.set_cursor_icon(egui::CursorIcon::ZoomIn);
                 }
