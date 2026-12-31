@@ -4200,6 +4200,10 @@ impl App {
         if let Some(category) = self.tool.category() {
             ui.label(trf!("New {}", "새 {}", category.label()));
             let i = category as usize;
+            // 언로드·실행 취소로 없어진 유형이 골라져 있으면 첫 유형으로 바꾼다.
+            if self.project.ty(self.chosen[i]).is_none() {
+                self.chosen[i] = self.project.types_of(category).next().map_or(0, |t| t.id);
+            }
             self.chosen[i] = self.type_properties(ui, category, self.chosen[i]);
             if matches!(self.tool, Tool::Wall | Tool::Floor | Tool::Ceiling | Tool::Roof | Tool::Pad) {
                 let before = self.draw;
