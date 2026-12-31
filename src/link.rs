@@ -346,4 +346,45 @@ pub(crate) mod tests {
         let (lo, hi) = u.bounds(&u.objects[0]).unwrap();
         assert!((lo.x - 5000.0).abs() < 1.0 && (hi.x - 8000.0).abs() < 1.0 && (lo.z - 100.0).abs() < 1e-6, "{lo} {hi}");
     }
+
+    #[test]
+    fn several_links_removal_cleanup_and_damaged_files() {
+        use crate::bcf::TopicView;
+        use crate::model::ViewSettings;
+        let (mut p, level) = host();
+        let source = walls(2);
+        let ifc = crate::ifc::export(&source);
+        for name in ["a.ifc", "b.ifc"] {
+            p.add_link(level, name.into(), String::new(), from_ifc(&ifc).unwrap());
+        }
+        for name in ["a.gtl", "b.gtl"] {
+            p.add_link(level, name.into(), String::new(), from_gtl(&source, p.location, name).unwrap());
+        }
+        assert_eq!((p.underlays.len(), p.problems()), (4, vec![]));
+        let ids: Vec<u64> = p.underlays.iter().flat_map(|u| u.objects.iter().map(|o| o.id)).collect();
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 8);
+        // 같은 GUID가 여러 링크에 있어도 이슈는 지정한 링크의 객체만 가리킨다.
+        let camera = crate::view::Camera3D::new();
+        let view = TopicView::capture(&p, &camera, ViewSettings::default(), &ids[2..3], &[], vec![]);
+        assert_eq!(view.selected(&p), vec![ids[2]]);
+        // 저장 후 다시 열어도 객체별 데이터와 GUID가 유지된다.
+        let file = std::env::temp_dir().join(format!("giteul-links-{}.gtl", std::process::id()));
+        p.save(&file).unwrap();
+        assert_eq!(Project::load(&file).unwrap(), p);
+        // 링크를 지우면 객체가 남지 않고 이슈는 연결 끊김이 된다.
+        let removed = p.underlays.remove(1);
+        assert!(removed.objects.iter().all(|o| p.link_object(o.id).is_none() && !p.has(o.id)));
+        assert_eq!((view.selected(&p), view.broken(&p).len()), (vec![], 1));
+        assert_eq!(p.problems(), Vec::<String>::new());
+        // 손상된 링크 파일은 거절하고 프로젝트는 그대로다.
+        let before = p.clone();
+        for (name, data) in [("bad.gtl", &b"{\"levels\":"[..]), ("bad.ifc", b"\xff\xfe garbage")] {
+            let path = file.with_file_name(format!("giteul-{}-{name}", std::process::id()));
+            std::fs::write(&path, data).unwrap();
+            assert!(read(&path, p.location).is_err(), "{name}");
+            let _ = std::fs::remove_file(path);
+        }
+        assert_eq!(p, before);
+        let _ = std::fs::remove_file(file);
+    }
 }
