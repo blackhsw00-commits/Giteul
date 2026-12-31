@@ -15,15 +15,121 @@ pub enum FamilyCategory {
     Component,
     Door,
     Window,
+    GenericModel,
+    Furniture,
+    StructuralColumn,
+    StructuralFraming,
+    StructuralConnection,
+    LightingFixture,
+    ElectricalEquipment,
+    MechanicalEquipment,
+    PlumbingFixture,
+    PipeAccessory,
+    DuctAccessory,
+    SpecialtyEquipment,
+    Casework,
+    CurtainPanel,
+    Entourage,
+    SiteComponent,
 }
 
 impl FamilyCategory {
-    pub const ALL: [FamilyCategory; 3] = [Self::Component, Self::Door, Self::Window];
+    pub const ALL: [FamilyCategory; 19] = [
+        Self::Component,
+        Self::Door,
+        Self::Window,
+        Self::GenericModel,
+        Self::Furniture,
+        Self::StructuralColumn,
+        Self::StructuralFraming,
+        Self::StructuralConnection,
+        Self::LightingFixture,
+        Self::ElectricalEquipment,
+        Self::MechanicalEquipment,
+        Self::PlumbingFixture,
+        Self::PipeAccessory,
+        Self::DuctAccessory,
+        Self::SpecialtyEquipment,
+        Self::Casework,
+        Self::CurtainPanel,
+        Self::Entourage,
+        Self::SiteComponent,
+    ];
+
+    /// 벽 개구부를 만드는 분류
+    pub fn is_opening(self) -> bool {
+        matches!(self, Self::Door | Self::Window)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Component => tr("Furniture/Generic", "가구·일반"),
             Self::Door => tr("Door", "문"),
             Self::Window => tr("Window", "창"),
+            Self::GenericModel => tr("Generic Model", "일반 모델"),
+            Self::Furniture => tr("Furniture", "가구"),
+            Self::StructuralColumn => tr("Structural Column", "구조 기둥"),
+            Self::StructuralFraming => tr("Structural Framing", "구조 프레임"),
+            Self::StructuralConnection => tr("Structural Connection", "구조 접합부"),
+            Self::LightingFixture => tr("Lighting Fixture", "조명 기구"),
+            Self::ElectricalEquipment => tr("Electrical Equipment", "전기 장비"),
+            Self::MechanicalEquipment => tr("Mechanical Equipment", "기계 장비"),
+            Self::PlumbingFixture => tr("Plumbing Fixture", "위생 기구"),
+            Self::PipeAccessory => tr("Pipe Accessory", "배관 부속"),
+            Self::DuctAccessory => tr("Duct Accessory", "덕트 부속"),
+            Self::SpecialtyEquipment => tr("Specialty Equipment", "특수 장비"),
+            Self::Casework => tr("Casework", "붙박이장"),
+            Self::CurtainPanel => tr("Curtain Panel", "커튼월 패널"),
+            Self::Entourage => tr("Entourage", "점경"),
+            Self::SiteComponent => tr("Site Component", "대지 구성요소"),
+        }
+    }
+
+    /// IFC4 객체와 PredefinedType
+    pub fn ifc(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Component => ("IFCBUILDINGELEMENTPROXY", "NOTDEFINED"),
+            Self::Door => ("IFCDOOR", "DOOR"),
+            Self::Window => ("IFCWINDOW", "WINDOW"),
+            Self::GenericModel => ("IFCBUILDINGELEMENTPROXY", "NOTDEFINED"),
+            Self::Furniture => ("IFCFURNITURE", "NOTDEFINED"),
+            Self::StructuralColumn => ("IFCCOLUMN", "COLUMN"),
+            Self::StructuralFraming => ("IFCBEAM", "BEAM"),
+            Self::StructuralConnection => ("IFCDISCRETEACCESSORY", "NOTDEFINED"),
+            Self::LightingFixture => ("IFCLIGHTFIXTURE", "NOTDEFINED"),
+            Self::ElectricalEquipment => ("IFCELECTRICDISTRIBUTIONBOARD", "NOTDEFINED"),
+            Self::MechanicalEquipment => ("IFCUNITARYEQUIPMENT", "NOTDEFINED"),
+            Self::PlumbingFixture => ("IFCSANITARYTERMINAL", "NOTDEFINED"),
+            Self::PipeAccessory => ("IFCVALVE", "NOTDEFINED"),
+            Self::DuctAccessory => ("IFCDAMPER", "NOTDEFINED"),
+            Self::SpecialtyEquipment => ("IFCBUILDINGELEMENTPROXY", "NOTDEFINED"),
+            Self::Casework => ("IFCFURNITURE", "NOTDEFINED"),
+            Self::CurtainPanel => ("IFCPLATE", "CURTAIN_PANEL"),
+            Self::Entourage => ("IFCBUILDINGELEMENTPROXY", "NOTDEFINED"),
+            Self::SiteComponent => ("IFCGEOGRAPHICELEMENT", "NOTDEFINED"),
+        }
+    }
+
+    /// 상자 하나로 시작하는 분류의 틀: (이름, 폭, 깊이, 높이, 재료, 추가 매개변수)
+    fn box_template(self) -> (&'static str, f64, f64, f64, Material, &'static [(&'static str, f64)]) {
+        match self {
+            Self::Component | Self::Door | Self::Window => ("Block", 500.0, 500.0, 500.0, Material::White, &[]),
+            Self::GenericModel => ("Block", 500.0, 500.0, 500.0, Material::White, &[]),
+            Self::Furniture => ("Cabinet", 800.0, 450.0, 750.0, Material::Wood, &[]),
+            Self::StructuralColumn => ("Steel Column", 300.0, 300.0, 3000.0, Material::Concrete, &[]),
+            Self::StructuralFraming => ("Framing", 3000.0, 200.0, 400.0, Material::Metal, &[]),
+            Self::StructuralConnection => ("Plate Connection", 200.0, 200.0, 20.0, Material::Metal, &[]),
+            Self::LightingFixture => ("Luminaire", 600.0, 600.0, 80.0, Material::White, &[("Wattage", 40.0)]),
+            Self::ElectricalEquipment => ("Panelboard", 600.0, 200.0, 900.0, Material::Metal, &[("Voltage", 220.0)]),
+            Self::MechanicalEquipment => ("Unit", 1200.0, 800.0, 1000.0, Material::Metal, &[]),
+            Self::PlumbingFixture => ("Basin", 600.0, 450.0, 200.0, Material::White, &[]),
+            Self::PipeAccessory => ("Valve", 200.0, 100.0, 150.0, Material::Metal, &[]),
+            Self::DuctAccessory => ("Damper", 400.0, 200.0, 300.0, Material::Metal, &[]),
+            Self::SpecialtyEquipment => ("Equipment", 800.0, 600.0, 1200.0, Material::Metal, &[]),
+            Self::Casework => ("Base Cabinet", 900.0, 600.0, 850.0, Material::Wood, &[]),
+            Self::CurtainPanel => ("Panel", 1500.0, 30.0, 3000.0, Material::Glass, &[]),
+            Self::Entourage => ("Figure", 500.0, 300.0, 1700.0, Material::White, &[]),
+            Self::SiteComponent => ("Bollard", 200.0, 200.0, 900.0, Material::Concrete, &[]),
         }
     }
 }
@@ -690,7 +796,7 @@ impl Family {
 
     /// 객체별로 바꿀 수 있는지. 문·창의 폭과 높이는 벽 개구부와 맞아야 하므로 유형 값만 쓴다.
     pub fn is_instance(&self, name: &str) -> bool {
-        let opening = self.category != FamilyCategory::Component && ["Width", "Height", "폭", "높이"].contains(&name);
+        let opening = self.category.is_opening() && ["Width", "Height", "폭", "높이"].contains(&name);
         !opening && self.params.iter().any(|p| p.name == name && p.instance && p.formula.trim().is_empty())
     }
 
@@ -947,6 +1053,25 @@ impl Family {
                     .collect();
                 f
             }
+            _ => {
+                let (name, width, depth, height, material, extra) = category.box_template();
+                let mut f = Self::empty(name, category);
+                for (n, v) in [("Width", width), ("Depth", depth), ("Height", height)] {
+                    f.param(n, v);
+                }
+                for &(n, v) in extra {
+                    f.param(n, v);
+                    if let Some(p) = f.params.last_mut() {
+                        p.kind = ParamKind::Number;
+                    }
+                }
+                let x = f.add_symmetric(0, "Width");
+                let y = f.add_symmetric(1, "Depth");
+                let z = (f.add_plane(2, "Floor", "0"), f.add_plane(2, "Top Ref", "Height"));
+                f.add_solid("Body", x, y, z, false, material);
+                f.types = vec![TypeDef { id: 0, name: format!("{width:.0} x {depth:.0} x {height:.0}"), values: vec![] }];
+                f
+            }
         }
     }
 
@@ -996,7 +1121,7 @@ impl Family {
             if self.blocks(Some(t))?.is_empty() {
                 return Err(trf!("{}: no geometry", "{}: 형상이 없습니다", t.name));
             }
-            if self.category != FamilyCategory::Component {
+            if self.category.is_opening() {
                 let v = self.values(Some(t))?;
                 if ![["Width", "폭"], ["Height", "높이"]].iter().all(|n| n.iter().any(|n| v.get(*n).is_some_and(|x| *x >= 10.0))) {
                     return Err(tr(
@@ -1419,5 +1544,26 @@ mod tests {
         assert_eq!(f, start);
         history.redo(&mut f);
         assert_eq!(f, end);
+    }
+
+    #[test]
+    fn every_category_has_a_valid_template_that_loads() {
+        let mut p = crate::model::Project::new();
+        for c in FamilyCategory::ALL {
+            let mut f = Family::template(c);
+            f.ensure_type_ids();
+            f.validate().unwrap();
+            let t = p.load_family(&f).unwrap();
+            assert_eq!(p.family_category(t), Some(c));
+        }
+        assert_eq!(p.families.len(), FamilyCategory::ALL.len());
+        let level = p.levels[0].id;
+        let column = p.types.iter().find(|t| p.family_category(t.id) == Some(FamilyCategory::StructuralColumn)).map(|t| t.id).unwrap();
+        p.add(column, crate::model::Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
+        let ifc = crate::ifc::export(&p);
+        assert!(ifc.contains("IFCCOLUMN(") && ifc.contains(".COLUMN."));
+        let table = crate::schedule::schedule(&p, crate::model::Category::Component);
+        assert_eq!(table.rows[0].1[1], FamilyCategory::StructuralColumn.label());
+        assert!(table.rows.iter().all(|r| r.1.len() == table.headers.len()));
     }
 }

@@ -1819,6 +1819,12 @@ impl Project {
     pub fn element_mut(&mut self, id: u64) -> Option<&mut Element> {
         self.elements.iter_mut().find(|e| e.id == id)
     }
+    /// 유형이 로드한 패밀리의 것이면 그 패밀리 분류
+    pub fn family_category(&self, type_id: u64) -> Option<FamilyCategory> {
+        let source = self.ty(type_id)?.source;
+        self.families.iter().find(|f| f.id == source).map(|f| f.family.category)
+    }
+
     pub fn types_of(&self, c: Category) -> impl Iterator<Item = &FamilyType> {
         self.types.iter().filter(move |t| t.category == c)
     }
@@ -2681,9 +2687,10 @@ impl Project {
 
     fn apply_family(&mut self, family: &Family) -> Result<u64, String> {
         let category = match family.category {
-            FamilyCategory::Component => Category::Component,
             FamilyCategory::Door => Category::Door,
             FamilyCategory::Window => Category::Window,
+            // 그 밖의 분류는 배치하는 구성요소다. 세부 분류는 패밀리에서 읽는다.
+            _ => Category::Component,
         };
         let old = self.families.iter().position(|f| f.family.name == family.name);
         if let Some(i) = old {

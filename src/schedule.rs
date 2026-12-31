@@ -59,6 +59,10 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         Stair => vec![tr("Risers", "챌판 수"), tr("Riser (mm)", "챌판 높이 (mm)"), tr("Tread (mm)", "디딤판 (mm)")],
     });
     headers.extend([tr("Mark", "마크"), tr("Comments", "주석")]);
+    // 구성요소는 패밀리 분류를 함께 보인다.
+    if category == Component {
+        headers.insert(1, tr("Family Category", "패밀리 분류"));
+    }
     // 공정을 쓰는 프로젝트만 공정 열을 둔다.
     if !p.phasing.is_empty() {
         headers.push(tr("Phase", "공정"));
@@ -76,6 +80,9 @@ pub fn schedule(p: &Project, category: Category) -> Table {
     for e in p.elements.iter().filter(|e| p.category_of(e) == category && p.schedule_phase.shows(p.phase_of(e.id))) {
         let Some(t) = p.ty(e.type_id) else { continue };
         let mut row = vec![format!("{} : {}", t.family, t.name)];
+        if category == Component {
+            row.push(p.family_category(e.type_id).map_or(tr("Built-in", "내장"), |c| c.label()).to_string());
+        }
         let mut add = |row: &mut Vec<String>, v: f64| {
             sums[row.len()] += v;
             row.push(format!("{v:.2}"));

@@ -4508,8 +4508,18 @@ impl App {
                 if sort {
                     types.sort_by_key(|t| (t.family.to_lowercase(), t.name.to_lowercase()));
                 }
+                // 구성요소는 패밀리 분류별로 묶어 보인다.
+                let group = |id: u64| self.project.family_category(id).map_or("", |f| f.label());
+                if c == Category::Component {
+                    types.sort_by_key(|t| group(t.id));
+                }
                 egui::CollapsingHeader::new(c.label()).open(open).show(ui, |ui| {
+                    let mut last = "";
                     for t in types {
+                        if c == Category::Component && group(t.id) != last {
+                            last = group(t.id);
+                            ui.weak(last);
+                        }
                         if let Some((_, text)) = renaming_type.as_mut().filter(|r| r.0 == t.id) {
                             let response = ui.text_edit_singleline(text);
                             if response.lost_focus() {

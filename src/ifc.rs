@@ -126,7 +126,8 @@ pub fn parse_mapping(source: &str) -> Result<Vec<Mapping>, String> {
 /// 매핑에서 쓸 수 없는 항목: 내보내지 않는 IFC 클래스와 어디에도 없는 원본 매개변수.
 pub fn unknown_entries(project: &Project, source: &str) -> Result<Vec<String>, String> {
     const BUILT_IN: [&str; 7] = ["Mark", "Comments", "Type Name", "Family", "Thickness", "Width", "Height"];
-    let classes: Vec<&str> = Category::ALL.iter().filter_map(|c| class(*c)).collect();
+    let families = crate::family::FamilyCategory::ALL.map(|c| c.ifc().0);
+    let classes: Vec<&str> = Category::ALL.iter().filter_map(|c| class(*c)).chain(families).collect();
     let mut out = Vec::new();
     for m in parse_mapping(source)? {
         for c in m.classes.iter().filter(|c| !classes.contains(&c.as_str())) {
@@ -337,6 +338,9 @@ pub fn export(project: &Project) -> String {
     for e in &project.elements {
         let (Some(items), Some(ty)) = (solids.get(&e.id), project.ty(e.type_id)) else { continue };
         let Some(name) = class(ty.category) else { continue };
+        // 로드한 패밀리는 패밀리 분류의 IFC 객체로 쓴다.
+        let family = project.family_category(e.type_id).filter(|c| *c != crate::family::FamilyCategory::Component);
+        let name = family.map_or(name, |c| c.ifc().0);
         let level = match &e.kind {
             Kind::Wall { base, .. } => Some(*base),
             Kind::Opening { host, .. } => project.element(*host).and_then(|h| match h.kind {
@@ -359,7 +363,10 @@ pub fn export(project: &Project) -> String {
         // 문·창은 높이·폭 속성이 더 있다.
         let tail = match ty.category {
             Category::Door | Category::Window => format!(",{},{},$,$,$", real(ty.height), real(ty.width)),
-            _ => ",$".to_string(),
+            _ => match family.map(|c| c.ifc().1) {
+                Some(kind) if kind != "NOTDEFINED" => format!(",.{kind}."),
+                _ => ",$".to_string(),
+            },
         };
         let id = f.add(format!("{name}({head}{tail})"));
         properties(&mut f, e.id, id, project, ty);
