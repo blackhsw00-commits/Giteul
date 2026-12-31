@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn bad_files_are_rejected_and_unknown_fields_survive() {
-        let folder = std::env::temp_dir().join(format!("giteul-bad-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("giteul-unknown-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         for (name, text) in [("a", ""), ("b", "{"), ("c", "[1,2]"), ("d", "{\"format\":\"other\"}")] {
             let path = folder.join(format!("{name}.gfa"));
