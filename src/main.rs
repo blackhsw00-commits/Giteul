@@ -2522,6 +2522,7 @@ impl App {
             }
         }
 
+        self.plan_changes(&painter, rect, &cam, level, elevation);
         self.annotations(&painter, rect, &cam, level);
 
         // ---- 입력 처리
@@ -3157,8 +3158,9 @@ impl App {
         if view == ViewId::ThreeD {
             self.issues.view_rect = Some(crop);
         }
+        // 삭제된 객체와 바뀌기 전 위치는 입면·단면에도 선으로 그린다.
+        self.compare.overlay(ui, crop, &cam);
         if !flat {
-            self.compare.overlay(ui, crop, &cam);
             self.redline_overlay(ui, crop, &response);
         }
         match settings.section_box {

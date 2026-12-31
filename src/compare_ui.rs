@@ -2,11 +2,12 @@
 
 use crate::compare::{self, Change, Kind, Match, Source};
 use crate::i18n::{tr, trf};
+use crate::ifc_import;
 use crate::ifc_import::{Object, feature_edges};
-use crate::model::{Location, Project};
-use crate::view::{Camera3D, Paint};
+use crate::model::{Category, Location, Project, triangulate};
+use crate::view::{Camera2D, Camera3D, Paint};
 use crate::{App, ViewId};
-use eframe::egui::{self, Color32, Rect, Stroke};
+use eframe::egui::{self, Color32, Rect, Shape, Stroke};
 use glam::{DMat2, DVec2, DVec3};
 use std::collections::HashMap;
 use std::path::Path;
@@ -49,7 +50,29 @@ impl Panel {
         (!found.changes.is_empty()).then(|| Paint { colors: found.colors.clone(), dim: true })
     }
 
-    /// 3D 화면 위에 삭제된 객체와 바뀌기 전 위치를 선으로 그린다.
+    /// 평면에 삭제된 객체와 바뀌기 전 위치를 그린다. 높이 z0~z1에 걸친 것만.
+    pub fn plan_overlay(&self, painter: &egui::Painter, at: impl Fn(DVec2) -> egui::Pos2, z0: f64, z1: f64) {
+        let Some(found) = self.found.as_ref().filter(|_| self.open) else { return };
+        for (i, color, edges) in &found.edges {
+            if self.filter.is_some_and(|k| !found.changes[*i].kinds.contains(&k)) {
+                continue;
+            }
+            let zs = edges.iter().flatten().map(|p| p.z);
+            if !(zs.clone().fold(f64::MAX, f64::min) < z1 && zs.fold(f64::MIN, f64::max) > z0) {
+                continue;
+            }
+            let width = if self.selected == Some(*i) { 3.0 } else { 1.5 };
+            for [a, b] in edges {
+                let (a, b) = (a.truncate(), b.truncate());
+                // 수직 모서리는 평면에서 점이 된다.
+                if a.distance_squared(b) > 1.0 {
+                    painter.line_segment([at(a), at(b)], Stroke::new(width, *color));
+                }
+            }
+        }
+    }
+
+    /// 3D·입면·단면 위에 삭제된 객체와 바뀌기 전 위치를 선으로 그린다.
     pub fn overlay(&self, ui: &egui::Ui, rect: Rect, camera: &Camera3D) {
         let Some(found) = self.found.as_ref().filter(|_| self.open) else { return };
         let painter = ui.painter_at(rect);
@@ -67,7 +90,7 @@ impl Panel {
     }
 }
 
-fn color32(c: [f32; 3]) -> Color32 {
+pub(crate) fn color32(c: [f32; 3]) -> Color32 {
     Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
 }
 
@@ -173,6 +196,40 @@ fn run(panel: &Panel, project: &Project) -> Result<Found, String> {
 }
 
 impl App {
+    /// 평면의 객체에 3D와 같은 색(간섭, 비교, 이슈)을 입힌다.
+    pub(crate) fn plan_changes(&self, painter: &egui::Painter, rect: Rect, camera: &Camera2D, level: u64, elevation: f64) {
+        let at = |p: DVec2| camera.to_screen(rect, p);
+        let (z0, z1) = (elevation + 1.0, elevation + self.cut);
+        if let Some(paint) = self.clash.paint().or_else(|| self.compare.paint()).or_else(|| self.issue_paint()) {
+            let tint = |c: [f32; 3]| (color32(c), color32(c).gamma_multiply(0.3));
+            for prism in self.project.prisms() {
+                let Some(&c) = paint.colors.get(&prism.owner) else { continue };
+                // 이 층의 바닥은 윗면이 레벨 높이에 있다.
+                let floor = (prism.z1 - elevation).abs() <= 1.0 && prism.category == Category::Floor;
+                if self.hidden.contains(&prism.owner) || !(floor || (prism.z1 > z0 && prism.z0 < z1)) {
+                    continue;
+                }
+                let (line, fill) = tint(c);
+                for t in triangulate(&prism.poly) {
+                    painter.add(Shape::convex_polygon(t.map(at).to_vec(), fill, Stroke::NONE));
+                }
+                let n = prism.poly.len();
+                for i in (0..n).filter(|i| prism.draws_edge(*i)) {
+                    painter.line_segment([at(prism.poly[i]), at(prism.poly[(i + 1) % n])], Stroke::new(2.5, line));
+                }
+            }
+            for u in self.project.underlays.iter().filter(|u| u.level == level) {
+                for o in u.objects.iter().filter(|o| !o.hidden) {
+                    let Some(&c) = paint.colors.get(&o.id) else { continue };
+                    for [a, b] in ifc_import::plan_lines(u.triangles(o)) {
+                        painter.line_segment([at(a), at(b)], Stroke::new(2.5, color32(c)));
+                    }
+                }
+            }
+        }
+        self.compare.plan_overlay(painter, at, z0 - 2.0, z1);
+    }
+
     fn compare_now(&mut self) {
         self.compare.selected = None;
         let live = self.compare.new.is_none() || matches!(self.compare.old, Some((_, Input::Link(_))));
