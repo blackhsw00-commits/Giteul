@@ -100,7 +100,8 @@ impl App {
 
     /// 고른 하위 구성요소의 윤곽. 다른 강조 표시 위에 그린다.
     pub(crate) fn draw_parts(&self, painter: &egui::Painter, rect: Rect, cam: &Camera2D) {
-        for s in self.selected_prisms(&self.project.prisms()) {
+        // 숨긴 구성요소는 선택 중이어도 그리지 않는다.
+        for s in self.selected_prisms(&self.project.view_prisms()) {
             let points = s.poly.iter().map(|p| cam.to_screen(rect, *p)).collect();
             painter.add(Shape::closed_line(points, Stroke::new(2.5, ORANGE)));
         }

@@ -131,6 +131,11 @@ impl App {
             }
         });
         match &self.settings.library {
+            // 지워졌거나 잘못 고른 폴더는 빈 목록과 구분해 알린다.
+            Some(folder) if !folder.is_dir() => ui.colored_label(
+                egui::Color32::from_rgb(255, 130, 110),
+                crate::trf!("Folder not found: {}", "폴더가 없습니다: {}", folder.display()),
+            ),
             Some(folder) => ui.label(folder.display().to_string()),
             None => ui.label(tr("Choose a library folder", "라이브러리 폴더를 선택하십시오")),
         };
