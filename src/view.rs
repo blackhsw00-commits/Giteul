@@ -476,10 +476,13 @@ pub fn build_scene(
         let first_line = scene.lines.len();
         let selected = selection.contains(&s.owner);
         let marked = paint.and_then(|f| f.colors.get(&s.owner).copied());
+        let phased = settings.phase.tint(project.phase_of(s.owner)).map(|c| c.map(|v| f32::from(v) / 255.0));
         let base = if let Some(color) = marked {
             color
         } else if selected {
             [0.31, 0.65, 1.0]
+        } else if let Some(color) = phased {
+            color
         } else {
             s.material.map_or_else(|| painted.get(&s.owner).copied().unwrap_or(base_color(s.category)), |m| m.color())
         };

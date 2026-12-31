@@ -414,6 +414,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub unjoined: std::collections::BTreeSet<(u64, u8)>,
     /// 요소의 마크·주석
+    /// 요소의 공정. 없으면 신축
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub phasing: std::collections::BTreeMap<u64, crate::phase::Phase>,
     #[serde(default)]
     pub remarks: std::collections::BTreeMap<u64, Remark>,
     #[serde(default)]
@@ -794,11 +797,21 @@ pub struct ViewSettings {
     pub section_box: Option<[DVec3; 2]>,
     /// 이 뷰에서만 끈 분류 (commands::CATEGORIES 순번의 비트)
     pub hidden: u32,
+    /// 이 뷰의 공정 필터
+    pub phase: crate::phase::PhaseFilter,
 }
 
 impl Default for ViewSettings {
     fn default() -> Self {
-        Self { style: Style::Shaded, shadows: false, azimuth: 150.0, altitude: 40.0, section_box: None, hidden: 0 }
+        Self {
+            style: Style::Shaded,
+            shadows: false,
+            azimuth: 150.0,
+            altitude: 40.0,
+            section_box: None,
+            hidden: 0,
+            phase: Default::default(),
+        }
     }
 }
 
@@ -1337,6 +1350,7 @@ impl Project {
             template_links: Default::default(),
             remarks: Default::default(),
             hidden_categories: vec![],
+            phasing: Default::default(),
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);

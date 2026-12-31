@@ -31,6 +31,7 @@ mod link;
 mod link_ui;
 mod model;
 mod modify;
+mod phase;
 mod quality;
 mod quality_ui;
 mod render;
@@ -136,6 +137,17 @@ fn system_line() -> String {
 fn write_failure(message: String) {
     let text = build_report(&[system_line()], &[Check { name: tr("Run", "실행"), result: Err(message) }]);
     let _ = write_report(&output_dir(), &text);
+}
+
+/// 뷰의 공정 필터 선택
+fn phase_choice(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, phase: &mut phase::PhaseFilter) -> bool {
+    let old = *phase;
+    egui::ComboBox::from_id_salt(salt).selected_text(phase.label()).show_ui(ui, |ui| {
+        for f in phase::PhaseFilter::ALL {
+            ui.selectable_value(phase, f, f.label());
+        }
+    });
+    *phase != old
 }
 
 /// 탐색기에서 순서를 바꾸려고 끄는 뷰의 키
@@ -2281,7 +2293,9 @@ impl App {
         // 이 뷰의 분류별 선 색상·두께
         let graphics = self.project.graphics_of(&format!("plan{level}-{variant}"));
         let pen = |id: u64| self.project.element(id).map(|e| graphics.line(self.project.category_of(e)));
-        let color = |id: u64| match pen(id).and_then(|p| p.color) {
+        let phase_filter = self.project.view_settings.get(&format!("plan{level}-{variant}")).map_or_else(Default::default, |v| v.phase);
+        let phased = |id: u64| phase::PhaseFilter::tint(phase_filter, self.project.phase_of(id));
+        let color = |id: u64| match phased(id).or(pen(id).and_then(|p| p.color)) {
             _ if selected(id) => BLUE,
             Some([r, g, b]) => Color32::from_rgb(r, g, b),
             None => crate::theme::ink(),
@@ -3237,6 +3251,7 @@ impl App {
                     ui.selectable_value(&mut s.style, style, name(style));
                 }
             });
+            phase_choice(ui, ("phase", key), &mut s.phase);
             if !flat {
                 self.view_directions(ui);
             }
@@ -3696,6 +3711,29 @@ impl App {
         }
     }
 
+    /// 선택한 객체의 공정을 한 번에 바꾼다.
+    fn phase_property(&mut self, ui: &mut egui::Ui) {
+        let ids: Vec<u64> = self.selection.iter().copied().filter(|id| self.project.element(*id).is_some()).collect();
+        let Some(&first) = ids.first() else { return };
+        let current = self.project.phase_of(first);
+        let mixed = ids.iter().any(|&id| self.project.phase_of(id) != current);
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            ui.label(tr("Phase", "공정"));
+            let text = if mixed { tr("Varies", "여러 값") } else { phase::label(current) };
+            egui::ComboBox::from_id_salt("element phase").selected_text(text).show_ui(ui, |ui| {
+                for p in [None, Some(phase::Phase::Existing), Some(phase::Phase::Demolished)] {
+                    if ui.selectable_label(!mixed && current == p, phase::label(p)).clicked() {
+                        chosen = Some(p);
+                    }
+                }
+            });
+        });
+        if let Some(p) = chosen {
+            self.edit(|project| project.set_phase(&ids, p));
+        }
+    }
+
     fn properties(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr("Properties", "특성"));
         if self.tool == Tool::Sculpt {
@@ -3851,6 +3889,7 @@ impl App {
             }
             return;
         }
+        self.phase_property(ui);
         if let [id] = self.selection[..] {
             if self.project.link_object(id).is_some() {
                 self.link_properties(ui, id);
@@ -4207,6 +4246,14 @@ impl App {
             ui.add(crate::theme::length(&mut view.cut).range(0.0..=100000.0).speed(10.0).update_while_editing(false));
         });
         ui.checkbox(&mut view.color_fill, tr("Color fill rooms", "룸 색 채우기"));
+        let key = format!("plan{level}-{variant}");
+        let mut settings = self.project.view_settings.get(&key).copied().unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(tr("Phase filter", "공정 필터"));
+            if phase_choice(ui, ("plan phase", &key), &mut settings.phase) {
+                self.edit(|p| p.view_settings.insert(key.clone(), settings));
+            }
+        });
         let mut cropped = view.crop.is_some();
         if ui.checkbox(&mut cropped, tr("Crop Region", "자르기 영역")).changed() {
             view.crop = cropped.then(|| {

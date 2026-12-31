@@ -86,7 +86,9 @@ impl App {
     /// 분류 가시성을 임시 숨김 목록에 반영한다. 직접 숨긴 것은 건드리지 않는다.
     pub(crate) fn sync_visibility(&mut self) {
         let mut wanted = self.project.invisible();
-        let off = self.view_key().and_then(|k| self.project.view_settings.get(&k)).map_or(0, |v| v.hidden);
+        let view = self.view_key().and_then(|k| self.project.view_settings.get(&k)).copied().unwrap_or_default();
+        let off = view.hidden;
+        wanted.extend(self.project.hidden_by_phase(view.phase));
         if off != 0 {
             wanted.extend(self.project.elements.iter().filter(|e| category_off(off, self.project.category_of(e))).map(|e| e.id));
         }
