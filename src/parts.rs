@@ -267,6 +267,10 @@ mod tests {
         p.prisms().into_iter().filter(|s| s.owner == id && s.nest.as_deref() == path).flat_map(|s| s.poly).collect()
     }
 
+    fn bottom(p: &Project, id: u64, path: &str) -> f64 {
+        p.prisms().into_iter().filter(|s| s.owner == id && s.nest.as_deref() == Some(path)).map(|s| s.z0).fold(f64::MAX, f64::min)
+    }
+
     fn close(a: DVec2, b: DVec2) -> bool {
         a.distance(b) < 0.1
     }
@@ -283,10 +287,11 @@ mod tests {
         assert!(close(start.origin, v(1000.0, 2500.0)), "{start:?}");
         assert!(close(center(&points(&p, id, Some(&path))), start.origin));
         let before = p.clone();
+        let low = bottom(&p, id, &path);
         let mut history: History<Project> = Default::default();
         history.run(&mut p, |p| p.move_parts(id, std::slice::from_ref(&path), v(100.0, -200.0), 50.0).unwrap());
         let moved = p.part_pose(id, &path).unwrap();
-        assert!(close(moved.origin, v(1100.0, 2300.0)) && (moved.z - start.z - 50.0).abs() < 1e-9);
+        assert!(close(moved.origin, v(1100.0, 2300.0)) && (bottom(&p, id, &path) - low - 50.0).abs() < 1e-9);
         history.run(&mut p, |p| p.rotate_parts(id, std::slice::from_ref(&path), v(1000.0, 2000.0), 0.5).unwrap());
         let turned = p.part_pose(id, &path).unwrap();
         assert!(close(turned.origin, v(1000.0, 2000.0) + DVec2::from_angle(0.5).rotate(v(100.0, 300.0))));

@@ -32,6 +32,8 @@ pub enum Constraint {
     Edge(usize, usize, String),
     /// 두 점을 지나는 기준선(뒤의 두 점)에서 점까지의 거리
     LineDistance(usize, usize, usize, String),
+    /// 선분 a-b가 가로축과 이루는 각도 (도). 경로의 구간 방향을 정한다.
+    Direction(usize, usize, String),
 }
 
 impl Constraint {
@@ -51,6 +53,7 @@ impl Constraint {
             Constraint::Perpendicular(..) => tr("Perpendicular", "직각"),
             Constraint::Edge(..) => tr("From edge", "변에서 거리"),
             Constraint::LineDistance(..) => tr("Point to line", "점과 선 거리"),
+            Constraint::Direction(..) => tr("Segment angle", "구간 각도"),
         }
     }
 
@@ -62,7 +65,10 @@ impl Constraint {
     pub fn points_mut(&mut self) -> Vec<&mut usize> {
         match self {
             Constraint::Horizontal(a, b) | Constraint::Vertical(a, b) | Constraint::Coincident(a, b) => vec![a, b],
-            Constraint::Distance(a, b, _) | Constraint::Radius(a, b, _) | Constraint::Symmetric(a, b, _) => vec![a, b],
+            Constraint::Distance(a, b, _)
+            | Constraint::Radius(a, b, _)
+            | Constraint::Symmetric(a, b, _)
+            | Constraint::Direction(a, b, _) => vec![a, b],
             Constraint::Angle(a, b, c, _) | Constraint::Midpoint(a, b, c) | Constraint::LineDistance(a, b, c, _) => vec![a, b, c],
             Constraint::Equal(a, b, c, d) | Constraint::Parallel(a, b, c, d) | Constraint::Perpendicular(a, b, c, d) => vec![a, b, c, d],
             Constraint::Offset(a, _, _) | Constraint::Edge(a, _, _) => vec![a],
@@ -88,7 +94,8 @@ impl Constraint {
             | Constraint::Angle(_, _, _, v)
             | Constraint::Offset(_, _, v)
             | Constraint::Edge(_, _, v)
-            | Constraint::LineDistance(_, _, _, v) => Some(v),
+            | Constraint::LineDistance(_, _, _, v)
+            | Constraint::Direction(_, _, v) => Some(v),
             _ => None,
         }
     }
@@ -137,6 +144,12 @@ impl Equation<'_> {
             Constraint::Offset(a, axis, _) => {
                 let axis = axis.min(1);
                 out.push(p[a][axis] - size[axis] / 2.0 - self.value);
+            }
+            Constraint::Direction(a, b, _) => {
+                let (sin, cos) = self.value.to_radians().sin_cos();
+                let u = sub(a, b);
+                let turn = (cos * u[1] - sin * u[0]).atan2(cos * u[0] + sin * u[1]);
+                out.push(turn * len(a, b).max(1.0));
             }
         }
     }
@@ -334,6 +347,126 @@ pub fn solve(
     })
 }
 
+/// 구속 문제의 종류
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum IssueKind {
+    /// 이 형상에 적용할 수 없음 (없는 점, 잘못된 수식)
+    Invalid,
+    /// 같은 구속이 이미 있음
+    Duplicate,
+    /// 다른 구속과 모순
+    Conflict,
+    /// 다른 구속으로 이미 정해짐 (과다 구속)
+    Redundant,
+    /// 혼자서도 만족할 수 없음
+    Unsolvable,
+}
+
+impl IssueKind {
+    /// 형상을 만들 수 없게 하는 문제인지
+    pub fn is_error(self) -> bool {
+        matches!(self, IssueKind::Invalid | IssueKind::Conflict | IssueKind::Unsolvable)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Issue {
+    pub index: usize,
+    pub kind: IssueKind,
+    /// 함께 원인이 되는 구속 번호
+    pub with: Vec<usize>,
+    pub message: String,
+}
+
+/// 두 구속이 같은 것인지
+fn same(a: &Constraint, b: &Constraint) -> bool {
+    use Constraint::*;
+    match (a, b) {
+        (Horizontal(a, b), Horizontal(c, d)) | (Vertical(a, b), Vertical(c, d)) | (Coincident(a, b), Coincident(c, d)) => {
+            (a, b) == (c, d) || (a, b) == (d, c)
+        }
+        (Distance(a, b, v), Distance(c, d, w)) | (Radius(a, b, v), Radius(c, d, w)) => ((a, b) == (c, d) || (a, b) == (d, c)) && v == w,
+        _ => a == b,
+    }
+}
+
+/// 문제가 되는 구속을 하나씩 가려낸다. 모두 만족하고 중복이 없으면 빈 목록.
+pub fn diagnose(
+    profile: &[[f64; 2]],
+    size: [f64; 2],
+    fixed: &[(usize, usize)],
+    constraints: &[Constraint],
+    value: &mut dyn FnMut(&str) -> Result<f64, String>,
+) -> Vec<Issue> {
+    if constraints.is_empty() || constraints.len() > 60 {
+        return match solve(profile, size, fixed, constraints, value) {
+            Err(message) => vec![Issue { index: 0, kind: IssueKind::Conflict, with: vec![], message }],
+            Ok(_) => vec![],
+        };
+    }
+    if solve(profile, size, fixed, constraints, value).is_ok_and(|s| s.redundant.is_empty()) {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    let mut active: Vec<usize> = Vec::new();
+    let pick = |list: &[usize]| -> Vec<Constraint> { list.iter().map(|&i| constraints[i].clone()).collect() };
+    let numbers = |list: &[usize]| list.iter().map(|i| format!("#{}", i + 1)).collect::<Vec<_>>().join(", ");
+    for (i, c) in constraints.iter().enumerate() {
+        let mut issue = |kind, with: Vec<usize>, message: String| out.push(Issue { index: i, kind, with, message });
+        let mut copy = c.clone();
+        let expression = copy.expr().map(|e| value(e));
+        if c.points().iter().any(|&p| p >= profile.len()) || c.degenerate() {
+            issue(IssueKind::Invalid, vec![], tr("Cannot apply: invalid points", "적용할 수 없음: 점 번호 오류").into());
+            continue;
+        }
+        if let Some(Err(e)) = expression {
+            issue(IssueKind::Invalid, vec![], trf!("Cannot apply: {e}", "적용할 수 없음: {e}"));
+            continue;
+        }
+        if let Some(&j) = active.iter().find(|&&j| same(c, &constraints[j])) {
+            let n = j + 1;
+            issue(IssueKind::Duplicate, vec![j], trf!("Duplicate of #{n}", "#{n}과 중복"));
+            continue;
+        }
+        let mut next = active.clone();
+        next.push(i);
+        match solve(profile, size, fixed, &pick(&next), value) {
+            Ok(solved) => {
+                if solved.redundant.contains(&(next.len() - 1)) {
+                    issue(
+                        IssueKind::Redundant,
+                        vec![],
+                        tr("Over-constrained: already fixed by others", "과다 구속: 이미 정해진 값").into(),
+                    );
+                }
+                active = next;
+            }
+            Err(e) => {
+                if solve(profile, size, fixed, &pick(&[i]), value).is_err() {
+                    issue(IssueKind::Unsolvable, vec![], trf!("Cannot be satisfied: {e}", "만족할 수 없음: {e}"));
+                    continue;
+                }
+                let with: Vec<usize> = active
+                    .iter()
+                    .copied()
+                    .filter(|&j| {
+                        let rest: Vec<usize> = next.iter().copied().filter(|&k| k != j).collect();
+                        solve(profile, size, fixed, &pick(&rest), value).is_ok()
+                    })
+                    .collect();
+                let message = if with.is_empty() {
+                    tr("Conflicts with the constraints above", "위의 구속들과 충돌").into()
+                } else {
+                    let list = numbers(&with);
+                    trf!("Conflicts with {list}", "{list}과(와) 충돌")
+                };
+                issue(IssueKind::Conflict, with, message);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +504,29 @@ mod tests {
         let error = run(&QUAD, &[Distance(0, 1, "600".into()), Distance(0, 1, "500".into())]).unwrap_err();
         assert!(error.contains('#'), "{error}");
         assert!(run(&QUAD, &[Distance(0, 9, "1".into())]).is_err());
+    }
+
+    #[test]
+    fn diagnosis_points_at_the_offending_constraint() {
+        use Constraint::*;
+        let check = |c: &[Constraint]| diagnose(&QUAD, [1000.0, 800.0], &[], c, &mut |e| e.parse().map_err(|_| "bad".to_string()));
+        assert!(check(&[Horizontal(0, 1), Distance(0, 1, "600".into())]).is_empty());
+        let found = check(&[Distance(0, 1, "600".into()), Horizontal(0, 1), Distance(1, 0, "600".into())]);
+        assert_eq!((found[0].index, found[0].kind, found[0].with.clone()), (2, IssueKind::Duplicate, vec![0]));
+        let found = check(&[Horizontal(0, 1), Distance(0, 1, "600".into()), Distance(0, 1, "500".into())]);
+        assert_eq!((found.len(), found[0].index, found[0].kind, found[0].with.clone()), (1, 2, IssueKind::Conflict, vec![1]));
+        let found = check(&[Distance(0, 7, "1".into()), Distance(0, 1, "x".into())]);
+        assert!(found.iter().all(|i| i.kind == IssueKind::Invalid) && found.len() == 2);
+        let found = check(&[Horizontal(0, 1), Horizontal(2, 3), Parallel(0, 1, 2, 3)]);
+        assert_eq!((found[0].index, found[0].kind), (2, IssueKind::Redundant));
+    }
+
+    #[test]
+    fn a_segment_angle_turns_the_segment() {
+        let s = run(&QUAD, &[Constraint::Direction(0, 1, "30".into())]).unwrap();
+        let mm: Vec<[f64; 2]> = s.profile.iter().map(|p| [p[0] * 1000.0, p[1] * 800.0]).collect();
+        let angle = (mm[1][1] - mm[0][1]).atan2(mm[1][0] - mm[0][0]).to_degrees();
+        assert!((angle - 30.0).abs() < 0.01, "{angle}");
     }
 
     #[test]
@@ -471,6 +627,97 @@ mod tests {
         let block = f.blocks(f.types.first()).unwrap().remove(0);
         let x = block.section.unwrap().profile[1][0];
         assert!((x * 0.1 * width - width * 0.05).abs() < 0.1, "{x}");
+    }
+
+    #[test]
+    fn top_profile_constraints_shape_only_the_top() {
+        use crate::family::{Family, FamilyCategory, Section};
+        use Constraint::*;
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        f.ensure_type_ids();
+        let width = f.values(f.types.first()).unwrap()["Width"];
+        let mut section = Section::blend();
+        section.top_constraints = vec![Distance(0, 1, "Width / 4".into())];
+        f.solids[0].section = Some(section);
+        f.validate().unwrap();
+        let block = f.blocks(f.types.first()).unwrap().remove(0).section.unwrap();
+        assert!(((block.top[1][0] - block.top[0][0]).abs() * width - width / 4.0).abs() < 0.5);
+        assert_eq!(block.profile, Section::blend().profile);
+        // 윗면이 없으면 적용할 수 없다.
+        f.solids[0].section.as_mut().unwrap().top.clear();
+        assert!(f.validate().is_err());
+        // 점을 끼우면 윗면 구속의 번호도 옮긴다.
+        let mut s = Section::blend();
+        s.top_constraints = vec![Horizontal(1, 2)];
+        s.insert_point(1, [0.5, 0.0]);
+        assert_eq!(s.top_constraints, vec![Horizontal(2, 3)]);
+    }
+
+    #[test]
+    fn sweep_paths_accept_distance_angle_and_plane_links() {
+        use crate::family::{Family, FamilyCategory, Section};
+        use Constraint::*;
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        f.ensure_type_ids();
+        let values = f.values(f.types.first()).unwrap();
+        let (w, d) = (values["Width"], values["Depth"]);
+        let mut section = Section::horizontal_sweep();
+        section.path_constraints = vec![Distance(0, 1, "Width / 2".into()), Horizontal(0, 1), Direction(1, 2, "90".into())];
+        f.solids[0].section = Some(section);
+        f.validate().unwrap();
+        let path = f.blocks(f.types.first()).unwrap().remove(0).section.unwrap().path;
+        assert!((((path[1][0] - path[0][0]) * w).abs() - w / 2.0).abs() < 0.5, "{path:?}");
+        assert!(((path[2][0] - path[1][0]) * w).abs() < 0.5 && (path[2][1] - path[1][1]) * d > 0.0);
+        // 수직 스윕 경로
+        let mut section = Section::sweep();
+        section.path_constraints = vec![Distance(1, 2, "100".into()), Horizontal(1, 2)];
+        section.path = vec![[0.0, 0.0], [0.2, 0.0], [0.3, 0.1]];
+        f.solids[0].section = Some(section.clone());
+        let path = f.blocks(f.types.first()).unwrap().remove(0).section.unwrap().path;
+        assert!((((path[2][0] - path[1][0]) * w).abs() - 100.0).abs() < 0.5 && ((path[2][1] - path[1][1]) * d).abs() < 0.5, "{path:?}");
+        // 경로 점을 참조 평면에 연결하면 평면을 따라간다.
+        let plane = f.add_plane(0, "Rail", "150");
+        let mut section = Section::horizontal_sweep();
+        section.path_locks = vec![(1, 0, plane)];
+        f.solids[0].section = Some(section);
+        let at = |f: &Family| {
+            let b = f.blocks(f.types.first()).unwrap().remove(0);
+            b.min[0] + (b.max[0] - b.min[0]) * b.section.unwrap().path[1][0]
+        };
+        assert!((at(&f) - 150.0).abs() < 0.1);
+        f.planes.iter_mut().find(|p| p.id == plane).unwrap().expr = "200".into();
+        assert!((at(&f) - 200.0).abs() < 0.1);
+        // 방향을 뒤집어도 같은 점이 연결된다.
+        let section = f.solids[0].section.as_mut().unwrap();
+        section.reverse_path();
+        assert_eq!(section.path_locks, vec![(1, 0, plane)]);
+    }
+
+    #[test]
+    fn a_conflict_keeps_stored_points_and_names_the_cause() {
+        use crate::family::{Family, FamilyCategory, Section};
+        use Constraint::*;
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        f.ensure_type_ids();
+        f.solids[0].section = Some(Section::horizontal_sweep());
+        let good = f.clone();
+        let section = f.solids[0].section.as_mut().unwrap();
+        section.path_constraints = vec![Distance(0, 1, "300".into()), Distance(0, 1, "400".into())];
+        assert!(f.validate().is_err());
+        assert_eq!(f.solids[0].section.as_ref().unwrap().path, Section::horizontal_sweep().path);
+        let issues = f.issues(&f.solids[0], f.types.first());
+        assert_eq!((issues[2][0].index, issues[2][0].with.clone()), (1, vec![0]));
+        assert!(issues[0].is_empty() && issues[1].is_empty());
+        // 원인 구속을 지우면 형상이 다시 만들어진다.
+        f.solids[0].section.as_mut().unwrap().path_constraints.clear();
+        assert_eq!(f, good);
+        f.validate().unwrap();
+        // 저장 후 다시 읽어도 새 항목이 유지되고, 없는 예전 파일은 기본값이다.
+        f.solids[0].section.as_mut().unwrap().path_constraints = vec![Vertical(1, 2)];
+        let text = serde_json::to_string(&f).unwrap();
+        assert_eq!(serde_json::from_str::<Family>(&text).unwrap(), f);
+        let old: Section = serde_json::from_str(r#"{"profile":[[0,0],[1,0],[1,1]]}"#).unwrap();
+        assert!(old.top_constraints.is_empty() && old.path_constraints.is_empty() && old.path_locks.is_empty());
     }
 
     #[test]

@@ -256,7 +256,7 @@ fn shape_tools(ui: &mut egui::Ui, s: &mut Section) {
             }
         }
         if s.path.len() > 1 && ui.button(tr("Reverse Path", "경로 방향 반전")).clicked() {
-            s.path.reverse();
+            s.reverse_path();
         }
         if s.path.len() > 1 {
             ui.add(egui::DragValue::new(&mut s.turn).range(-360.0..=360.0).prefix(tr("Angle ", "각도 ")).suffix("°"));
@@ -264,8 +264,25 @@ fn shape_tools(ui: &mut egui::Ui, s: &mut Section) {
     });
 }
 
+/// 구속을 거는 대상
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    /// 닫힌 단면
+    Profile,
+    /// 열린 경로. true면 평면 경로(수평 스윕), false면 높이별 이동량
+    Path(bool),
+}
+
 /// 점 구속 목록: 추가, 점 번호와 값 수정, 삭제. 캔버스에서 고른 점이 있으면 그 점으로 추가한다.
-fn constraint_list(ui: &mut egui::Ui, list: &mut Vec<crate::constraint::Constraint>, count: usize, key: egui::Id) {
+/// issues는 문제가 있는 구속이며 그 자리에 원인을 보인다.
+fn constraint_list(
+    ui: &mut egui::Ui,
+    list: &mut Vec<crate::constraint::Constraint>,
+    count: usize,
+    key: egui::Id,
+    target: Target,
+    issues: &[crate::constraint::Issue],
+) {
     use crate::constraint::Constraint as C;
     let last = count.saturating_sub(1);
     let picked = picked_points(ui, key);
@@ -287,7 +304,19 @@ fn constraint_list(ui: &mut egui::Ui, list: &mut Vec<crate::constraint::Constrai
             C::Offset(0, 0, "0".into()),
             C::Edge(0, 0, value()),
             C::LineDistance(0, 1.min(last), 2.min(last), value()),
+            C::Direction(0, 1.min(last), "0".into()),
         ] {
+            let fits = match target {
+                Target::Profile => true,
+                // 열린 경로에 맞지 않는 구속은 빼고, 상자 기준 치수는 평면 경로에만 둔다.
+                Target::Path(plan) => !matches!(c, C::Radius(..) | C::Symmetric(..)) && (plan || !matches!(c, C::Offset(..) | C::Edge(..))),
+            };
+            if !fits {
+                continue;
+            }
+            if let (Target::Path(_), C::Angle(a, b, c, _)) = (target, &mut c) {
+                (*a, *b, *c) = (0, 1.min(last), 2.min(last));
+            }
             if ui.button(c.label()).clicked() {
                 let mut slots = c.points_mut();
                 if picked.len() >= slots.len() {
@@ -301,8 +330,11 @@ fn constraint_list(ui: &mut egui::Ui, list: &mut Vec<crate::constraint::Constrai
     let mut remove = None;
     let mut hint = Vec::new();
     for (i, c) in list.iter_mut().enumerate() {
+        let issue = issues.iter().find(|x| x.index == i);
+        let color = issue.map(|x| if x.kind.is_error() { Color32::from_rgb(255, 130, 110) } else { Color32::from_rgb(255, 200, 90) });
         let row = ui.horizontal_wrapped(|ui| {
-            ui.label(format!("#{} {}", i + 1, c.label()));
+            let title = egui::RichText::new(format!("#{} {}", i + 1, c.label()));
+            ui.label(color.map_or(title.clone(), |color| title.color(color)));
             for point in c.points_mut() {
                 ui.add(egui::DragValue::new(point).range(0..=last).speed(0.05).prefix("P"));
             }
@@ -321,6 +353,21 @@ fn constraint_list(ui: &mut egui::Ui, list: &mut Vec<crate::constraint::Constrai
         if ui.rect_contains_pointer(row.response.rect) {
             hint = c.points();
         }
+        if let (Some(issue), Some(color)) = (issue, color) {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(color, &issue.message);
+                // 원인이 되는 점을 캔버스에서 고른다.
+                if ui.small_button(tr("Show points", "점 보기")).clicked() {
+                    let mut points = c.points();
+                    points.sort_unstable();
+                    points.dedup();
+                    ui.data_mut(|d| d.insert_temp(key, points));
+                }
+            });
+        }
+    }
+    if issues.iter().any(|x| x.index >= list.len()) {
+        ui.colored_label(Color32::from_rgb(255, 130, 110), &issues[0].message);
     }
     ui.data_mut(|d| d.insert_temp(key.with("hint"), hint));
     if let Some(i) = remove {
@@ -328,7 +375,28 @@ fn constraint_list(ui: &mut egui::Ui, list: &mut Vec<crate::constraint::Constrai
     }
 }
 
-fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, String)]) {
+/// 점의 두 축을 참조 평면에 연결하는 선택 상자
+fn plane_locks(ui: &mut egui::Ui, salt: &str, point: usize, locks: &mut Vec<(usize, usize, u64)>, planes: &[(u64, usize, String)]) {
+    ui.horizontal(|ui| {
+        for (axis, label) in [(0, "X"), (1, "Y")] {
+            let current = locks.iter().find(|l| (l.0, l.1) == (point, axis)).map(|l| l.2);
+            let name = current.and_then(|id| planes.iter().find(|p| p.0 == id)).map_or_else(|| "-".to_string(), |p| p.2.clone());
+            let mut chosen = current;
+            egui::ComboBox::from_id_salt((salt, point, axis)).width(80.0).selected_text(format!("{label}: {name}")).show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, tr("Free", "구속 없음"));
+                for p in planes.iter().filter(|p| p.1 == axis) {
+                    ui.selectable_value(&mut chosen, Some(p.0), &p.2);
+                }
+            });
+            if chosen != current {
+                locks.retain(|l| (l.0, l.1) != (point, axis));
+                locks.extend(chosen.map(|plane| (point, axis, plane)));
+            }
+        }
+    });
+}
+
+fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, String)], issues: &[Vec<crate::constraint::Issue>; 3]) {
     if s.horizontal {
         ui.horizontal(|ui| {
             ui.label(tr("Profile width (X %)", "단면 폭 (X %)"));
@@ -358,32 +426,12 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
             ui.data_mut(|d| d.remove_temp::<Vec<usize>>(key));
         }
         let count = s.profile.len();
-        constraint_list(ui, &mut s.constraints, count, key);
+        constraint_list(ui, &mut s.constraints, count, key, Target::Profile, &issues[0]);
         for i in 0..s.profile.len() {
             percent_row(ui, &mut s.profile[i], 0.0..=100.0);
-            if s.horizontal {
-                continue;
+            if !s.horizontal {
+                plane_locks(ui, "lock", i, &mut s.locks, planes);
             }
-            ui.horizontal(|ui| {
-                for (axis, label) in [(0, "X"), (1, "Y")] {
-                    let current = s.locks.iter().find(|l| (l.0, l.1) == (i, axis)).map(|l| l.2);
-                    let name = current.and_then(|id| planes.iter().find(|p| p.0 == id)).map_or_else(|| "-".to_string(), |p| p.2.clone());
-                    let mut chosen = current;
-                    egui::ComboBox::from_id_salt(("lock", i, axis)).width(80.0).selected_text(format!("{label}: {name}")).show_ui(
-                        ui,
-                        |ui| {
-                            ui.selectable_value(&mut chosen, None, tr("Free", "구속 없음"));
-                            for p in planes.iter().filter(|p| p.1 == axis) {
-                                ui.selectable_value(&mut chosen, Some(p.0), &p.2);
-                            }
-                        },
-                    );
-                    if chosen != current {
-                        s.locks.retain(|l| (l.0, l.1) != (i, axis));
-                        s.locks.extend(chosen.map(|plane| (i, axis, plane)));
-                    }
-                }
-            });
         }
         ui.horizontal(|ui| {
             if ui.button(tr("Add point", "점 추가")).clicked() {
@@ -399,10 +447,18 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
     if !s.top.is_empty() {
         ui.collapsing(tr("Top profile (X %, Y %)", "윗면 단면 (X %, Y %)"), |ui| {
             point_canvas(ui, &mut s.top, true, (0.0, 1.0), false, egui::Id::unique("top points"));
+            let count = s.top.len();
+            constraint_list(ui, &mut s.top_constraints, count, egui::Id::unique("top points"), Target::Profile, &issues[1]);
             for point in &mut s.top {
                 percent_row(ui, point, 0.0..=100.0);
             }
         });
+    } else if ui
+        .button(tr("Use a separate top profile", "윗면 단면 따로 만들기"))
+        .on_hover_text(tr("Edit and constrain the top face", "윗면을 따로 수정하고 구속합니다"))
+        .clicked()
+    {
+        s.top = s.profile.clone();
     }
     if !s.path.is_empty() {
         let title = if s.horizontal {
@@ -412,9 +468,17 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
         };
         ui.collapsing(title, |ui| {
             let range = if s.horizontal { (0.0, 1.0) } else { (-1.0, 1.0) };
-            point_canvas(ui, &mut s.path, false, range, true, egui::Id::unique("path points"));
-            for point in &mut s.path {
-                percent_row(ui, point, -500.0..=500.0);
+            let key = egui::Id::unique("path points");
+            match point_canvas(ui, &mut s.path, false, range, true, key) {
+                Some(PointEdit::Inserted(at)) => s.path_inserted(at),
+                Some(PointEdit::Removed(at)) => s.path_removed(at),
+                None => {}
+            }
+            let count = s.path.len();
+            constraint_list(ui, &mut s.path_constraints, count, key, Target::Path(s.horizontal), &issues[2]);
+            for i in 0..s.path.len() {
+                percent_row(ui, &mut s.path[i], -500.0..=500.0);
+                plane_locks(ui, "path lock", i, &mut s.path_locks, planes);
             }
             ui.horizontal(|ui| {
                 if ui.button(tr("Add point", "점 추가")).clicked() {
@@ -422,6 +486,7 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
                 }
                 if s.path.len() > 2 && ui.button(tr("Remove point", "점 삭제")).clicked() {
                     s.path.pop();
+                    s.path_removed(s.path.len());
                 }
             });
         });
@@ -759,6 +824,10 @@ pub struct Editor {
     selected: std::collections::BTreeSet<usize>,
     /// 마지막으로 만들 수 있었던 미리보기. 입력이 잘못되면 이 형상을 보인다.
     last_good: Option<Project>,
+    /// 마지막으로 검증을 통과한 상태. 오류가 나면 여기로 되돌릴 수 있다.
+    valid: Option<Family>,
+    /// 솔리드별 구속 진단 (계산한 패밀리, 유형 번호, 결과)
+    diagnosis: Option<(Family, usize, Vec<[Vec<crate::constraint::Issue>; 3]>)>,
     message: String,
 }
 
@@ -779,6 +848,8 @@ impl Editor {
             view: 0,
             selected: Default::default(),
             last_good: None,
+            valid: None,
+            diagnosis: None,
             message: String::new(),
         }
     }
@@ -922,6 +993,10 @@ impl Editor {
         self.current = self.current.min(self.family.types.len().saturating_sub(1));
 
         let error = self.family.validate().err();
+        if error.is_none() && self.valid.as_ref() != Some(&self.family) {
+            self.valid = Some(self.family.clone());
+        }
+        let mut restore = false;
         let warnings = self.family.warnings(self.family.types.get(self.current));
         egui::Panel::bottom("family_status")
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 4)))
@@ -931,6 +1006,12 @@ impl Editor {
                         Some(e) => ui.colored_label(Color32::from_rgb(255, 130, 110), e),
                         None => ui.label(format!("{}{}", self.family.name, if self.dirty() { " *" } else { "" })),
                     };
+                    if error.is_some()
+                        && self.valid.is_some()
+                        && ui.button(tr("Restore last valid", "마지막 정상 상태로 되돌리기")).clicked()
+                    {
+                        restore = true;
+                    }
                     for w in &warnings {
                         ui.separator();
                         ui.colored_label(Color32::from_rgb(255, 200, 90), w);
@@ -941,6 +1022,9 @@ impl Editor {
                     }
                 });
             });
+        if let Some(valid) = self.valid.clone().filter(|_| restore) {
+            self.history.run(&mut self.family, |old| *old = valid);
+        }
         egui::Panel::left("family_side")
             .default_size(450.0)
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(16)))
@@ -955,6 +1039,17 @@ impl Editor {
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(8)))
             .show(ui, |ui| self.views(ui));
         outcome
+    }
+
+    /// 솔리드별 구속 문제. 패밀리가 바뀔 때만 다시 계산한다.
+    fn issues(&mut self, f: &Family) -> Vec<[Vec<crate::constraint::Issue>; 3]> {
+        if let Some((_, _, found)) = self.diagnosis.as_ref().filter(|d| d.0 == *f && d.1 == self.current) {
+            return found.clone();
+        }
+        let ty = f.types.get(self.current);
+        let found: Vec<_> = f.solids.iter().map(|s| f.issues(s, ty)).collect();
+        self.diagnosis = Some((f.clone(), self.current, found.clone()));
+        found
     }
 
     fn side(&mut self, ui: &mut egui::Ui, f: &mut Family) {
@@ -1145,6 +1240,7 @@ impl Editor {
             let mut delete = None;
             let material_params: Vec<String> = f.params.iter().filter(|p| p.kind == ParamKind::Material).map(|p| p.name.clone()).collect();
             let lock_planes: Vec<(u64, usize, String)> = f.planes.iter().map(|p| (p.id, p.axis, p.name.clone())).collect();
+            let issues = self.issues(f);
             for (i, s) in f.solids.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal(|ui| {
@@ -1216,7 +1312,7 @@ impl Editor {
                             });
                         });
                         if let Some(section) = &mut s.section {
-                            section_editor(ui, section, &lock_planes);
+                            section_editor(ui, section, &lock_planes, &issues[i]);
                             shape_tools(ui, section);
                         }
                         if !s.profile.is_empty() {
@@ -1228,7 +1324,7 @@ impl Editor {
                                     None => {}
                                 }
                                 let count = s.profile.len();
-                                constraint_list(ui, &mut s.constraints, count, key);
+                                constraint_list(ui, &mut s.constraints, count, key, Target::Profile, &issues[i][0]);
                                 for point in &mut s.profile {
                                     ui.horizontal(|ui| {
                                         for v in point.iter_mut() {

@@ -319,6 +319,15 @@ pub struct Section {
     /// 단면 점 사이의 기하 구속. 수직 형상에만 적용한다.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<crate::constraint::Constraint>,
+    /// 윗면 단면 점의 구속
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top_constraints: Vec<crate::constraint::Constraint>,
+    /// 경로 점의 구속 (점 번호는 path의 번호)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub path_constraints: Vec<crate::constraint::Constraint>,
+    /// 경로 점을 참조 평면에 연결: (점 번호, 0=X 1=Y, 평면 id)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub path_locks: Vec<(usize, usize, u64)>,
     /// 단면을 상자 중심에서 돌리는 각도 (도). 점 좌표와 구속은 돌리기 전 값이다.
     #[serde(skip_serializing_if = "is_zero")]
     pub turn: f64,
@@ -382,6 +391,33 @@ impl Section {
             l.0 += 1;
         }
         crate::constraint::point_inserted(&mut self.constraints, at);
+        crate::constraint::point_inserted(&mut self.top_constraints, at);
+    }
+
+    /// 경로에 점을 끼운 뒤 구속과 평면 연결의 점 번호를 옮긴다.
+    pub fn path_inserted(&mut self, at: usize) {
+        self.path_locks.iter_mut().filter(|l| l.0 >= at).for_each(|l| l.0 += 1);
+        crate::constraint::point_inserted(&mut self.path_constraints, at);
+    }
+
+    pub fn path_removed(&mut self, at: usize) {
+        self.path_locks.retain(|l| l.0 != at);
+        self.path_locks.iter_mut().filter(|l| l.0 > at).for_each(|l| l.0 -= 1);
+        crate::constraint::point_removed(&mut self.path_constraints, at);
+    }
+
+    /// 경로 방향을 뒤집는다. 구속과 연결은 같은 점을 따라간다.
+    pub fn reverse_path(&mut self) {
+        let last = self.path.len().saturating_sub(1);
+        self.path.reverse();
+        self.path_locks.iter_mut().for_each(|l| l.0 = last.saturating_sub(l.0));
+        for c in &mut self.path_constraints {
+            // 구간 각도는 방향이 있으므로 두 점의 순서를 바꿔 같은 각도를 지킨다.
+            if let crate::constraint::Constraint::Direction(a, b, _) = c {
+                std::mem::swap(a, b);
+            }
+            c.points_mut().into_iter().for_each(|i| *i = last.saturating_sub(*i));
+        }
     }
 
     pub fn remove_point(&mut self, at: usize) {
@@ -397,6 +433,7 @@ impl Section {
             l.0 -= 1;
         }
         crate::constraint::point_removed(&mut self.constraints, at);
+        crate::constraint::point_removed(&mut self.top_constraints, at);
     }
 
     /// 높이에 따라 단면이 변하지 않는지 (보이드로 자를 수 있다)
@@ -940,9 +977,11 @@ impl Family {
         }
         for s in &self.solids {
             check(&s.name, &s.visible, None)?;
-            for c in s.section.iter().flat_map(|x| &x.constraints).chain(&s.constraints) {
+            let of_section = s.section.iter().flat_map(|x| x.constraints.iter().chain(&x.top_constraints).chain(&x.path_constraints));
+            for c in of_section.chain(&s.constraints) {
                 let mut c = c.clone();
-                let want = if matches!(c, crate::constraint::Constraint::Angle(..)) { Dim::ANGLE } else { Dim(1, 0) };
+                use crate::constraint::Constraint as C;
+                let want = if matches!(c, C::Angle(..) | C::Direction(..)) { Dim::ANGLE } else { Dim(1, 0) };
                 if let Some(expr) = c.expr() {
                     check(&s.name, expr, Some(want))?;
                 }
@@ -1002,7 +1041,9 @@ impl Family {
         }
         self.planes.iter_mut().for_each(|p| fix(&mut p.expr));
         for s in &mut self.solids {
-            for c in s.section.iter_mut().flat_map(|x| &mut x.constraints).chain(&mut s.constraints) {
+            let of_section =
+                s.section.iter_mut().flat_map(|x| x.constraints.iter_mut().chain(&mut x.top_constraints).chain(&mut x.path_constraints));
+            for c in of_section.chain(&mut s.constraints) {
                 if let Some(expr) = c.expr() {
                     fix(expr);
                 }
@@ -1120,6 +1161,25 @@ impl Family {
         crate::constraint::solve(&section.profile, size, &fixed, &section.constraints, &mut |e| self.value_of(e, ty))
     }
 
+    /// 솔리드의 구속 문제를 [아랫면(회전 단면), 윗면, 경로] 순서로 가려낸다.
+    pub fn issues(&self, s: &Solid, ty: Option<&TypeDef>) -> [Vec<crate::constraint::Issue>; 3] {
+        use crate::constraint::diagnose;
+        let mut out: [Vec<crate::constraint::Issue>; 3] = Default::default();
+        let Ok(pos) = self.plane_positions(ty) else { return out };
+        let size = [0, 1, 2].map(|i| (pos.get(&s.max[i]).unwrap_or(&0.0) - pos.get(&s.min[i]).unwrap_or(&0.0)).abs());
+        let mut value = |e: &str| self.value_of(e, ty);
+        let Some(x) = &s.section else {
+            out[0] = diagnose(&s.profile, [size[0] / 2.0, size[2]], &[], &s.constraints, &mut value);
+            return out;
+        };
+        let ring = if x.horizontal { [x.width * size[0], size[2]] } else { [size[0], size[1]] };
+        let fixed = |locks: &[(usize, usize, u64)]| locks.iter().map(|l| (l.0, l.1)).collect::<Vec<_>>();
+        out[0] = diagnose(&x.profile, ring, &fixed(&x.locks), &x.constraints, &mut value);
+        out[1] = diagnose(&x.top, ring, &[], &x.top_constraints, &mut value);
+        out[2] = diagnose(&x.path, [size[0], size[1]], &fixed(&x.path_locks), &x.path_constraints, &mut value);
+        out
+    }
+
     /// 보이드를 적용한 최종 형상
     pub fn blocks(&self, ty: Option<&TypeDef>) -> Result<Vec<Block>, String> {
         self.build(ty).map(|x| x.0)
@@ -1187,6 +1247,50 @@ impl Family {
                     warnings.push(over());
                 }
                 section.profile = solved.profile;
+            }
+            if let Some(section) = b.section.as_mut().filter(|x| !x.top_constraints.is_empty()) {
+                if section.top.is_empty() {
+                    return Err(trf!("{}: this shape has no top profile", "{}: 윗면 단면이 없는 형상입니다", s.name));
+                }
+                let size = if section.horizontal { [section.width * dx, dz] } else { [dx, dy] };
+                let solved = crate::constraint::solve(&section.top, size, &[], &section.top_constraints, &mut |e| self.value_of(e, ty))
+                    .map_err(|e| format!("{} ({}): {e}", s.name, tr("top", "윗면")))?;
+                if outside(&solved.profile) {
+                    return Err(leaves());
+                }
+                if !solved.redundant.is_empty() {
+                    warnings.push(over());
+                }
+                section.top = solved.profile;
+            }
+            if let Some(section) = b.section.as_mut().filter(|x| !x.path_constraints.is_empty() || !x.path_locks.is_empty()) {
+                if section.path.len() < 2 {
+                    return Err(trf!("{}: this shape has no path", "{}: 경로가 없는 형상입니다", s.name));
+                }
+                // 수평 스윕의 경로는 상자 비율, 수직 스윕의 경로는 상자 중심에서의 이동량이다.
+                let shift = if section.horizontal { 0.0 } else { 0.5 };
+                for &(point, axis, plane) in &section.path_locks {
+                    let (Some(at), Some(p)) = (pos.get(&plane), section.path.get_mut(point)) else { continue };
+                    if axis < 2 {
+                        p[axis] = (at - b.min[axis]) / (b.max[axis] - b.min[axis]) - shift;
+                    }
+                }
+                let fixed: Vec<(usize, usize)> = section.path_locks.iter().map(|l| (l.0, l.1)).collect();
+                let solved =
+                    crate::constraint::solve(&section.path, [dx, dy], &fixed, &section.path_constraints, &mut |e| self.value_of(e, ty))
+                        .map_err(|e| format!("{} ({}): {e}", s.name, tr("path", "경로")))?;
+                let (low, high) = if section.horizontal { (-0.001, 1.001) } else { (-5.0, 5.0) };
+                if solved.profile.iter().flatten().any(|v| !(low..=high).contains(v)) {
+                    return Err(trf!(
+                        "{}: the constrained path leaves the solid bounds",
+                        "{}: 구속한 경로가 형상 범위를 벗어납니다",
+                        s.name
+                    ));
+                }
+                if !solved.redundant.is_empty() {
+                    warnings.push(over());
+                }
+                section.path = solved.profile;
             }
             if let Some(section) = b.section.as_mut().filter(|x| x.turn != 0.0) {
                 let size = if section.horizontal { [section.width * dx, dz] } else { [dx, dy] };
@@ -1375,9 +1479,11 @@ impl Family {
         if self.equal_spacing.iter().any(|c| c.contains(&id)) {
             return true;
         }
-        self.solids
-            .iter()
-            .any(|s| s.min.contains(&id) || s.max.contains(&id) || s.section.as_ref().is_some_and(|x| x.locks.iter().any(|l| l.2 == id)))
+        self.solids.iter().any(|s| {
+            s.min.contains(&id)
+                || s.max.contains(&id)
+                || s.section.as_ref().is_some_and(|x| x.locks.iter().chain(&x.path_locks).any(|l| l.2 == id))
+        })
     }
 
     fn empty(name: &str, category: FamilyCategory) -> Self {
@@ -1583,7 +1689,13 @@ impl Family {
                     || !s.visible.is_empty()
                     || s.op != SolidOp::Add
                     || !s.constraints.is_empty()
-                    || s.section.as_ref().is_some_and(|x| !x.constraints.is_empty() || x.turn != 0.0)
+                    || s.section.as_ref().is_some_and(|x| {
+                        !x.constraints.is_empty()
+                            || !x.top_constraints.is_empty()
+                            || !x.path_constraints.is_empty()
+                            || !x.path_locks.is_empty()
+                            || x.turn != 0.0
+                    })
             })
             || self.params.iter().any(|p| !matches!(p.kind, ParamKind::Length | ParamKind::Area | ParamKind::Volume | ParamKind::Number))
     }
