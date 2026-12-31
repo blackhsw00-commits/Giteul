@@ -1409,7 +1409,7 @@ impl Editor {
                 &Default::default(),
                 &Default::default(),
                 None,
-                None,
+                &[],
             ),
         ));
         if let Some(e) = error {

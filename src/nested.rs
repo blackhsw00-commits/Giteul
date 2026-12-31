@@ -47,6 +47,17 @@ pub struct PartValue {
     /// 추가 회전 (도)
     #[serde(skip_serializing_if = "is_zero")]
     pub turn: f64,
+    /// 잠근 구성요소는 옮기거나 복사·삭제할 수 없다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// 화면에서만 숨긴다. 일람표와 내보내기에는 남는다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// 이 객체에서 삭제한 구성요소
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
 }
 
 fn is_zero_offset(v: &[f64; 3]) -> bool {
@@ -76,6 +87,20 @@ pub fn under(path: &str, root: &str) -> bool {
     path.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// 경로의 마지막 칸이 가리키는 배치 id. 복사본은 "3~1"처럼 원본 id 뒤에 번호가 붙는다.
+pub fn segment_id(segment: &str) -> Option<u64> {
+    segment.split('~').next()?.parse().ok()
+}
+
+/// 경로가 이 객체에서 만든 복사본인지
+pub fn is_copy(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|s| s.contains('~'))
+}
+
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |p| p.0)
+}
+
 /// 계산한 배치
 pub struct Placed<'a> {
     pub child: &'a Family,
@@ -85,6 +110,7 @@ pub struct Placed<'a> {
     pub z: f64,
     /// 라디안
     pub angle: f64,
+    pub mirrored: bool,
 }
 
 /// 객체 안의 하위 구성요소
@@ -203,6 +229,19 @@ impl Family {
         self.children.retain(|c| nested.iter().any(|n| n.child == c.uid));
     }
 
+    /// path 아래의 배치: 패밀리의 배치와 객체에서 복사한 배치. 삭제한 것은 빠진다.
+    pub(crate) fn placements<'a>(&'a self, path: &str, own: Option<&BTreeMap<String, PartValue>>) -> Vec<(String, &'a Nested)> {
+        let mut out: Vec<(String, &Nested)> = self.nested.iter().map(|n| (join(path, n.id), n)).collect();
+        for key in own.into_iter().flat_map(|o| o.keys()).filter(|k| is_copy(k) && parent_of(k) == path) {
+            let id = key.rsplit('/').next().and_then(segment_id);
+            if let Some(n) = self.nested.iter().find(|n| Some(n.id) == id) {
+                out.push((key.clone(), n));
+            }
+        }
+        out.retain(|(p, _)| !own.and_then(|o| o.get(p)).is_some_and(|v| v.removed));
+        out
+    }
+
     /// 상위 값으로 배치를 계산한다. 숨긴 배치는 None
     pub fn place_nested(&self, n: &Nested, values: &HashMap<String, f64>, own: Option<&PartValue>) -> Result<Option<Placed<'_>>, String> {
         let number = |expr: &str| -> Result<f64, String> {
@@ -250,6 +289,7 @@ impl Family {
             y: number(&n.y)? + offset[1],
             z: number(&n.z)? + offset[2],
             angle: (number(&n.angle)? + turn).to_radians(),
+            mirrored: own.is_some_and(|o| o.mirrored),
         }))
     }
 
@@ -283,11 +323,12 @@ impl Family {
     pub fn remap_parts(&self, to: &Family, values: &BTreeMap<String, PartValue>) -> BTreeMap<String, PartValue> {
         let find = |path: &str| -> Option<String> {
             let (mut old, mut new, mut out) = (self, to, String::new());
-            for id in path.split('/') {
-                let a = old.nested.iter().find(|n| n.id.to_string() == id)?;
+            for segment in path.split('/') {
+                let a = old.nested.iter().find(|n| Some(n.id) == segment_id(segment))?;
                 let same = |n: &&Nested| n.name == a.name;
                 let b = new.nested.iter().find(|n| n.id == a.id && same(n)).or_else(|| new.nested.iter().find(same))?;
-                out = join(&out, b.id);
+                let copy = segment.find('~').map_or("", |i| &segment[i..]);
+                out = join(&out, b.id) + copy;
                 (old, new) = (old.child(&a.child)?, new.child(&b.child)?);
             }
             Some(out)
@@ -329,8 +370,7 @@ impl Family {
 
     fn collect_parts<'a>(&'a self, def: Option<&TypeDef>, path: &str, own: Option<&BTreeMap<String, PartValue>>, out: &mut Vec<Part<'a>>) {
         let Ok(values) = self.values(def) else { return };
-        for n in &self.nested {
-            let path = join(path, n.id);
+        for (path, n) in self.placements(path, own) {
             let value = own.and_then(|o| o.get(&path));
             let Ok(Some(placed)) = self.place_nested(n, &values, value) else { continue };
             out.push(Part {
@@ -379,8 +419,20 @@ impl Project {
                 }
             }
         }
+        let old = self.nested_values.get(&element).and_then(|m| m.get(path)).cloned().unwrap_or_default();
+        if self.part_locked(element, path) {
+            // 잠긴 구성요소는 잠금·숨김만 바꿀 수 있다.
+            let mut allowed = old.clone();
+            if let Some(v) = &value {
+                (allowed.locked, allowed.hidden) = (v.locked, v.hidden);
+            }
+            if value.as_ref() != Some(&allowed) {
+                return Err(tr("This component is locked", "잠긴 구성요소입니다").into());
+            }
+        }
         let list = self.nested_values.entry(element).or_default();
-        match value.filter(|v| *v != PartValue::default()) {
+        // 복사본은 값이 모두 기본이어도 남긴다.
+        match value.filter(|v| *v != PartValue::default() || is_copy(path)) {
             Some(v) => list.insert(path.to_string(), v),
             None => list.remove(path),
         };

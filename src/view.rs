@@ -399,7 +399,7 @@ pub fn build_scene(
     line_colors: &std::collections::HashMap<u64, [f32; 3]>,
     line_weights: &std::collections::HashMap<u64, f32>,
     paint: Option<&Paint>,
-    part: Option<(u64, &str)>,
+    part: &[(u64, &str)],
 ) -> Scene {
     let style = settings.style;
     let m = cam.matrix((rect.width() / rect.height()) as f64);
@@ -430,7 +430,7 @@ pub fn build_scene(
         project.elements.iter().filter_map(|e| project.ty(e.type_id).filter(|t| t.pattern > 0).map(|t| (e.id, t.pattern as f32))).collect();
     // 선과 면의 색
     let ink = if style == Style::Wireframe { [0.80, 0.80, 0.83] } else { [0.08, 0.08, 0.09] };
-    let prisms: Vec<Prism> = project.prisms().into_iter().filter(|s| !hidden.contains(&s.owner)).collect();
+    let prisms: Vec<Prism> = project.view_prisms().into_iter().filter(|s| !hidden.contains(&s.owner)).collect();
     if settings.shadows && style != Style::Wireframe && project.terrain.is_none() && !(cam.ortho && cam.pitch == 0.0) {
         shadows(&mut scene, &prisms, settings, &rel);
     }
@@ -481,9 +481,10 @@ pub fn build_scene(
     for s in &prisms {
         let first_line = scene.lines.len();
         // 하위 구성요소를 고르면 그 형상만 강조한다.
-        let selected = match part.filter(|p| p.0 == s.owner) {
-            Some((_, root)) => s.nest.as_deref().is_some_and(|n| crate::nested::under(n, root)),
-            None => selection.contains(&s.owner),
+        let selected = if part.iter().any(|p| p.0 == s.owner) {
+            s.nest.as_deref().is_some_and(|n| part.iter().any(|p| p.0 == s.owner && crate::nested::under(n, p.1)))
+        } else {
+            selection.contains(&s.owner)
         };
         let marked = paint.and_then(|f| f.colors.get(&s.owner).copied());
         let phased = settings.phase.tint(project.phase_of(s.owner)).map(|c| c.map(|v| f32::from(v) / 255.0));

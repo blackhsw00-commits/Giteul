@@ -516,7 +516,7 @@ impl App {
             let at = |t: f64, z: f64| cam.project(rect, (s.a + right * t).extend(z));
             let mut outlines = Vec::new();
             let painter = ui.painter_at(self.crop(rect, cam, s.id));
-            for prism in self.project.prisms() {
+            for prism in self.project.view_prisms() {
                 let fill = if self.selection.contains(&prism.owner) { BLUE } else { Color32::from_rgb(70, 70, 74) };
                 for quad in cut_quads(&prism, s.a, right) {
                     let points: Vec<Pos2> = quad.iter().filter_map(|(t, z)| at(*t, *z)).collect();

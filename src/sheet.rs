@@ -172,7 +172,7 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     // 뷰에서 보이지 않는 객체는 시트에도 그리지 않는다.
     let hidden = view_hidden(p, &key);
     let mut prisms: Vec<Prism> = p
-        .prisms()
+        .view_prisms()
         .into_iter()
         .filter(|s| !hidden.contains(&s.owner))
         .filter(|s| s.z0 <= cut_z && s.z1 >= z - 1.0 && !matches!(s.category, Category::Roof | Category::Ceiling))
@@ -372,7 +372,7 @@ fn projected(p: &Project, key: &str, origin: DVec2, right: DVec2, length: Option
     // 같은 평면의 삼각형을 한 묶음으로: (깊이 합, 삼각형)
     type Key = (([u8; 3], u64), [i64; 4]);
     let mut planes: std::collections::BTreeMap<Key, (f64, Vec<Vec<DVec2>>)> = Default::default();
-    for s in p.prisms().into_iter().filter(|s| !hidden.contains(&s.owner)) {
+    for s in p.view_prisms().into_iter().filter(|s| !hidden.contains(&s.owner)) {
         for (_, triangle) in s.triangles() {
             let depth = |v: DVec3| (v.truncate() - origin).dot(forward);
             let d: Vec<f64> = triangle.iter().map(|v| depth(*v)).collect();
@@ -410,7 +410,7 @@ fn projected(p: &Project, key: &str, origin: DVec2, right: DVec2, length: Option
         out.extend(outline(&edges).into_iter().map(|(a, b)| Prim::Line(a, b, 0.18)));
     }
     if let Some(length) = length {
-        for s in p.prisms().into_iter().filter(|s| !hidden.contains(&s.owner)) {
+        for s in p.view_prisms().into_iter().filter(|s| !hidden.contains(&s.owner)) {
             let (color, width) = style(s.owner);
             out.push(Prim::Pen(color, width as f64 / 1000.0));
             for quad in crate::docs::cut_quads(&s, origin, right) {

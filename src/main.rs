@@ -38,6 +38,8 @@ mod model;
 mod modify;
 mod nested;
 mod params;
+mod parts;
+mod parts_ui;
 mod phase;
 mod quality;
 mod quality_ui;
@@ -516,6 +518,10 @@ struct App {
     template_name: String,
     /// 복사 도구를 끝내지 않고 계속 붙인다
     copy_multiple: bool,
+    /// Shift·Ctrl로 함께 고른 하위 구성요소
+    part_more: Vec<String>,
+    /// 끌어 옮기는 중인 하위 구성요소의 시작점
+    part_drag: Option<glam::DVec3>,
     /// 바닥 개구부를 모든 층에 뚫기
     shaft: bool,
     /// 다음 영역 끌기는 선택이 아니라 확대 (ZR)
@@ -672,6 +678,8 @@ impl App {
             renaming_type: None,
             template_name: String::new(),
             copy_multiple: false,
+            part_more: Vec::new(),
+            part_drag: None,
             shaft: false,
             zoom_region: false,
             tab_pick: None,
@@ -926,16 +934,21 @@ impl App {
         }
         self.check_part();
         // 하위 구성요소를 고른 상태에서는 상위 객체를 지우거나 옮기지 않는다.
-        if self.part.is_some()
-            && (matches!(action, Action::Delete | Action::Nudge(..) | Action::Copy)
-                || matches!(action, Action::SetTool(Tool::Move | Tool::Copy | Tool::Rotate | Tool::Mirror | Tool::Array)))
-        {
-            self.message = tr(
-                "A nested component is selected. Use its offset in Properties, or press Esc to select the whole element",
-                "하위 구성요소를 고른 상태입니다. 속성의 이동 값을 사용하거나 Esc로 객체 전체를 선택하십시오",
-            )
-            .into();
-            return;
+        if self.part.is_some() {
+            match action {
+                Action::Delete => return self.edit_parts(|p, id, paths| p.delete_parts(id, paths)),
+                Action::Nudge(x, y, big) => {
+                    let (x, y) = (f64::from(x), f64::from(y));
+                    let direction = if self.view == ViewId::ThreeD { feel::screen_axis(x, y, self.cam3.yaw) } else { DVec2::new(x, y) };
+                    let offset = direction * if big { 100.0 } else { 10.0 };
+                    return self.edit_parts(|p, id, paths| p.move_parts(id, paths, offset, 0.0));
+                }
+                Action::Copy => {
+                    self.message = tr("Use Copy (CO) for nested components", "하위 구성요소는 복사 도구(CO)를 사용하십시오").into();
+                    return;
+                }
+                _ => {}
+            }
         }
         match action {
             Action::New => {
@@ -1252,6 +1265,7 @@ impl App {
                 if self.points.is_empty() && self.part.is_some() {
                     // 하위 구성요소 선택을 풀고 상위 객체를 고른 상태로 돌아간다.
                     self.part = None;
+                    self.part_more.clear();
                 } else if self.points.is_empty() {
                     self.tool = Tool::Select;
                     self.selection.clear();
@@ -1377,6 +1391,9 @@ impl App {
     fn click_point(&mut self, level: u64, p: DVec2) {
         self.typed.clear();
         let last = self.points.last().copied();
+        if self.part.is_some() && self.click_part_tool(p) {
+            return;
+        }
         match self.tool {
             Tool::Wall => match self.draw {
                 DrawMode::Line => {
@@ -1955,7 +1972,7 @@ impl App {
                 }
             }
         }
-        let mut prisms = self.project.prisms();
+        let mut prisms = self.project.view_prisms();
         prisms.retain(|s| !self.hidden.contains(&s.owner));
         for e in &self.project.elements {
             if matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } | Kind::Beam { level: l, .. } if l == level)
@@ -2488,7 +2505,7 @@ impl App {
         }
 
         // 가구 등 구성요소
-        let prisms = self.project.prisms();
+        let prisms = self.project.view_prisms();
         for e in &self.project.elements {
             if !matches!(e.kind, Kind::Component { level: l, .. } | Kind::Column { level: l, .. } | Kind::Stair { level: l, .. } | Kind::Railing { level: l, .. } | Kind::Beam { level: l, .. } if l == level)
                 || self.hidden.contains(&e.id)
@@ -2622,7 +2639,8 @@ impl App {
                     self.flip_handle(ui, &painter, rect, &cam, &response) || self.opening_handles(ui, &painter, rect, &cam, &response);
                 let holding = self.end_handles(ui, &painter, rect, &cam, &response);
                 self.draw_revealed(&painter, rect, &cam);
-                let moving = self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
+                let part = self.plan_parts(ui, &painter, rect, &cam, &response);
+                let moving = part || self.pointer_feel(ui, &painter, rect, &cam, level, &response, holding || self.zoom_region);
                 if self.zoom_region {
                     ui.set_cursor_icon(egui::CursorIcon::ZoomIn);
                 }
@@ -3113,7 +3131,7 @@ impl App {
         let line_weights: std::collections::HashMap<u64, f32> =
             self.project.elements.iter().filter_map(|e| Some((e.id, graphics.line(self.project.category_of(e)).weight?))).collect();
         ui.painter().rect_filled(rect, 12.0, if settings.style == Style::HiddenLine { Color32::WHITE } else { theme::SKY });
-        let mut prisms = self.project.prisms();
+        let mut prisms = self.project.view_prisms();
         prisms.retain(|s| !self.hidden.contains(&s.owner));
         if self.need_fit {
             if let Some(id) = section_view {
@@ -3192,7 +3210,10 @@ impl App {
         if walking {
             self.walk_step(ui, &response, &mut cam, &prisms);
         }
-        let dragging = !flat && !redlining && !walking && self.drag_3d(ui, rect, &cam, &prisms, &response);
+        let dragging = !flat
+            && !redlining
+            && !walking
+            && (self.drag_part_3d(ui, rect, &cam, &prisms, &response) || self.drag_3d(ui, rect, &cam, &prisms, &response));
         if redlining || walking {
         } else if flat {
             if middle || right || (left && !held) {
@@ -3222,6 +3243,10 @@ impl App {
                 [own, linked].into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
             });
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            if add && self.add_part(found, nest.as_deref()) {
+                return;
+            }
+            self.part_more.clear();
             // 이미 고른 객체를 다시 누르면 하위 구성요소로 내려간다.
             self.part = match found {
                 Some(id) if !add && self.selection == [id] => {
@@ -3261,7 +3286,7 @@ impl App {
                 &line_colors,
                 &line_weights,
                 paint.as_ref(),
-                self.part.as_ref().map(|p| (p.0, p.1.as_str())),
+                &self.part_paths(),
             ),
         ));
         if view == ViewId::ThreeD {
@@ -3788,51 +3813,14 @@ impl App {
     }
 
     /// 선택한 객체의 공유 구성요소. 유형과 객체별 매개변수를 따로 정한다.
-    /// 선택이 바뀌었거나 하위 구성요소가 없어졌으면 하위 선택을 푼다.
-    fn check_part(&mut self) {
-        let valid =
-            self.part.as_ref().is_none_or(|(id, path)| self.selection == [*id] && self.project.parts(*id).iter().any(|p| p.path == *path));
-        if !valid {
-            self.part = None;
-        }
-    }
-
-    /// 객체의 하위 구성요소 목록. 누르면 그 구성요소를 고른다.
-    fn component_tree(&mut self, ui: &mut egui::Ui, id: u64) {
-        let rows: Vec<(String, usize, String)> = self
-            .project
-            .parts(id)
-            .iter()
-            .map(|p| {
-                let shared = if p.nested.shared { tr(" · shared", " · 공유") } else { "" };
-                (p.path.clone(), p.depth, format!("{} ({}){shared}", p.nested.name, p.family.category.label()))
-            })
-            .collect();
-        if rows.is_empty() {
-            return;
-        }
-        ui.separator();
-        egui::CollapsingHeader::new(trf!("Nested Components ({})", "하위 구성요소 ({})", rows.len())).id_salt("nested tree").show(
-            ui,
-            |ui| {
-                for (path, depth, label) in rows.iter().take(200) {
-                    if ui.selectable_label(false, format!("{}{label}", "    ".repeat(*depth))).clicked() {
-                        self.part = Some((id, path.clone()));
-                    }
-                }
-                if rows.len() > 200 {
-                    ui.label(trf!("{} more: click them in the 3D view", "{}개 더 있음: 3D 화면에서 클릭하십시오", rows.len() - 200));
-                }
-            },
-        );
-    }
-
     /// 고른 하위 구성요소의 속성. 상위 객체의 위치와 형상은 바꾸지 않는다.
     fn part_properties(&mut self, ui: &mut egui::Ui, id: u64, path: &str) {
         let own = self.project.nested_values.get(&id).and_then(|m| m.get(path)).cloned().unwrap_or_default();
         let parent = self.project.element(id).and_then(|e| self.project.ty(e.type_id)).map(|t| format!("{} : {}", t.family, t.name));
         let parts = self.project.parts(id);
         let Some(p) = parts.iter().find(|p| p.path == path) else { return };
+        let trail: Vec<String> = parts.iter().filter(|x| crate::nested::under(path, &x.path)).map(|x| x.nested.name.clone()).collect();
+        let locked = self.project.part_locked(id, path);
         let def = p.family.types.iter().find(|t| t.name == p.type_name);
         let changed = p.family.with_instance(def, &own.values);
         let values = p.family.values(Some(&changed)).unwrap_or_default();
@@ -3867,56 +3855,64 @@ impl App {
             self.part = None;
         }
         ui.separator();
-        ui.strong(name);
+        ui.strong(if crate::nested::is_copy(path) { format!("{name} ({})", tr("copy", "복사본")) } else { name });
         ui.label(format!("{family_name} ({category})"));
+        ui.label(trf!("Path: {} [{path}]", "경로: {} [{path}]", trail.join(" / ")));
         ui.label(if shared {
             tr("Shared component", "공유 구성요소")
         } else {
             tr("Nested component (not shared)", "중첩 구성요소 (비공유)")
         });
         let mut value = own.clone();
-        ui.push_id(("part", path), |ui| {
-            let mut chosen = type_name.clone();
-            ui.horizontal(|ui| {
-                ui.label(tr("Type", "유형"));
-                egui::ComboBox::from_id_salt("part_type").selected_text(&type_name).show_ui(ui, |ui| {
-                    for t in &types {
-                        ui.selectable_value(&mut chosen, t.clone(), t);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut value.locked, tr("Locked", "잠금"));
+            ui.checkbox(&mut value.hidden, tr("Hidden", "숨김"));
+        });
+        self.part_tools(ui, locked);
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.push_id(("part", path), |ui| {
+                let mut chosen = type_name.clone();
+                ui.horizontal(|ui| {
+                    ui.label(tr("Type", "유형"));
+                    egui::ComboBox::from_id_salt("part_type").selected_text(&type_name).show_ui(ui, |ui| {
+                        for t in &types {
+                            ui.selectable_value(&mut chosen, t.clone(), t);
+                        }
+                    });
+                });
+                if chosen != type_name {
+                    value.type_name = chosen;
+                }
+                for (param, text, current, kind, locked) in &params {
+                    ui.horizontal(|ui| {
+                        ui.label(param);
+                        match locked {
+                            Some(reason) => ui.label(format!("{text}  [{reason}]")),
+                            None => {
+                                let mut shown = current / kind.scale();
+                                let response = ui.add(egui::DragValue::new(&mut shown).range(0.0..=100000.0).update_while_editing(false));
+                                if response.changed() {
+                                    value.values.insert(param.clone(), shown * kind.scale());
+                                }
+                                response
+                            }
+                        };
+                    });
+                }
+                ui.label(tr("Offset in the parent family", "상위 패밀리 안에서 이동"));
+                ui.horizontal(|ui| {
+                    for (axis, prefix) in ["X ", "Y ", "Z "].into_iter().enumerate() {
+                        ui.add(egui::DragValue::new(&mut value.offset[axis]).speed(5.0).prefix(prefix).update_while_editing(false));
                     }
                 });
-            });
-            if chosen != type_name {
-                value.type_name = chosen;
-            }
-            for (param, text, current, kind, locked) in &params {
                 ui.horizontal(|ui| {
-                    ui.label(param);
-                    match locked {
-                        Some(reason) => ui.label(format!("{text}  [{reason}]")),
-                        None => {
-                            let mut shown = current / kind.scale();
-                            let response = ui.add(egui::DragValue::new(&mut shown).range(0.0..=100000.0).update_while_editing(false));
-                            if response.changed() {
-                                value.values.insert(param.clone(), shown * kind.scale());
-                            }
-                            response
-                        }
-                    };
+                    ui.label(tr("Rotation", "회전"));
+                    ui.add(egui::DragValue::new(&mut value.turn).suffix("°").update_while_editing(false));
                 });
-            }
-            ui.label(tr("Offset in the parent family", "상위 패밀리 안에서 이동"));
-            ui.horizontal(|ui| {
-                for (axis, prefix) in ["X ", "Y ", "Z "].into_iter().enumerate() {
-                    ui.add(egui::DragValue::new(&mut value.offset[axis]).speed(5.0).prefix(prefix).update_while_editing(false));
+                if own != Default::default() && ui.button(tr("Reset", "초기화")).clicked() {
+                    value = Default::default();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(tr("Rotation", "회전"));
-                ui.add(egui::DragValue::new(&mut value.turn).suffix("°").update_while_editing(false));
-            });
-            if own != Default::default() && ui.button(tr("Reset", "초기화")).clicked() {
-                value = Default::default();
-            }
         });
         if value != own {
             if let Err(e) = self.edit(|p| p.set_part_value(id, path, Some(value))) {
@@ -4261,7 +4257,12 @@ impl App {
         }
         self.check_part();
         if let Some((id, path)) = self.part.clone() {
-            self.part_properties(ui, id, &path);
+            if self.part_more.is_empty() {
+                self.part_properties(ui, id, &path);
+            } else {
+                self.parts_properties(ui, id);
+            }
+            self.component_tree(ui, id);
             return;
         }
         if let Some(&id) = self.selection.first() {

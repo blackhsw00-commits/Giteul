@@ -2530,6 +2530,23 @@ impl Project {
         Ok(())
     }
 
+    /// 패밀리 객체의 좌표계: (원점, X, Y, 높이)
+    pub(crate) fn family_frame(&self, id: u64) -> Option<(DVec2, DVec2, DVec2, f64)> {
+        let e = self.element(id)?;
+        match &e.kind {
+            Kind::Component { level, offset, position, angle } => {
+                let dir = DVec2::from_angle(*angle);
+                Some((*position, dir, dir.perp(), self.elevation(*level) + offset))
+            }
+            Kind::Opening { host, along, sill, flip, .. } => {
+                let (s, (z0, _)) = (self.wall_shape(*host)?, self.wall_z(*host)?);
+                let side = if *flip { -1.0 } else { 1.0 };
+                Some((s.point(*along), s.tangent(*along), s.normal(*along) * -side, z0 + sill))
+            }
+            _ => None,
+        }
+    }
+
     fn family_prisms(&self, owner: u64, t: &FamilyType, origin: DVec2, x: DVec2, y: DVec2, z: f64) -> Vec<Prism> {
         let Some(loaded) = self.families.iter().find(|f| f.id == t.source) else { return vec![] };
         let family = &loaded.family;
@@ -2568,12 +2585,17 @@ impl Project {
         }
         let Ok(values) = family.values(def) else { return };
         let own = self.nested_values.get(&owner);
-        for n in &family.nested {
-            let path = crate::nested::join(path, n.id);
+        for (path, n) in family.placements(path, own) {
             let value = own.and_then(|o| o.get(&path));
             let Ok(Some(placed)) = family.place_nested(n, &values, value) else { continue };
             let (sin, cos) = placed.angle.sin_cos();
-            let child = Frame { origin: origin + x * placed.x + y * placed.y, x: x * cos + y * sin, y: y * cos - x * sin, z: z + placed.z };
+            let flip = if placed.mirrored { -1.0 } else { 1.0 };
+            let child = Frame {
+                origin: origin + x * placed.x + y * placed.y,
+                x: (x * cos + y * sin) * flip,
+                y: y * cos - x * sin,
+                z: z + placed.z,
+            };
             let part = if n.shared { Some(path.as_str()) } else { part };
             self.place_family(owner, category, placed.child, Some(&placed.def), child, &path, part, out);
         }
