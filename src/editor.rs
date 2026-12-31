@@ -430,7 +430,7 @@ fn params_editor(ui: &mut egui::Ui, f: &mut Family, current: usize) -> Result<()
             // 이름은 입력을 마치면 모든 참조와 함께 바꾼다.
             let id = egui::Id::unique(("param name", i));
             let mut name = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| p.name.clone());
-            let response = ui.add(egui::TextEdit::singleline(&mut name).desired_width(90.0));
+            let response = ui.add_sized([96.0, 22.0], egui::TextEdit::singleline(&mut name));
             if response.has_focus() {
                 ui.data_mut(|d| d.insert_temp(id, name));
             } else {
@@ -1037,6 +1037,9 @@ impl Editor {
                             }
                         }
                         ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(100.0));
+                        if ui.small_button("×").clicked() {
+                            delete = Some(i);
+                        }
                         ui.checkbox(&mut s.void, tr("Void", "보이드"));
                         if !s.void {
                             egui::ComboBox::from_id_salt("op").width(80.0).selected_text(s.op.label()).show_ui(ui, |ui| {
@@ -1050,9 +1053,6 @@ impl Editor {
                                 ui.selectable_value(&mut s.material, m, m.label());
                             }
                         });
-                        if ui.small_button("×").clicked() {
-                            delete = Some(i);
-                        }
                     });
                     if !s.void {
                         let shapes = [
