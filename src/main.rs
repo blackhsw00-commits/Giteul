@@ -30,6 +30,8 @@ mod host;
 mod i18n;
 mod ifc;
 mod ifc_import;
+mod library;
+mod library_ui;
 mod link;
 mod link_ui;
 mod model;
@@ -536,6 +538,7 @@ struct App {
     quality: quality_ui::Panel,
     issues: bcf_ui::Panel,
     compare: compare_ui::Panel,
+    library: library_ui::Panel,
     viewpoints: viewpoint::Panel,
     sets: sets::Panel,
     walk: walk::Walk,
@@ -683,6 +686,7 @@ impl App {
             quality: Default::default(),
             issues: Default::default(),
             compare: Default::default(),
+            library: Default::default(),
             viewpoints: Default::default(),
             sets: Default::default(),
             walk: Default::default(),
@@ -3507,6 +3511,9 @@ impl App {
                     if theme::tool(ui, false, tr("Load Family", "패밀리 로드")).clicked() {
                         actions.push(Action::LoadFamily);
                     }
+                    if theme::tool(ui, self.library.open, tr("Library", "라이브러리")).clicked() {
+                        self.library.open = !self.library.open;
+                    }
                 }
                 Tab::Modify => {
                     for t in [
@@ -5002,6 +5009,7 @@ impl eframe::App for App {
             self.quality_window(&ctx);
             self.issue_window(&ctx);
             self.compare_window(&ctx);
+            self.library_window(&ctx);
             self.viewpoint_window(&ctx);
             self.sets_window(&ctx);
             self.timeliner_window(&ctx);

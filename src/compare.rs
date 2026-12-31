@@ -181,6 +181,20 @@ pub fn from_project(project: &Project) -> Vec<Object> {
             for (k, v) in project.instance_values.get(&e.id).into_iter().flatten() {
                 properties.insert(k.clone(), v.to_string());
             }
+            for (k, v) in project.instance_texts.get(&e.id).into_iter().flatten() {
+                properties.insert(k.clone(), v.clone());
+            }
+            for (path, v) in project.nested_values.get(&e.id).into_iter().flatten() {
+                properties.insert(format!("Part.{path}"), format!("{} {:?}", v.type_name, v.values));
+            }
+            if let Some(h) = project.hosting.get(&e.id) {
+                properties.insert("Host".into(), h.host.to_string());
+            }
+            if let Some(f) = ty.and_then(|t| project.families.iter().find(|f| f.id == t.source)) {
+                if f.family.revision > 0 {
+                    properties.insert("Family.Revision".into(), f.family.revision.to_string());
+                }
+            }
             let type_name = ty.map_or_else(String::new, |t| format!("{} : {}", t.family, t.name));
             Object {
                 id: e.id,

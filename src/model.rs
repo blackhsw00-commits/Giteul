@@ -15,7 +15,7 @@ use crate::roof;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 const JOIN_TOL: f64 = 1.0;
 const UNDO_LIMIT: usize = 200;
 
@@ -3091,8 +3091,20 @@ impl Project {
         Some(heights)
     }
 
+    /// 이전 버전이 읽으면 잃는 내용이 있을 때만 파일 버전을 올린다.
+    fn file_version(&self) -> u32 {
+        let new = !self.nested_values.is_empty()
+            || !self.hosting.is_empty()
+            || !self.project_params.is_empty()
+            || !self.instance_texts.is_empty()
+            || self.families.iter().any(|f| f.family.uses_new_features());
+        if new { FORMAT_VERSION } else { 1 }
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let mut file = self.clone();
+        file.format_version = self.file_version();
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
         // 저장 중 종료되어도 기존 파일이 남도록 임시 파일에 쓴 뒤 바꾼다.
         let tmp = path.with_extension("gtl.tmp");
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
@@ -3115,7 +3127,10 @@ impl Project {
         if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 {
             return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into());
         }
-        serde_json::from_value(value).map_err(|e| trf!("Missing or invalid data: {e}", "필수 항목이 없거나 형식이 잘못되었습니다: {e}"))
+        let mut project: Self = serde_json::from_value(value)
+            .map_err(|e| trf!("Missing or invalid data: {e}", "필수 항목이 없거나 형식이 잘못되었습니다: {e}"))?;
+        project.format_version = FORMAT_VERSION;
+        Ok(project)
     }
 
     /// 파일 내용의 무결성 검사. 고치지 않고 원인만 알려 준다.
@@ -3563,9 +3578,11 @@ mod tests {
         let path = std::env::temp_dir().join(format!("giteul-model-{}.gtl", std::process::id()));
         p.save(&path).unwrap();
         assert_eq!(Project::load(&path).unwrap(), p);
-        let mut newer = p.clone();
-        newer.format_version += 1;
-        newer.save(&path).unwrap();
+        // 새 기능이 없으면 버전 1로 저장해 이전 버전에서도 열린다.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"format_version\": 1"));
+        let newer = text.replace("\"format_version\": 1", &format!("\"format_version\": {}", FORMAT_VERSION + 1));
+        std::fs::write(&path, newer).unwrap();
         assert!(Project::load(&path).is_err());
         let _ = std::fs::remove_file(&path);
     }

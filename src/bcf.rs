@@ -343,7 +343,14 @@ fn redlines_from(lines: &[(DVec3, DVec3)], camera: &Camera, v: &Viewpoint, at: &
 
 /// IFC GUID -> 객체 id
 pub fn guid_index(project: &Project) -> HashMap<String, u64> {
-    project.elements.iter().map(|e| (crate::ifc::element_guid(e.id), e.id)).collect()
+    let mut index: HashMap<String, u64> = project.elements.iter().map(|e| (crate::ifc::element_guid(e.id), e.id)).collect();
+    // 공유 중첩 패밀리의 GUID는 상위 객체로 연결한다.
+    for e in &project.elements {
+        for part in project.parts(e.id).iter().filter(|p| p.nested.shared) {
+            index.insert(crate::ifc::part_element_guid(e.id, &part.path), e.id);
+        }
+    }
+    index
 }
 
 impl TopicView {

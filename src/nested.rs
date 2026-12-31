@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 
 /// 중첩을 허용하는 최대 깊이
 pub const MAX_DEPTH: usize = 6;
+/// 한 패밀리에 펼쳐지는 하위 구성요소의 한도
+pub const MAX_PARTS: usize = 2000;
 
 /// 상위 패밀리에 놓은 하위 패밀리 하나
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -203,10 +205,18 @@ impl Family {
         Ok(Some(Placed { child, def, x: number(&n.x)?, y: number(&n.y)?, z: number(&n.z)?, angle: number(&n.angle)?.to_radians() }))
     }
 
+    /// 펼쳤을 때의 하위 구성요소 수
+    fn part_count(&self) -> usize {
+        self.nested.iter().map(|n| 1 + self.child(&n.child).map_or(0, Family::part_count)).fold(0, usize::saturating_add)
+    }
+
     /// 모든 유형에서 배치를 계산할 수 있는지 확인
     pub fn validate_nested(&self) -> Result<(), String> {
         if self.depth() > MAX_DEPTH {
             return Err(trf!("Nesting is limited to {MAX_DEPTH} levels", "중첩은 {MAX_DEPTH}단계까지입니다"));
+        }
+        if self.part_count() > MAX_PARTS {
+            return Err(trf!("Too many nested parts (limit {MAX_PARTS})", "중첩 구성요소가 너무 많습니다 (최대 {MAX_PARTS})"));
         }
         for c in &self.children {
             if c.includes(&self.uid, &self.name) {

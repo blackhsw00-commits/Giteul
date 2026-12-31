@@ -645,6 +645,9 @@ fn family_problems(family: &Family) -> Vec<(Severity, String)> {
     if !out.is_empty() {
         return out;
     }
+    if let Err(e) = family.validate_nested() {
+        out.push((Severity::Error, e));
+    }
     let types = std::iter::once(None).chain(family.types.iter().map(Some));
     let mut messages = BTreeSet::new();
     for ty in types {
@@ -663,6 +666,12 @@ fn constraints(r: &mut Report) {
     for f in &p.families {
         for (severity, text) in family_problems(&f.family) {
             r.other(Check::Constraint, severity, f.id, f.family.name.clone(), text, None);
+        }
+    }
+    for (&id, h) in &p.hosting {
+        if p.element(h.host).is_none() {
+            let text = tr("The host of this element is missing", "객체의 호스트가 없습니다").to_string();
+            r.other(Check::Constraint, Severity::Error, id, String::new(), text, None);
         }
     }
     for (index, lock) in p.locks.iter().enumerate() {

@@ -94,6 +94,8 @@ pub struct Settings {
     pub autosave_minutes: u64,
     /// 명령 ID -> 바꾼 단축키. 빈 문자열은 사용 안 함.
     pub shortcuts: BTreeMap<String, String>,
+    /// 패밀리 라이브러리 폴더
+    pub library: Option<std::path::PathBuf>,
 }
 
 impl Default for Settings {
@@ -101,6 +103,7 @@ impl Default for Settings {
         Settings {
             korean: false,
             recent: Vec::new(),
+            library: None,
             light_canvas: false,
             units: 0,
             snap_end: true,

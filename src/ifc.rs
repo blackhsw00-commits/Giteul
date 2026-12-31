@@ -262,6 +262,11 @@ fn properties(f: &mut File, element: u64, product: usize, project: &Project, ty:
     f.add(format!("IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{product}),#{set})", guid(8, element)));
 }
 
+/// 공유 구성요소의 GlobalId (따옴표 없이)
+pub fn part_element_guid(element: u64, path: &str) -> String {
+    part_guid(element, path).trim_matches('\'').to_string()
+}
+
 /// 객체의 IFC GlobalId. BCF에서 객체를 가리킬 때 쓴다.
 pub fn element_guid(id: u64) -> String {
     guid(5, id).trim_matches('\'').to_string()

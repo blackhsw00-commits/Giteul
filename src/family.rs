@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FamilyCategory {
@@ -1497,8 +1497,25 @@ impl Family {
         self.validate_nested()
     }
 
+    /// 버전 1 프로그램이 읽으면 잃는 내용이 있는지
+    pub fn uses_new_features(&self) -> bool {
+        !self.nested.is_empty()
+            || !self.host.is_free()
+            || !self.equal_spacing.is_empty()
+            || self.solids.iter().any(|s| {
+                !s.material_param.is_empty()
+                    || !s.visible.is_empty()
+                    || s.op != SolidOp::Add
+                    || s.section.as_ref().is_some_and(|x| !x.constraints.is_empty())
+            })
+            || self.params.iter().any(|p| !matches!(p.kind, ParamKind::Length | ParamKind::Area | ParamKind::Volume | ParamKind::Number))
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        // 이전 버전이 읽을 수 있는 내용이면 버전 1로 저장한다.
+        let mut file = self.clone();
+        file.format_version = if file.uses_new_features() { FORMAT_VERSION } else { 1 };
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
         let tmp = path.with_extension("gfa.tmp");
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -1513,7 +1530,9 @@ impl Family {
         if value["format_version"].as_u64().unwrap_or(0) > FORMAT_VERSION as u64 {
             return Err(tr("File was saved by a newer version", "더 새로운 버전에서 저장한 파일입니다").into());
         }
-        let f: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        let mut f: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        // 메모리에서는 항상 현재 버전이다. 저장할 때 내용에 맞게 다시 정한다.
+        f.format_version = FORMAT_VERSION;
         if f.planes.iter().any(|p| p.axis > 2) {
             return Err(tr("Invalid reference plane data", "참조 평면 데이터 오류").into());
         }
