@@ -26,6 +26,7 @@ mod graphics;
 mod group;
 mod handles;
 mod hole;
+mod host;
 mod i18n;
 mod ifc;
 mod ifc_import;
@@ -1483,7 +1484,22 @@ impl App {
                 let angle = self.angle;
                 let light = self.project.ty(type_id).filter(|t| t.source == 0 && t.family == model::LIGHT).map(|t| t.thickness);
                 let offset = light.map_or(0.0, |h| self.project.light_offset(level, p, h));
-                self.edit(|pr| pr.add(type_id, Kind::Component { level, offset, position: p, angle }));
+                let kind = self.project.type_host(type_id);
+                if kind.needs_element() {
+                    let placed = self.edit(|pr| {
+                        let mut trial = pr.clone();
+                        let id = trial.add(type_id, Kind::Component { level, offset, position: p, angle });
+                        let host = trial.find_host(id, level, p)?;
+                        trial.attach_host(id, host).ok()?;
+                        *pr = trial;
+                        Some(id)
+                    });
+                    if placed.is_none() {
+                        self.message = trf!("{}: click on a suitable host", "{}: 맞는 호스트 위를 클릭하십시오", kind.label());
+                    }
+                } else {
+                    self.edit(|pr| pr.add(type_id, Kind::Component { level, offset, position: p, angle }));
+                }
             }
             Tool::Grid => {
                 if let Some(a) = last {
@@ -3691,6 +3707,37 @@ impl App {
         chosen
     }
 
+    /// 호스트 기반 객체의 호스트 표시, 다시 지정, 분리
+    fn host_property(&mut self, ui: &mut egui::Ui, id: u64) {
+        let kind = self.project.host_type(id);
+        if !kind.needs_element() {
+            return;
+        }
+        let current = self.project.hosting.get(&id).map(|h| h.host);
+        let name = current
+            .and_then(|h| self.project.element(h))
+            .and_then(|e| self.project.ty(e.type_id))
+            .map_or_else(|| tr("None", "없음").to_string(), |t| format!("{} : {}", t.family, t.name));
+        ui.label(format!("{}: {name} ({})", tr("Host", "호스트"), kind.label()));
+        ui.horizontal(|ui| {
+            if ui.button(tr("Pick Host Below", "현재 위치에서 호스트 지정")).clicked() {
+                let result = self.edit(|p| {
+                    let Some(Kind::Component { level, position, .. }) = p.element(id).map(|e| e.kind.clone()) else { return None };
+                    let host = p.find_host(id, level, position)?;
+                    Some(p.attach_host(id, host))
+                });
+                match result {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => self.message = e,
+                    None => self.message = tr("No suitable host here", "이 위치에 맞는 호스트가 없습니다").into(),
+                }
+            }
+            if current.is_some() && ui.button(tr("Detach", "분리")).clicked() {
+                self.edit(|p| p.detach_host(id));
+            }
+        });
+    }
+
     /// 선택한 객체의 공유 구성요소. 유형과 객체별 매개변수를 따로 정한다.
     fn shared_parts(&mut self, ui: &mut egui::Ui, id: u64) {
         let own = self.project.nested_values.get(&id).cloned().unwrap_or_default();
@@ -4308,6 +4355,7 @@ impl App {
             }
             self.edit(|p| p.replace_element(e));
             self.instance_parameters(ui, id);
+            self.host_property(ui, id);
             self.shared_parts(ui, id);
             self.project_parameters(ui, id);
             self.slope_and_panels(ui, id);

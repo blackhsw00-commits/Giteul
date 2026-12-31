@@ -759,6 +759,17 @@ impl Editor {
             ui.text_edit_singleline(&mut f.name);
         });
         ui.label(trf!("Category: {}", "분류: {}", f.category.label()));
+        // 문·창은 벽 개구부로 배치하므로 호스트를 고르지 않는다.
+        if !f.category.is_opening() {
+            ui.horizontal(|ui| {
+                ui.label(tr("Host", "호스트"));
+                egui::ComboBox::from_id_salt("host").selected_text(f.host.label()).show_ui(ui, |ui| {
+                    for h in crate::host::HostType::ALL {
+                        ui.selectable_value(&mut f.host, h, h.label());
+                    }
+                });
+            });
+        }
 
         ui.separator();
         ui.strong(tr("Type", "유형"));

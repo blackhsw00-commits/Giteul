@@ -362,6 +362,9 @@ pub struct Project {
     /// 객체 -> 하위 구성요소 경로 -> 객체별 유형과 값
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_params: Vec<crate::params::ProjectParam>,
+    /// 객체 -> 호스트 관계
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hosting: std::collections::BTreeMap<u64, crate::host::Hosting>,
     /// 객체의 문자 값: 매개변수 이름 -> 값
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub instance_texts: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, String>>,
@@ -1376,6 +1379,7 @@ impl Project {
             nested_values: Default::default(),
             project_params: Default::default(),
             instance_texts: Default::default(),
+            hosting: Default::default(),
             terrain: None,
             sections: vec![],
             dimensions: vec![],
@@ -2851,12 +2855,15 @@ impl Project {
 
     /// 객체 삭제. 벽을 지우면 그 벽의 문·창도 함께 지운다.
     pub fn delete(&mut self, ids: &[u64]) {
-        let ids = &self.movable(ids)[..];
+        let mut ids = self.movable(ids);
+        ids.extend(self.hosted_by(&ids));
+        let ids = &ids[..];
         self.elements.retain(|e| !ids.contains(&e.id) && !matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)));
         let kept = &self.elements;
         self.instance_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.nested_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.instance_texts.retain(|id, _| kept.iter().any(|e| e.id == *id));
+        self.hosting.retain(|id, h| kept.iter().any(|e| e.id == *id) && kept.iter().any(|e| e.id == h.host));
         self.grids.retain(|g| !ids.contains(&g.id));
         self.sections.retain(|s| !ids.contains(&s.id));
         self.dimensions.retain(|d| !ids.contains(&d.id));
@@ -2992,6 +2999,10 @@ impl Project {
             }
             if let Some(values) = self.instance_values.get(&e.id).cloned() {
                 self.instance_values.insert(map[&e.id], values);
+            }
+            if let Some(mut h) = self.hosting.get(&e.id).cloned() {
+                h.host = map.get(&h.host).copied().unwrap_or(h.host);
+                self.hosting.insert(map[&e.id], h);
             }
             if let Some(values) = self.instance_texts.get(&e.id).cloned() {
                 self.instance_texts.insert(map[&e.id], values);

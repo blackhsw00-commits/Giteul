@@ -467,6 +467,9 @@ pub struct Family {
     pub planes: Vec<Plane>,
     pub solids: Vec<Solid>,
     pub types: Vec<TypeDef>,
+    /// 배치할 때 필요한 호스트
+    #[serde(default, skip_serializing_if = "crate::host::HostType::is_free")]
+    pub host: crate::host::HostType,
     /// 등간격(EQ) 구속: 순서대로 놓인 평면 id
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equal_spacing: Vec<Vec<u64>>,
@@ -1210,6 +1213,7 @@ impl Family {
             solids: vec![],
             types: vec![],
             equal_spacing: vec![],
+            host: Default::default(),
             uid: String::new(),
             revision: 0,
             children: vec![],

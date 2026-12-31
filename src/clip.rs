@@ -49,6 +49,24 @@ impl Project {
             .collect();
         let map: HashMap<u64, u64> = chosen.iter().map(|e| (e.id, self.take_id())).collect();
         let mut new = Vec::new();
+        // 객체에 딸린 값과 호스트 관계를 함께 옮긴다.
+        for e in &chosen {
+            let id = map[&e.id];
+            if let Some(v) = source.instance_values.get(&e.id) {
+                self.instance_values.insert(id, v.clone());
+            }
+            if let Some(v) = source.instance_texts.get(&e.id) {
+                self.instance_texts.insert(id, v.clone());
+            }
+            if let Some(v) = source.nested_values.get(&e.id) {
+                self.nested_values.insert(id, v.clone());
+            }
+            if let Some(h) = source.hosting.get(&e.id) {
+                if let Some(host) = map.get(&h.host) {
+                    self.hosting.insert(id, crate::host::Hosting { host: *host, ..h.clone() });
+                }
+            }
+        }
         for e in chosen {
             let mut kind = e.kind.clone();
             match &mut kind {

@@ -143,6 +143,8 @@ impl Project {
         }
         // 벽 이동은 move_joined가 경계를 옮긴다. 길이·끝점 편집은 여기에서 따라간다.
         let followed = self.follow_walls(&before);
+        // 호스트가 바뀌면 호스트에 붙은 객체도 따라간다.
+        self.sync_hosts();
         if !self.keep_boundaries(&before) || !followed {
             out.warnings
                 .push(tr("A floor boundary could not follow the walls", "바닥 경계를 벽에 맞출 수 없어 그대로 두었습니다").to_string());
