@@ -259,26 +259,9 @@ fn shape_tools(ui: &mut egui::Ui, s: &mut Section) {
             s.path.reverse();
         }
         if s.path.len() > 1 {
-            ui.label(tr("Profile angle", "단면 각도"));
-            ui.add(egui::DragValue::new(&mut s.turn).range(-360.0..=360.0).suffix("°"));
+            ui.add(egui::DragValue::new(&mut s.turn).range(-360.0..=360.0).prefix(tr("Angle ", "각도 ")).suffix("°"));
         }
     });
-    if !s.top.is_empty() {
-        ui.collapsing(tr("Top Profile", "윗면 단면"), |ui| {
-            point_canvas(ui, &mut s.top, true, (0.0, 1.0), false, egui::Id::unique("top points"));
-        });
-    }
-    if !s.path.is_empty() {
-        if s.horizontal {
-            ui.collapsing(tr("Sweep Path (plan)", "스윕 경로 (평면)"), |ui| {
-                point_canvas(ui, &mut s.path, false, (0.0, 1.0), true, egui::Id::unique("path points"));
-            });
-        } else {
-            ui.collapsing(tr("Sweep Path (shift by height)", "스윕 경로 (높이별 이동)"), |ui| {
-                point_canvas(ui, &mut s.path, false, (-1.0, 1.0), true, egui::Id::unique("path points"));
-            });
-        }
-    }
 }
 
 /// 점 구속 목록: 추가, 점 번호와 값 수정, 삭제. 캔버스에서 고른 점이 있으면 그 점으로 추가한다.
@@ -415,6 +398,7 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
     });
     if !s.top.is_empty() {
         ui.collapsing(tr("Top profile (X %, Y %)", "윗면 단면 (X %, Y %)"), |ui| {
+            point_canvas(ui, &mut s.top, true, (0.0, 1.0), false, egui::Id::unique("top points"));
             for point in &mut s.top {
                 percent_row(ui, point, 0.0..=100.0);
             }
@@ -427,6 +411,8 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
             tr("Path offsets, bottom to top (X %, Y %)", "경로 이동량, 아래에서 위 (X %, Y %)")
         };
         ui.collapsing(title, |ui| {
+            let range = if s.horizontal { (0.0, 1.0) } else { (-1.0, 1.0) };
+            point_canvas(ui, &mut s.path, false, range, true, egui::Id::unique("path points"));
             for point in &mut s.path {
                 percent_row(ui, point, -500.0..=500.0);
             }

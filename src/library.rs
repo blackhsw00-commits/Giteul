@@ -378,6 +378,7 @@ impl Family {
     }
 
     /// 유형 카탈로그로 여러 유형을 한 번에 만든다. 같은 이름은 갱신한다. 실패하면 아무것도 바꾸지 않는다.
+    #[cfg(test)]
     pub fn apply_type_catalog(&mut self, text: &str) -> Result<usize, String> {
         let preview = self.read_type_catalog(text)?;
         let count = preview.added.len() + preview.updated.len();
