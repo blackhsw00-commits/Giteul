@@ -645,4 +645,67 @@ mod tests {
         p.replace_family(old, &next).unwrap();
         assert_eq!(p.nested_values[&id][&path], value);
     }
+
+    fn shared_pair() -> (Project, u64, Vec<String>, Family) {
+        let mut top = desk();
+        let a = top.insert_child(handle()).unwrap();
+        let b = top.insert_child(handle()).unwrap();
+        let c = top.insert_child(handle()).unwrap();
+        for n in &mut top.nested {
+            n.shared = n.id != c;
+            n.x = (n.id * 500).to_string();
+        }
+        let mut p = Project::new();
+        let id = placed(&mut p, &top);
+        (p, id, vec![a.to_string(), b.to_string()], top)
+    }
+
+    #[test]
+    fn shared_components_keep_their_identity_everywhere() {
+        let (mut p, id, paths, top) = shared_pair();
+        let guids: Vec<String> = paths.iter().map(|x| crate::ifc::part_element_guid(id, x)).collect();
+        assert!(guids[0] != guids[1] && guids[0] != crate::ifc::element_guid(id));
+        // 저장·재로드와 상위 패밀리 재로드 후에도 같다.
+        let file = std::env::temp_dir().join(format!("giteul-shared-{}.gtl", std::process::id()));
+        p.save(&file).unwrap();
+        let again = Project::load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        p.load_family(&top).unwrap();
+        for model in [&p, &again] {
+            let ifc = crate::ifc::export(model);
+            assert!(guids.iter().all(|g| ifc.matches(&format!("'{g}'")).count() == 1));
+            // 공유하지 않은 것은 따로 내보내지 않는다.
+            assert_eq!(ifc.matches("'Handle : Small'").count(), 2);
+            let index = crate::bcf::guid_index(model);
+            assert!(guids.iter().all(|g| index[g] == id));
+            // 모든 GlobalId는 서로 다르다.
+            let mut all: Vec<&str> = ifc
+                .lines()
+                .filter_map(|l| l.split_once("('").map(|x| x.1))
+                .filter_map(|r| r.split_once('\'').map(|x| x.0))
+                .filter(|g| g.len() == 22)
+                .collect();
+            let count = all.len();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(all.len(), count);
+        }
+        let table = crate::schedule::schedule(&p, Category::Component);
+        let parts: Vec<_> = table.rows.iter().filter(|r| r.0 & crate::schedule::PART_ROW != 0).collect();
+        assert_eq!(parts.len(), 2);
+        assert_ne!(parts[0].1, parts[1].1);
+        let mut view = crate::bcf::TopicView::capture(&p, &crate::view::Camera3D::new(), Default::default(), &[id], &[], vec![]);
+        assert_eq!(view.selected_part(&p), None);
+        view.selection = vec![guids[1].clone()];
+        assert_eq!(view.selected_part(&p), Some((id, paths[1].clone())));
+        assert_eq!(view.selected(&p), vec![id]);
+        let before = crate::compare::from_project(&p);
+        assert_eq!(before.len(), 3);
+        let value = PartValue { type_name: "Tall".into(), ..Default::default() };
+        p.set_part_value(id, &paths[1], Some(value)).unwrap();
+        let after = crate::compare::from_project(&p);
+        let changes = crate::compare::compare(&before, &after);
+        let changed: Vec<&str> = changes.iter().map(|c| c.object(&before, &after).guid.as_str()).collect();
+        assert_eq!(changed, vec![guids[1].as_str()]);
+    }
 }

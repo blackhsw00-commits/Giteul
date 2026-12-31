@@ -128,7 +128,8 @@ pub fn from_project(project: &Project) -> Vec<Object> {
     let at = project.location;
     let turn = DMat2::from_angle(at.angle.to_radians());
     let world = |p: DVec2, z: f64| (turn * p + DVec2::new(at.east, at.north)).extend(z + at.elevation);
-    let mut meshes: HashMap<u64, Vec<[DVec3; 3]>> = HashMap::new();
+    // IFC 내보내기처럼 공유 구성요소의 형상은 따로 모은다.
+    let mut meshes: HashMap<(u64, Option<String>), Vec<[DVec3; 3]>> = HashMap::new();
     for prism in project.prisms() {
         let n = prism.poly.len();
         if n < 3 || prism.z1 - prism.z0 < 1e-6 {
@@ -137,7 +138,7 @@ pub fn from_project(project: &Project) -> Vec<Object> {
         let top = prism.top_poly();
         let low: Vec<DVec3> = prism.poly.iter().map(|&p| world(p, prism.z0 + prism.lift(p))).collect();
         let high: Vec<DVec3> = top.iter().map(|&p| world(p, prism.z1 + prism.lift(p))).collect();
-        let mesh = meshes.entry(prism.owner).or_default();
+        let mesh = meshes.entry((prism.owner, prism.part.clone())).or_default();
         for (cap, ring) in [(&prism.poly[..], &low), (&top[..], &high)] {
             for t in triangulate(cap) {
                 // 삼각형의 꼭짓점을 원래 윤곽에서 다시 찾는다.
@@ -153,7 +154,7 @@ pub fn from_project(project: &Project) -> Vec<Object> {
             mesh.push([low[i], high[j], high[i]]);
         }
     }
-    project
+    let mut out: Vec<Object> = project
         .elements
         .iter()
         .map(|e| {
@@ -184,8 +185,10 @@ pub fn from_project(project: &Project) -> Vec<Object> {
             for (k, v) in project.instance_texts.get(&e.id).into_iter().flatten() {
                 properties.insert(k.clone(), v.clone());
             }
-            for (path, v) in project.nested_values.get(&e.id).into_iter().flatten() {
-                properties.insert(format!("Part.{path}"), format!("{} {:?}", v.type_name, v.values));
+            // 공유 구성요소의 변경은 그 구성요소 항목에서 보고한다.
+            let separate: Vec<String> = project.parts(e.id).iter().filter(|p| p.nested.shared).map(|p| p.path.clone()).collect();
+            for (path, v) in project.nested_values.get(&e.id).into_iter().flatten().filter(|(k, _)| !separate.contains(k)) {
+                properties.insert(format!("Part.{path}"), format!("{} {:?} {:?} {}", v.type_name, v.values, v.offset, v.turn));
             }
             if let Some(h) = project.hosting.get(&e.id) {
                 properties.insert("Host".into(), h.host.to_string());
@@ -203,10 +206,34 @@ pub fn from_project(project: &Project) -> Vec<Object> {
                 name: type_name.clone(),
                 type_name,
                 properties,
-                mesh: meshes.remove(&e.id).unwrap_or_default(),
+                mesh: meshes.remove(&(e.id, None)).unwrap_or_default(),
             }
         })
-        .collect()
+        .collect();
+    for e in &project.elements {
+        for part in project.parts(e.id).iter().filter(|p| p.nested.shared) {
+            let type_name = format!("{} : {}", part.family.name, part.type_name);
+            let mut properties = BTreeMap::from([("Component".to_string(), part.nested.name.clone())]);
+            if let Some(v) = project.nested_values.get(&e.id).and_then(|m| m.get(&part.path)) {
+                for (k, value) in &v.values {
+                    properties.insert(k.clone(), value.to_string());
+                }
+                if v.offset != [0.0; 3] || v.turn != 0.0 {
+                    properties.insert("Offset".into(), format!("{:?} {}", v.offset, v.turn));
+                }
+            }
+            out.push(Object {
+                id: e.id,
+                guid: crate::ifc::part_element_guid(e.id, &part.path),
+                class: part.family.category.label().to_string(),
+                name: type_name.clone(),
+                type_name,
+                properties,
+                mesh: meshes.remove(&(e.id, Some(part.path.clone()))).unwrap_or_default(),
+            });
+        }
+    }
+    out
 }
 
 /// 객체의 형상 요약

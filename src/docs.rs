@@ -663,6 +663,7 @@ impl App {
                                     self.selection = vec![*id];
                                 }
                             } else if !matches!(self.view, ViewId::Takeoff)
+                                && *id & schedule::PART_ROW == 0
                                 && (table.headers[i] == tr("Mark", "마크") || table.headers[i] == tr("Comments", "주석"))
                             {
                                 let mut text = cell.clone();

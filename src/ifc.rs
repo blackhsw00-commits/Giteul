@@ -52,8 +52,11 @@ fn guid(kind: u64, id: u64) -> String {
 
 /// 공유 구성요소의 GlobalId. 같은 객체의 같은 경로는 항상 같다.
 fn part_guid(element: u64, path: &str) -> String {
-    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    guid(hash | 1 << 63, element)
+    guid(part_key(path) | 1 << 63, element)
+}
+
+fn part_key(path: &str) -> u64 {
+    path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
 fn real(v: f64) -> String {
@@ -262,6 +265,34 @@ fn properties(f: &mut File, element: u64, product: usize, project: &Project, ty:
     f.add(format!("IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{product}),#{set})", guid(8, element)));
 }
 
+/// 공유 구성요소의 속성: 패밀리, 상위 객체, 매개변수
+fn part_properties(f: &mut File, project: &Project, element: u64, part: &crate::nested::Part, product: usize) {
+    let mut values = vec![
+        ("Family".to_string(), part.family.name.clone()),
+        ("Reference".to_string(), part.type_name.clone()),
+        ("Component".to_string(), part.nested.name.clone()),
+        ("Parent".to_string(), element_guid(element)),
+    ];
+    let def = part.family.types.iter().find(|t| t.name == part.type_name);
+    let own = project.nested_values.get(&element).and_then(|m| m.get(&part.path));
+    let changed = own.map(|v| part.family.with_instance(def, &v.values));
+    if let Ok(computed) = part.family.values(changed.as_ref().or(def)) {
+        for x in &part.family.params {
+            let value = if x.kind.is_text() {
+                part.family.text_of(def, &x.name)
+            } else {
+                real(computed.get(&x.name).copied().unwrap_or(x.value) / x.kind.scale()).trim_end_matches('.').to_string()
+            };
+            values.push((x.name.clone(), value));
+        }
+    }
+    let ids: Vec<usize> =
+        values.iter().map(|(n, v)| f.add(format!("IFCPROPERTYSINGLEVALUE({},$,IFCTEXT({}),$)", text(n), text(v)))).collect();
+    let key = part_key(&part.path);
+    let set = f.add(format!("IFCPROPERTYSET({},$,'Pset_Giteul',$,{})", guid(key >> 3 | 1 << 62, element), list(&ids)));
+    f.add(format!("IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{product}),#{set})", guid(key >> 3 | 1 << 61, element)));
+}
+
 /// 공유 구성요소의 GlobalId (따옴표 없이)
 pub fn part_element_guid(element: u64, path: &str) -> String {
     part_guid(element, path).trim_matches('\'').to_string()
@@ -395,6 +426,7 @@ pub fn export(project: &Project) -> String {
                 _ => ",$".to_string(),
             };
             let id = f.add(format!("{entity}({head}{tail})"));
+            part_properties(&mut f, project, e.id, part, id);
             if let Some(i) = level.and_then(|l| levels.iter().position(|x| x.id == l)) {
                 contained[i].push(id);
             } else if let Some(first) = contained.first_mut() {

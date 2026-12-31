@@ -369,6 +369,19 @@ impl TopicView {
         find(project, &self.selection, &self.linked)
     }
 
+    /// 공유 구성요소 하나만 가리키는 뷰포인트면 (객체, 경로)
+    pub fn selected_part(&self, project: &Project) -> Option<(u64, String)> {
+        let [guid] = &self.selection[..] else { return None };
+        if !self.linked.is_empty() {
+            return None;
+        }
+        project.elements.iter().find_map(|e| {
+            let parts = project.parts(e.id);
+            let found = parts.iter().find(|p| p.nested.shared && crate::ifc::part_element_guid(e.id, &p.path) == *guid)?;
+            Some((e.id, found.path.clone()))
+        })
+    }
+
     /// 연결이 끊긴 링크 객체: 그 링크가 없거나 GUID가 사라졌다.
     pub fn broken(&self, project: &Project) -> Vec<&LinkedRef> {
         let mut out: Vec<&LinkedRef> = vec![];

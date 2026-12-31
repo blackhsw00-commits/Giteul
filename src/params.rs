@@ -117,15 +117,8 @@ impl Project {
 
 /// 일람표 끝에 패밀리 매개변수와 프로젝트 매개변수 열을 붙인다.
 pub fn extend_schedule(p: &Project, category: Category, table: &mut Table) {
-    let family: Vec<Vec<(String, String)>> = table
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, (id, _))| {
-            // 같은 객체의 두 번째 행은 공유 구성요소이므로 상위 값을 반복하지 않는다.
-            if table.rows[..i].iter().any(|r| r.0 == *id) { vec![] } else { p.family_values(*id) }
-        })
-        .collect();
+    // 공유 구성요소 행의 번호는 객체가 아니므로 상위 값을 반복하지 않는다.
+    let family: Vec<Vec<(String, String)>> = table.rows.iter().map(|(id, _)| p.family_values(*id)).collect();
     let mut names: Vec<String> = Vec::new();
     for (name, _) in family.iter().flatten() {
         if !names.contains(name) && !table.headers.iter().any(|h| h == name) {

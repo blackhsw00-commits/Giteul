@@ -70,7 +70,14 @@ impl App {
     fn capture_view(&self, selection: &[u64]) -> TopicView {
         let settings = self.project.view_settings.get("3d").copied().unwrap_or_default();
         let hidden: Vec<u64> = self.hidden.iter().copied().collect();
-        TopicView::capture(&self.project, &self.cam3, settings, selection, &hidden, self.shown_redlines())
+        let mut view = TopicView::capture(&self.project, &self.cam3, settings, selection, &hidden, self.shown_redlines());
+        // 공유 구성요소를 고른 상태면 그 구성요소의 GUID를 기록한다.
+        if let Some((id, path)) = self.part.as_ref().filter(|p| selection == [p.0]) {
+            if self.project.parts(*id).iter().any(|p| p.path == *path && p.nested.shared) {
+                view.selection = vec![crate::ifc::part_element_guid(*id, path)];
+            }
+        }
+        view
     }
 
     /// 보고 있는 뷰포인트의 객체 색
@@ -314,6 +321,7 @@ impl App {
         self.need_fit = false;
         self.hidden = view.hidden(&self.project).into_iter().collect();
         self.selection = view.selected(&self.project);
+        self.part = view.selected_part(&self.project);
         let mut settings = self.project.view_settings.get("3d").copied().unwrap_or_default();
         if settings.section_box != view.view.settings.section_box {
             settings.section_box = view.view.settings.section_box;

@@ -3,6 +3,9 @@
 use crate::i18n::tr;
 use crate::model::*;
 
+/// 공유 구성요소 행 표시. 상위 객체의 마크·주석을 여기서 고치지 않는다.
+pub const PART_ROW: u64 = 1 << 62;
+
 pub struct Table {
     pub headers: Vec<String>,
     pub rows: Vec<(u64, Vec<String>)>,
@@ -154,12 +157,12 @@ pub fn schedule(p: &Project, category: Category) -> Table {
                     },
                     String::new(),
                     String::new(),
-                    format!("{}: {}", tr("In", "상위"), host.family),
+                    format!("{}: {} #{} / {}", tr("In", "상위"), host.family, e.id, part.nested.name),
                 ]);
                 if !p.phasing.is_empty() {
                     row.push(crate::phase::label(p.phase_of(e.id)).to_string());
                 }
-                rows.push((e.id, row));
+                rows.push((e.id | PART_ROW, row));
             }
         }
     }
