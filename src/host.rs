@@ -78,6 +78,9 @@ pub struct Hosting {
     pub height: f64,
     /// 호스트 기준 회전 (벽 기반은 쓰지 않는다)
     pub turn: f64,
+    /// u·v의 기준 축: 호스트 첫 변의 (각도, 길이). 없으면 모델 좌표축이다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis: Option<(f64, f64)>,
     /// 마지막으로 계산한 위치·높이·방향. 다르면 사용자가 옮긴 것이다.
     pub at: DVec2,
     pub z: f64,
@@ -106,6 +109,21 @@ impl Project {
         }
     }
 
+    /// 호스트 첫 변의 (각도, 길이). 길이가 같은 채 각도만 바뀌면 호스트가 회전한 것이다.
+    fn frame(&self, host: u64) -> (f64, f64) {
+        let edge = |a: DVec2, b: DVec2| ((b - a).to_angle(), a.distance(b));
+        match self.element(host).map(|e| &e.kind) {
+            Some(Kind::Floor { points, .. } | Kind::Roof { points, .. } | Kind::Pad { points, .. } | Kind::Railing { points, .. })
+                if points.len() > 1 =>
+            {
+                edge(points[0], points[1])
+            }
+            Some(Kind::Wall { a, b, .. } | Kind::Beam { a, b, .. }) => edge(*a, *b),
+            Some(Kind::Component { angle, .. }) => (*angle, 0.0),
+            _ => (0.0, 0.0),
+        }
+    }
+
     /// 패밀리 형상의 (최소 Y, 최소 Z, 최대 Z). 접하는 면을 맞추는 데 쓴다.
     fn family_extent(&self, element: u64) -> (f64, f64, f64) {
         let empty = (0.0, 0.0, 0.0);
@@ -118,23 +136,25 @@ impl Project {
         (fold(f64::min, |b| b.min[1]), fold(f64::min, |b| b.min[2]), fold(f64::max, |b| b.max[2]))
     }
 
-    /// 점 위에 있는 호스트 면의 높이 (위, 아래)
+    /// 점 위에 있는 호스트 면의 높이 (위, 아래). 경사 지붕·기울인 바닥은 그 점에서의 면 높이다.
     fn surface(&self, host: u64, at: DVec2) -> Option<(f64, f64)> {
-        let inside = |poly: &[DVec2]| {
-            let mut hit = false;
-            for i in 0..poly.len() {
-                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-                if (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-                    hit = !hit;
-                }
-            }
-            hit
+        self.prisms().iter().filter(|s| s.owner == host).flat_map(|s| s.triangles()).filter_map(|(_, t)| height_at(t, at)).fold(
+            None,
+            |found, z| {
+                let (top, bottom) = found.unwrap_or((z, z));
+                Some((f64::max(top, z), f64::min(bottom, z)))
+            },
+        )
+    }
+
+    /// 호스트 범위를 벗어난 호스트 기반 객체
+    pub fn off_host(&self) -> Vec<u64> {
+        let out = |(&id, h): (&u64, &Hosting)| {
+            let kind = self.host_type(id);
+            let Some(Kind::Component { position, .. }) = self.element(id).map(|e| &e.kind) else { return None };
+            (kind != HostType::Wall && self.surface(h.host, *position).is_none()).then_some(id)
         };
-        self.prisms()
-            .iter()
-            .filter(|s| s.owner == host && inside(&s.poly))
-            .map(|s| (s.z1 + s.lift(at), s.z0 + s.lift(at)))
-            .reduce(|a, b| (a.0.max(b.0), a.1.min(b.1)))
+        self.hosting.iter().filter_map(out).collect()
     }
 
     /// 위치에서 놓을 수 있는 호스트를 찾는다. 벽은 가까운 것, 그 밖은 점을 덮는 가장 높은 것.
@@ -183,8 +203,9 @@ impl Project {
             Hosting { host, u: s, v: side, height: if offset == 0.0 { 1200.0 } else { z }, ..Default::default() }
         } else {
             let anchor = self.anchor(host).unwrap_or_default();
-            let d = position - anchor;
-            Hosting { host, u: d.x, v: d.y, turn: angle, ..Default::default() }
+            let axis = self.frame(host);
+            let d = DVec2::from_angle(-axis.0).rotate(position - anchor);
+            Hosting { host, u: d.x, v: d.y, turn: angle - axis.0, axis: Some(axis), ..Default::default() }
         };
         self.hosting.insert(element, h);
         self.place_on_host(element);
@@ -214,13 +235,14 @@ impl Project {
             (base, origin, z0 + h.height, normal.to_angle() - std::f64::consts::FRAC_PI_2)
         } else {
             let Some(anchor) = self.anchor(h.host) else { return };
-            let at = anchor + DVec2::new(h.u, h.v);
+            let base = h.axis.map_or(0.0, |a| a.0);
+            let at = anchor + DVec2::from_angle(base).rotate(DVec2::new(h.u, h.v));
             let Some((top, bottom)) = self.surface(h.host, at) else {
                 // 호스트 범위를 벗어나면 마지막 위치에 둔다.
                 return;
             };
             let z = if kind == HostType::Ceiling { bottom - max_z } else { top - min_z };
-            (level, at, z, h.turn)
+            (level, at, z, h.turn + base)
         };
         let offset = z - self.elevation(level);
         h.at = position;
@@ -249,6 +271,19 @@ impl Project {
                 self.hosting.remove(&id);
                 continue;
             }
+            let mut h = h;
+            if kind != HostType::Wall {
+                let now = self.frame(h.host);
+                let (old, length) = h.axis.unwrap_or((0.0, f64::NAN));
+                // 회전·이동이 아니라 모양을 고친 것이면 객체의 모델상 방향을 유지한다.
+                if h.axis != Some(now) && !((length - now.1).abs() < 0.5) {
+                    let world = DVec2::from_angle(old).rotate(DVec2::new(h.u, h.v));
+                    let local = DVec2::from_angle(-now.0).rotate(world);
+                    (h.u, h.v, h.turn) = (local.x, local.y, h.turn + old - now.0);
+                }
+                h.axis = Some(now);
+                self.hosting.insert(id, h.clone());
+            }
             let moved = position.distance(h.at) > 0.01 || (offset - h.z).abs() > 0.01 || (angle - h.angle).abs() > 1e-6;
             if moved {
                 let mut next = h.clone();
@@ -263,8 +298,9 @@ impl Project {
                         next.height = self.elevation(level) + offset - self.wall_z(h.host).map_or(0.0, |z| z.0);
                     }
                 } else {
-                    let d = position - self.anchor(h.host).unwrap_or_default();
-                    (next.u, next.v, next.turn) = (d.x, d.y, angle);
+                    let base = h.axis.map_or(0.0, |a| a.0);
+                    let d = DVec2::from_angle(-base).rotate(position - self.anchor(h.host).unwrap_or_default());
+                    (next.u, next.v, next.turn) = (d.x, d.y, angle - base);
                 }
                 self.hosting.insert(id, next);
             }
@@ -276,6 +312,17 @@ impl Project {
     pub fn hosted_by(&self, hosts: &[u64]) -> Vec<u64> {
         self.hosting.iter().filter(|(id, h)| hosts.contains(&h.host) && self.host_type(**id).removed_with_host()).map(|x| *x.0).collect()
     }
+}
+
+/// 수직선이 삼각형을 지나는 높이
+fn height_at([a, b, c]: [glam::DVec3; 3], at: DVec2) -> Option<f64> {
+    let (ab, ac, ap) = (b.truncate() - a.truncate(), c.truncate() - a.truncate(), at - a.truncate());
+    let area = ab.perp_dot(ac);
+    if area.abs() < 1e-6 {
+        return None;
+    }
+    let (u, v) = (ap.perp_dot(ac) / area, ab.perp_dot(ap) / area);
+    (u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9).then(|| a.z + u * (b.z - a.z) + v * (c.z - a.z))
 }
 
 #[cfg(test)]
@@ -374,5 +421,65 @@ mod tests {
             assert_eq!(p.element(id).is_some(), kind == HostType::Face, "{kind:?}");
             assert!(p.hosting.is_empty());
         }
+    }
+
+    fn host_floor(p: &mut Project) -> u64 {
+        let level = p.levels[0].id;
+        let t = p.types.iter().find(|t| t.category == Category::Floor).unwrap().id;
+        let points = vec![v(0.0, 0.0), v(5000.0, 0.0), v(5000.0, 4000.0), v(0.0, 4000.0)];
+        p.add(t, Kind::Floor { level, offset: 0.0, points })
+    }
+
+    fn turn_host(p: &mut Project, host: u64, degrees: f64) {
+        let r = DVec2::from_angle(degrees.to_radians());
+        if let Some(Kind::Floor { points, .. }) = p.elements.iter_mut().find(|e| e.id == host).map(|e| &mut e.kind) {
+            points.iter_mut().for_each(|q| *q = r.rotate(*q));
+        }
+    }
+
+    #[test]
+    fn rotating_a_host_rotates_hosted_objects_and_reshaping_does_not() {
+        let (mut p, id, _) = setup(HostType::Floor);
+        let host = host_floor(&mut p);
+        p.attach_host(id, host).unwrap();
+        let start = p.clone();
+        let mut history: crate::model::History<Project> = Default::default();
+        history.run(&mut p, |p| {
+            turn_host(p, host, 90.0);
+            p.sync_hosts();
+        });
+        let (at, _, angle) = position(&p, id);
+        assert!((at - v(-300.0, 2000.0)).length() < 0.1 && (angle.to_degrees() - 90.0).abs() < 0.1, "{at} {angle}");
+        let mut saved: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        saved.sync_hosts();
+        assert!((position(&saved, id).0 - at).length() < 0.1 && saved.hosting[&id].host == host);
+        history.undo(&mut p);
+        assert_eq!(p, start);
+        // 첫 변의 길이가 바뀌는 모양 수정은 객체를 돌리지 않는다.
+        if let Some(Kind::Floor { points, .. }) = p.elements.iter_mut().find(|e| e.id == host).map(|e| &mut e.kind) {
+            points[1] = v(6000.0, 500.0);
+        }
+        p.sync_hosts();
+        let (at, _, angle) = position(&p, id);
+        assert!((at - v(2000.0, 300.0)).length() < 0.1 && angle.abs() < 1e-6, "{at} {angle}");
+        // 호스트 밖으로 옮기면 알려 준다.
+        assert!(p.off_host().is_empty());
+        p.apply_edit(|p| p.move_joined(&[id], v(20000.0, 0.0)));
+        assert_eq!(p.off_host(), vec![id]);
+    }
+
+    #[test]
+    fn roof_hosts_follow_the_slope() {
+        let (mut p, id, _) = setup(HostType::Roof);
+        let level = p.levels[0].id;
+        let t = p.types.iter().find(|t| t.category == Category::Roof).unwrap().id;
+        let points = vec![v(0.0, 0.0), v(8000.0, 0.0), v(8000.0, 6000.0), v(0.0, 6000.0)];
+        let roof = p.add(t, Kind::Roof { level, offset: 3000.0, points, slope: 30.0, gables: vec![] });
+        p.attach_host(id, roof).unwrap();
+        let low = position(&p, id).1;
+        p.apply_edit(|p| p.move_joined(&[id], v(0.0, 1200.0)));
+        let high = position(&p, id).1;
+        let rise = 1200.0 * 30f64.to_radians().tan();
+        assert!((high - low - rise).abs() < 1.0, "{low} {high}");
     }
 }

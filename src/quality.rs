@@ -675,6 +675,10 @@ fn constraints(r: &mut Report) {
             r.other(Check::Constraint, Severity::Error, id, String::new(), text, None);
         }
     }
+    for id in p.off_host() {
+        let text = tr("The hosted element is outside its host", "객체가 호스트 범위를 벗어났습니다").to_string();
+        r.other(Check::Constraint, Severity::Warning, id, String::new(), text, None);
+    }
     for (index, lock) in p.locks.iter().enumerate() {
         let targets: Vec<u64> = match *lock {
             Lock::Length { wall, .. } | Lock::Radius { wall, .. } => vec![wall],
