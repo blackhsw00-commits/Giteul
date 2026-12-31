@@ -2729,7 +2729,8 @@ impl App {
                         self.box_start = None;
                     }
                 }
-                if response.clicked() && !flipped {
+                // 하위 구성요소를 고른 클릭은 객체 선택에 다시 쓰지 않는다.
+                if response.clicked() && !flipped && !part {
                     self.dim_edit = None;
                     let found = raw.and_then(|p| {
                         self.under_cursor(level, p, tol).or_else(|| self.project.link_at(level, p, tol, |id| self.hidden.contains(&id)))

@@ -57,8 +57,18 @@ impl App {
 
     /// Shift·Ctrl 클릭으로 같은 객체의 하위 구성요소를 더하거나 뺀다. 처리했으면 true
     pub(crate) fn add_part(&mut self, found: Option<u64>, nest: Option<&str>) -> bool {
-        let Some((id, path)) = self.part.clone().filter(|p| found == Some(p.0)) else { return false };
+        let Some((id, path)) = self.part.clone() else { return false };
         let Some(nest) = nest else { return false };
+        let Some(found) = found else { return false };
+        if found != id {
+            // 다른 객체의 하위 구성요소는 섞어 고르지 않는다. 객체 전체가 더해지는 것도 막는다.
+            self.message = tr(
+                "Nested components can only be selected together inside one object (Esc to select objects)",
+                "하위 구성요소는 한 객체 안에서만 함께 선택할 수 있습니다 (객체를 고르려면 Esc)",
+            )
+            .into();
+            return true;
+        }
         // 지금 고른 것과 같은 단계에서 고른다.
         let depth = path.split('/').count();
         let hit = nest.split('/').take(depth).collect::<Vec<_>>().join("/");
@@ -117,6 +127,18 @@ impl App {
         let chosen = self.selected_prisms(&self.project.prisms());
 
         if let [id] = self.selection[..] {
+            if add && response.clicked() && self.part.is_some() {
+                let other = response.interact_pointer_pos().map(|p| cam.to_world(rect, p)).and_then(|p| {
+                    let prisms = self.project.prisms();
+                    prisms.iter().find(|s| s.owner != id && s.nest.is_some() && point_in_polygon(p, &s.poly)).cloned()
+                });
+                if let Some(other) =
+                    other.filter(|_| response.interact_pointer_pos().is_some_and(|p| self.part_at(id, cam.to_world(rect, p)).is_none()))
+                {
+                    self.add_part(Some(other.owner), other.nest.as_deref());
+                    return true;
+                }
+            }
             if response.drag_started_by(PointerButton::Primary) && self.part.is_some() {
                 if let Some(start) = origin.map(|p| cam.to_world(rect, p)) {
                     if chosen.iter().any(|s| point_in_polygon(start, &s.poly)) {
