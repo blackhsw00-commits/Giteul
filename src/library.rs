@@ -1,6 +1,6 @@
 //! 패밀리 라이브러리: 폴더 검색, 버전 보관, 유형 카탈로그, 로드 상태 확인, 언로드와 교체.
 
-use crate::family::{Family, TypeDef};
+use crate::family::{Family, Param, ParamKind, TypeDef};
 use crate::i18n::{tr, trf};
 use crate::model::Project;
 use std::path::{Path, PathBuf};
@@ -107,6 +107,44 @@ pub fn status(p: &Project, family: &Family) -> Status {
     }
 }
 
+/// 프로젝트에 로드한 패밀리와 라이브러리 원본의 차이
+pub fn differences(loaded: &Family, source: &Family) -> Vec<String> {
+    fn named<T: PartialEq>(out: &mut Vec<String>, what: &str, a: &[T], b: &[T], name: impl Fn(&T) -> String) {
+        for x in a {
+            match b.iter().find(|y| name(y) == name(x)) {
+                None => out.push(trf!("{what} '{}': only in project", "{what} '{}': 프로젝트에만 있음", name(x))),
+                Some(y) if y != x => out.push(trf!("{what} '{}': changed", "{what} '{}': 변경", name(x))),
+                Some(_) => {}
+            }
+        }
+        for y in b.iter().filter(|y| !a.iter().any(|x| name(x) == name(y))) {
+            out.push(trf!("{what} '{}': only in library", "{what} '{}': 라이브러리에만 있음", name(y)));
+        }
+    }
+    let (mut a, mut b) = (loaded.clone(), source.clone());
+    a.ensure_type_ids();
+    b.ensure_type_ids();
+    let mut out = Vec::new();
+    if a.revision != b.revision {
+        out.push(trf!("Revision: project r{}, library r{}", "개정: 프로젝트 r{}, 라이브러리 r{}", a.revision, b.revision));
+    }
+    if a.category != b.category {
+        out.push(trf!("Category: {} → {}", "분류: {} → {}", a.category.label(), b.category.label()));
+    }
+    if a.host != b.host {
+        out.push(trf!("Hosting: {} → {}", "호스트: {} → {}", a.host.label(), b.host.label()));
+    }
+    named(&mut out, tr("Parameter", "파라미터"), &a.params, &b.params, |p| p.name.clone());
+    named(&mut out, tr("Type", "유형"), &a.types, &b.types, |t| t.name.clone());
+    named(&mut out, tr("Solid", "솔리드"), &a.solids, &b.solids, |x| x.name.clone());
+    named(&mut out, tr("Reference plane", "참조 평면"), &a.planes, &b.planes, |x| x.name.clone());
+    named(&mut out, tr("Nested component", "중첩 구성요소"), &a.nested, &b.nested, |x| x.name.clone());
+    if out.is_empty() && a != b {
+        out.push(tr("Other settings differ", "기타 설정이 다릅니다").into());
+    }
+    out
+}
+
 impl Project {
     /// 패밀리의 유형을 쓰는 객체 수
     pub fn family_users(&self, family: u64) -> usize {
@@ -189,64 +227,160 @@ fn quote(text: &str) -> String {
     if text.contains([',', '"', '\n']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_string() }
 }
 
+/// 카탈로그 값에 곱해 저장 단위(mm, mm², mm³, 도)로 바꾸는 배율. 종류에 맞지 않는 단위면 None.
+fn unit_factor(kind: ParamKind, unit: &str) -> Option<f64> {
+    if unit.is_empty() {
+        return Some(kind.scale());
+    }
+    Some(match (kind, unit) {
+        (ParamKind::Length, "millimeters" | "mm") => 1.0,
+        (ParamKind::Length, "centimeters" | "cm") => 10.0,
+        (ParamKind::Length, "meters" | "m") => 1000.0,
+        (ParamKind::Length, "inches" | "in") => 25.4,
+        (ParamKind::Length, "feet" | "ft") => 304.8,
+        (ParamKind::Area, "square_millimeters") => 1.0,
+        (ParamKind::Area, "square_centimeters") => 100.0,
+        (ParamKind::Area, "square_meters" | "m2") => 1e6,
+        (ParamKind::Area, "square_inches") => 645.16,
+        (ParamKind::Area, "square_feet") => 92_903.04,
+        (ParamKind::Volume, "cubic_millimeters") => 1.0,
+        (ParamKind::Volume, "cubic_centimeters") => 1000.0,
+        (ParamKind::Volume, "liters") => 1e6,
+        (ParamKind::Volume, "cubic_meters" | "m3") => 1e9,
+        (ParamKind::Volume, "cubic_inches") => 16_387.064,
+        (ParamKind::Volume, "cubic_feet") => 28_316_846.592,
+        (ParamKind::Angle, "degrees" | "deg") => 1.0,
+        (ParamKind::Angle, "radians" | "rad") => 180.0 / std::f64::consts::PI,
+        (ParamKind::Number | ParamKind::Integer | ParamKind::Boolean | ParamKind::Material, "general" | "other") => 1.0,
+        (ParamKind::Text | ParamKind::Url, "general" | "other") => 1.0,
+        _ => return None,
+    })
+}
+
+/// 가져오기 전에 보여 주는 카탈로그 결과
+pub struct CatalogPreview {
+    pub added: Vec<String>,
+    pub updated: Vec<String>,
+    /// 카탈로그에 없어 기존 값을 쓰는 매개변수
+    pub missing: Vec<String>,
+    pub family: Family,
+}
+
 impl Family {
-    /// 유형 카탈로그로 여러 유형을 한 번에 만든다. 같은 이름은 갱신한다. 실패하면 아무것도 바꾸지 않는다.
+    /// 유형 카탈로그를 읽어 결과를 만든다. 패밀리는 바꾸지 않는다. 오류는 줄과 열을 모두 알린다.
     /// 머리글: `,Width##length##millimeters,...` 또는 `name,Width,...`
-    pub fn apply_type_catalog(&mut self, text: &str) -> Result<usize, String> {
-        let mut lines = text.trim_start_matches('\u{feff}').lines().filter(|l| !l.trim().is_empty());
-        let header = split(lines.next().ok_or_else(|| tr("The catalog is empty", "카탈로그가 비어 있습니다").to_string())?);
-        let mut columns = Vec::new();
-        for cell in header.iter().skip(1) {
+    pub fn read_type_catalog(&self, text: &str) -> Result<CatalogPreview, String> {
+        let mut lines =
+            text.trim_start_matches('\u{feff}').lines().enumerate().map(|(i, l)| (i + 1, l)).filter(|(_, l)| !l.trim().is_empty());
+        let header = split(lines.next().ok_or_else(|| tr("The catalog is empty", "카탈로그가 비어 있습니다").to_string())?.1);
+        let mut errors: Vec<String> = Vec::new();
+        let mut columns: Vec<Option<(Param, f64)>> = Vec::new();
+        for (index, cell) in header.iter().enumerate().skip(1) {
             let mut parts = cell.split("##");
             let name = parts.next().unwrap_or_default().trim();
-            let unit = parts.nth(1).unwrap_or_default().to_ascii_lowercase();
-            let param = self.params.iter().find(|p| p.name == name).cloned();
-            let param = param.ok_or_else(|| trf!("Parameter '{name}' not found", "파라미터 '{name}' 없음"))?;
-            if !param.formula.trim().is_empty() {
-                return Err(trf!("'{name}' has a formula", "'{name}'은 수식 파라미터입니다"));
-            }
-            let factor = match unit.as_str() {
-                "meters" => 1000.0,
-                "centimeters" => 10.0,
-                "inches" => 25.4,
-                "feet" => 304.8,
-                _ => param.kind.scale(),
+            let unit = parts.nth(1).unwrap_or_default().trim().to_ascii_lowercase();
+            let column = index + 1;
+            let at = |reason: String| trf!("Column {column} '{name}': {reason}", "{column}열 '{name}': {reason}");
+            let Some(param) = self.params.iter().find(|p| p.name == name) else {
+                errors.push(at(tr("parameter not found", "파라미터 없음").into()));
+                columns.push(None);
+                continue;
             };
-            columns.push((param, factor));
+            if header.iter().skip(1).filter(|h| h.split("##").next().unwrap_or_default().trim() == name).count() > 1 {
+                errors.push(at(tr("duplicate column", "열 중복").into()));
+            }
+            if !param.formula.trim().is_empty() {
+                errors.push(at(tr("has a formula", "수식 파라미터").into()));
+            }
+            match unit_factor(param.kind, &unit) {
+                Some(factor) => columns.push(Some((param.clone(), factor))),
+                None => {
+                    errors.push(at(trf!("unit '{unit}' does not fit {}", "단위 '{unit}'은(는) {}에 쓸 수 없음", param.kind.label())));
+                    columns.push(None);
+                }
+            }
         }
         let mut next = self.clone();
-        let mut count = 0;
-        for (number, line) in lines.enumerate() {
+        let (mut added, mut updated) = (Vec::new(), Vec::new());
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        for (row, line) in lines {
             let cells = split(line);
-            let row = number + 2;
-            if cells.len() != columns.len() + 1 || cells[0].is_empty() || count >= 500 {
-                return Err(trf!("Catalog line {row} is invalid", "카탈로그 {row}번째 줄 오류"));
+            if cells.len() != header.len() {
+                let (found, wanted) = (cells.len(), header.len());
+                errors.push(trf!("Line {row}: {found} cells, expected {wanted}", "{row}번째 줄: 칸 {found}개, 필요 {wanted}개"));
+                continue;
             }
-            let index = match next.types.iter().position(|t| t.name == cells[0]) {
-                Some(i) => i,
+            let name = cells[0].clone();
+            if name.is_empty() {
+                errors.push(trf!("Line {row}: empty type name", "{row}번째 줄: 유형 이름 없음"));
+                continue;
+            }
+            if let Some((_, first)) = seen.iter().find(|s| s.0 == name) {
+                errors.push(trf!(
+                    "Line {row}: type '{name}' repeats line {first}",
+                    "{row}번째 줄: 유형 '{name}'이(가) {first}번째 줄과 중복"
+                ));
+                continue;
+            }
+            if seen.len() >= 500 {
+                errors.push(trf!("Line {row}: more than 500 types", "{row}번째 줄: 유형 500개 초과"));
+                break;
+            }
+            seen.push((name.clone(), row));
+            let index = match next.types.iter().position(|t| t.name == name) {
+                Some(i) => {
+                    updated.push(name);
+                    i
+                }
                 None => {
                     let base = self.types.first().cloned().unwrap_or_default();
-                    next.types.push(TypeDef { id: 0, name: cells[0].clone(), ..base });
+                    next.types.push(TypeDef { id: 0, name: name.clone(), ..base });
+                    added.push(name);
                     next.types.len() - 1
                 }
             };
-            for ((param, factor), cell) in columns.iter().zip(cells.iter().skip(1)) {
+            for (column, (cell, spec)) in cells.iter().skip(1).zip(&columns).enumerate() {
+                let Some((param, factor)) = spec else { continue };
                 let t = &mut next.types[index];
                 if param.kind.is_text() {
                     t.texts.retain(|v| v.0 != param.name);
                     t.texts.push((param.name.clone(), cell.clone()));
-                } else {
-                    let value = cell.parse::<f64>().ok().filter(|v| v.is_finite());
-                    let value = value.ok_or_else(|| trf!("Catalog line {row} is invalid", "카탈로그 {row}번째 줄 오류"))?;
+                } else if let Some(value) = cell.parse::<f64>().ok().filter(|v| v.is_finite()) {
                     t.values.retain(|v| v.0 != param.name);
                     t.values.push((param.name.clone(), param.kind.normalize(value * factor)));
+                } else {
+                    let (column, name) = (column + 2, &param.name);
+                    errors.push(trf!(
+                        "Line {row}, column {column} '{name}': '{cell}' is not a number",
+                        "{row}번째 줄 {column}열 '{name}': '{cell}'은(는) 숫자가 아님"
+                    ));
                 }
             }
-            count += 1;
+        }
+        if !errors.is_empty() {
+            let more = errors.len().saturating_sub(20);
+            errors.truncate(20);
+            if more > 0 {
+                errors.push(trf!("and {more} more", "외 {more}건"));
+            }
+            return Err(errors.join("\n"));
         }
         next.ensure_type_ids();
         next.validate()?;
-        *self = next;
+        let missing = self
+            .params
+            .iter()
+            .filter(|p| p.formula.trim().is_empty() && !columns.iter().flatten().any(|c| c.0.name == p.name))
+            .map(|p| p.name.clone())
+            .collect();
+        Ok(CatalogPreview { added, updated, missing, family: next })
+    }
+
+    /// 유형 카탈로그로 여러 유형을 한 번에 만든다. 같은 이름은 갱신한다. 실패하면 아무것도 바꾸지 않는다.
+    pub fn apply_type_catalog(&mut self, text: &str) -> Result<usize, String> {
+        let preview = self.read_type_catalog(text)?;
+        let count = preview.added.len() + preview.updated.len();
+        *self = preview.family;
         Ok(count)
     }
 
@@ -276,7 +410,7 @@ impl Family {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::family::{FamilyCategory, Param, ParamKind};
+    use crate::family::FamilyCategory;
     use crate::model::Kind;
     use glam::DVec2;
 
@@ -402,5 +536,47 @@ mod tests {
         println!("nested 300 parts x 5: {:?}", started.elapsed());
         host.nested.extend((300..=crate::nested::MAX_PARTS as u64).map(copy));
         assert!(host.validate_nested().is_err());
+    }
+
+    #[test]
+    fn catalog_units_match_parameter_kinds_and_change_geometry() {
+        let mut f = family("Unit");
+        f.params.push(Param { name: "Area".into(), value: 1e6, kind: ParamKind::Area, ..Default::default() });
+        f.params.push(Param { name: "Turn".into(), value: 0.0, kind: ParamKind::Angle, ..Default::default() });
+        let preview = f
+            .read_type_catalog(",Width##length##meters,Area##area##square_feet,Turn##angle##radians\nBig,2,10,3.141592653589793\n")
+            .unwrap();
+        assert_eq!(preview.added, vec!["Big".to_string()]);
+        assert!(preview.missing.contains(&"Depth".to_string()) && preview.updated.is_empty());
+        let t = preview.family.types.iter().find(|t| t.name == "Big").unwrap();
+        let v = preview.family.values(Some(t)).unwrap();
+        assert!((v["Width"] - 2000.0).abs() < 1e-9 && (v["Area"] - 929_030.4).abs() < 1e-6 && (v["Turn"] - 180.0).abs() < 1e-9);
+        let block = preview.family.blocks(Some(t)).unwrap().remove(0);
+        assert!((block.max[0] - block.min[0] - 2000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn catalog_errors_name_every_bad_row_and_column() {
+        let f = family("Bad");
+        let before = f.clone();
+        let text = ",Width##length##liters,Depth,Nope\nA,1,x,3\nA,1,2,3\nB,1\n";
+        let error = f.read_type_catalog(text).err().unwrap();
+        for part in ["2", "Width", "liters", "Nope", "Depth", "'x'", "3", "4"] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert_eq!(error.lines().count(), 5, "{error}");
+        assert_eq!(f, before);
+    }
+
+    #[test]
+    fn differences_list_what_changed_between_project_and_library() {
+        let a = family("Same");
+        assert!(differences(&a, &a).is_empty());
+        let mut b = a.clone();
+        b.revision = 2;
+        b.params[0].value += 1.0;
+        b.params.push(Param { name: "Extra".into(), ..Default::default() });
+        let text = differences(&a, &b).join("\n");
+        assert!(text.contains("r2") && text.contains(&b.params[0].name) && text.contains("Extra"), "{text}");
     }
 }
