@@ -592,4 +592,36 @@ mod tests {
         assert!(moved_by(&kept, &points(&p, id, Some(&path)), DVec2::ZERO));
         assert!(moved_by(&moved, &points(&p, id, Some(&copy)), v(0.0, 100.0)));
     }
+
+    /// 기운 객체의 구성요소를 배열·대칭 복사한 뒤 실행 취소·다시 실행·저장 후 다시 열기.
+    #[test]
+    fn array_and_mirror_in_a_tilted_parent_survive_undo_and_reload() {
+        let (mut p, id, path) = setup(true);
+        tilted(&mut p, id, 30.0);
+        let original = p.clone();
+        let mut history = crate::model::History::default();
+        let copies = history.run(&mut p, |p| p.copy_parts(id, std::slice::from_ref(&path), &[v(200.0, 0.0), v(400.0, 0.0)])).unwrap();
+        let mirrored = history.run(&mut p, |p| p.mirror_parts(id, std::slice::from_ref(&path), v(0.0, 0.0), v(1.0, 0.0))).unwrap();
+        assert_eq!((copies.len(), mirrored.len()), (2, 1));
+        let changed = p.clone();
+        let guids: Vec<String> = copies.iter().chain(&mirrored).map(|x| crate::ifc::part_element_guid(id, x)).collect();
+        assert!(guids.iter().all(|g| crate::ifc::export(&p).contains(g.as_str())));
+
+        history.undo(&mut p);
+        history.undo(&mut p);
+        assert_eq!(p, original);
+        history.redo(&mut p);
+        history.redo(&mut p);
+        assert_eq!(p, changed);
+
+        let file = std::env::temp_dir().join(format!("giteul-array-{}.gtl", std::process::id()));
+        p.save(&file).unwrap();
+        let loaded = Project::load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(loaded.nested_values, p.nested_values);
+        for x in copies.iter().chain(&mirrored) {
+            assert!(moved_by(&points(&p, id, Some(x)), &points(&loaded, id, Some(x)), DVec2::ZERO));
+        }
+        assert!(guids.iter().all(|g| crate::ifc::export(&loaded).contains(g.as_str())));
+    }
 }
