@@ -4372,6 +4372,9 @@ impl App {
                     ViewId::Plan(level, variant) => Some(SheetView::PlanCopy(level, variant)),
                     ViewId::Elevation(i) => Some(SheetView::Elevation(i)),
                     ViewId::Section(id) => Some(SheetView::Section(id)),
+                    ViewId::Schedule(c) => Some(SheetView::Schedule(c)),
+                    ViewId::RoomSchedule => Some(SheetView::RoomSchedule),
+                    ViewId::Takeoff => Some(SheetView::Takeoff),
                     _ => None,
                 };
                 if let Some(view) = view {

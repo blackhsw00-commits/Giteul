@@ -69,6 +69,13 @@ impl App {
         views.extend(self.project.plan_views.iter().filter(|v| v.id != 0).map(|v| SheetView::PlanCopy(v.level, v.id)));
         views.extend((0..4).map(SheetView::Elevation));
         views.extend(self.project.sections.iter().map(|x| SheetView::Section(x.id)));
+        // 객체가 있는 분류의 일람표만 고를 수 있게 한다.
+        let used = |c: &Category| self.project.elements.iter().any(|e| self.project.category_of(e) == *c);
+        views.extend(Category::ALL.into_iter().filter(used).map(SheetView::Schedule));
+        if !self.project.rooms.is_empty() {
+            views.push(SheetView::RoomSchedule);
+        }
+        views.push(SheetView::Takeoff);
         ui.horizontal(|ui| {
             ui.label(tr("Number", "번호"));
             let sheets = &self.project.sheets;
@@ -100,7 +107,9 @@ impl App {
         for (i, v) in s.viewports.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(sheet::view_title(&self.project, v.view));
-                ui.add(egui::DragValue::new(&mut v.scale).range(1.0..=2000.0).prefix("1:"));
+                if !matches!(v.view, SheetView::Schedule(_) | SheetView::RoomSchedule | SheetView::Takeoff) {
+                    ui.add(egui::DragValue::new(&mut v.scale).range(1.0..=2000.0).prefix("1:"));
+                }
                 if ui.button("×").clicked() {
                     remove = Some(i);
                 }
@@ -202,6 +211,9 @@ impl App {
                 SheetView::PlanCopy(level, id) => ViewId::Plan(level, id),
                 SheetView::Elevation(i) => ViewId::Elevation(i),
                 SheetView::Section(id) => ViewId::Section(id),
+                SheetView::Schedule(c) => ViewId::Schedule(c),
+                SheetView::RoomSchedule => ViewId::RoomSchedule,
+                SheetView::Takeoff => ViewId::Takeoff,
             })
         };
         // 뷰포트를 두 번 클릭하면 그 뷰를 열고, 오른쪽 클릭하면 메뉴를 띄운다.

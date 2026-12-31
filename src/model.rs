@@ -679,6 +679,10 @@ pub enum SheetView {
     Elevation(usize),
     Section(u64),
     PlanCopy(u64, u64),
+    /// 일람표와 물량표
+    Schedule(Category),
+    RoomSchedule,
+    Takeoff,
 }
 
 /// 시트에 배치한 뷰. position은 뷰 중심의 종이 위 좌표(mm), scale은 축척의 분모.
@@ -1540,7 +1544,7 @@ impl Project {
                 SheetView::Plan(level) => levels.iter().any(|l| l.id == level),
                 SheetView::PlanCopy(level, id) => levels.iter().any(|l| l.id == level) && plan_views.iter().any(|p| p.id == id),
                 SheetView::Section(id) => sections.iter().any(|s| s.id == id),
-                SheetView::Elevation(_) => true,
+                SheetView::Elevation(_) | SheetView::Schedule(_) | SheetView::RoomSchedule | SheetView::Takeoff => true,
             });
         }
     }

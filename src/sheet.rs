@@ -93,9 +93,55 @@ fn view_colors<'a>(p: &'a Project, key: &str) -> impl Fn(u64) -> Option<[u8; 3]>
     }
 }
 
+/// 일람표 뷰의 표
+fn table_of(p: &Project, view: SheetView) -> Option<crate::schedule::Table> {
+    match view {
+        SheetView::Schedule(c) => Some(crate::schedule::schedule(p, c)),
+        SheetView::RoomSchedule => Some(crate::schedule::rooms(p)),
+        SheetView::Takeoff => Some(crate::schedule::materials(p)),
+        _ => None,
+    }
+}
+
+/// 표를 종이 위에 그린다(축척 없음). middle은 표의 중심. 돌려주는 값은 표가 차지하는 영역
+fn table_drawing(table: &crate::schedule::Table, title: String, middle: DVec2, out: &mut Vec<Prim>) -> (DVec2, DVec2) {
+    const ROW: f64 = 6.0;
+    const HEIGHT: f64 = 2.5;
+    // PDF의 영문 글꼴로 나오도록 위 첨자를 숫자로 쓴다.
+    let plain = |s: &str| s.replace('²', "2").replace('³', "3");
+    let width_of = |s: &str| s.chars().map(advance).sum::<f64>() * HEIGHT * 1.4;
+    let header: Vec<String> = table.headers.iter().map(|h| plain(h)).collect();
+    let lines: Vec<&[String]> =
+        std::iter::once(header.as_slice()).chain(table.rows.iter().map(|r| r.1.as_slice())).chain([table.total.as_slice()]).collect();
+    let widths: Vec<f64> =
+        (0..header.len()).map(|i| lines.iter().filter_map(|l| l.get(i)).map(|c| width_of(c)).fold(8.0, f64::max) * 1.15 + 4.0).collect();
+    let size = DVec2::new(widths.iter().sum(), ROW * lines.len() as f64);
+    let (lo, hi) = (middle - size / 2.0, middle + size / 2.0);
+    out.push(PLAIN);
+    for i in 0..=lines.len() {
+        let y = hi.y - ROW * i as f64;
+        out.push(Prim::Line(DVec2::new(lo.x, y), DVec2::new(hi.x, y), if i == 1 { 0.35 } else { 0.13 }));
+    }
+    let mut x = lo.x;
+    for (i, width) in widths.iter().enumerate() {
+        out.push(Prim::Line(DVec2::new(x, lo.y), DVec2::new(x, hi.y), 0.13));
+        for (row, line) in lines.iter().enumerate() {
+            if let Some(cell) = line.get(i).filter(|c| !c.is_empty()) {
+                // 글자는 가운데 정렬이므로 왼쪽에서 폭의 절반만큼 옮긴다.
+                out.push(Prim::Text(DVec2::new(x + 2.0 + width_of(cell) / 2.0, hi.y - ROW * (row as f64 + 0.5)), HEIGHT, cell.clone()));
+            }
+        }
+        x += width;
+    }
+    out.push(Prim::Line(DVec2::new(x, lo.y), DVec2::new(x, hi.y), 0.13));
+    out.push(Prim::Text(DVec2::new(middle.x, hi.y + 5.0), 3.5, title));
+    (lo, hi)
+}
+
 /// 모델 좌표를 뷰 평면의 좌표로 바꾼 그림. 먼 것부터 그린다.
 fn view_drawing(p: &Project, view: SheetView) -> Vec<Prim> {
     match view {
+        SheetView::Schedule(_) | SheetView::RoomSchedule | SheetView::Takeoff => vec![],
         SheetView::Plan(level) => cropped(plan(p, level, 0), p.plan_settings(level, 0).crop),
         SheetView::PlanCopy(level, id) => cropped(plan(p, level, id), p.plan_settings(level, id).crop),
         SheetView::Elevation(i) => {
@@ -413,6 +459,9 @@ pub fn view_title(p: &Project, view: SheetView) -> String {
         SheetView::PlanCopy(l, id) => p.plan_settings(l, id).name,
         SheetView::Elevation(i) => ["South", "East", "North", "West"][i % 4].to_string() + " Elevation",
         SheetView::Section(id) => p.sections.iter().find(|s| s.id == id).map_or_else(|| "?".into(), |s| s.name.clone()),
+        SheetView::Schedule(c) => format!("{}: {}", crate::i18n::tr("Schedule", "일람표"), c.label()),
+        SheetView::RoomSchedule => crate::i18n::tr("Room Schedule", "룸 일람표").into(),
+        SheetView::Takeoff => crate::i18n::tr("Material Takeoff", "재료 물량표").into(),
     }
 }
 
@@ -431,6 +480,10 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
     }
     let mut boxes = Vec::new();
     for v in &sheet.viewports {
+        if let Some(table) = table_of(p, v.view) {
+            boxes.push(table_drawing(&table, view_title(p, v.view), v.position, &mut out));
+            continue;
+        }
         let drawing = view_drawing(p, v.view);
         let middle = center(&drawing);
         let place = |q: DVec2| v.position + (q - middle) / v.scale;
@@ -662,5 +715,22 @@ mod tests {
         assert!(pens(&p).contains(&[1, 2, 3]));
         p.set_view_filter(&key, id, Some(crate::graphics::ViewFilter { set: id, color: None }));
         assert!(!plan(&p, level, 0).iter().any(|q| matches!(q, Prim::Polygon(_, Some(g)) if *g == 0.75)));
+    }
+
+    #[test]
+    fn schedules_can_be_placed_on_sheets() {
+        let p = crate::link::tests::walls(2);
+        let middle = DVec2::new(200.0, 150.0);
+        let s = Sheet {
+            id: 1,
+            number: "A1".into(),
+            name: "s".into(),
+            large: false,
+            viewports: vec![Viewport { view: SheetView::Schedule(Category::Wall), position: middle, scale: 100.0 }],
+        };
+        let (prims, boxes) = compose(&p, &s);
+        assert!(((boxes[0].0 + boxes[0].1) / 2.0 - middle).length() < 1e-6);
+        assert!(prims.iter().any(|q| matches!(q, Prim::Text(_, _, t) if t.contains("Generic"))));
+        assert!(!pdf(&[(prims, s.size())]).is_empty());
     }
 }
