@@ -141,6 +141,28 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         }
         rows.push((e.id, row));
     }
+    // 공유 중첩 패밀리는 구성요소 일람표에 따로 올린다.
+    if category == Component {
+        for e in p.elements.iter().filter(|e| p.schedule_phase.shows(p.phase_of(e.id))) {
+            let Some(host) = p.ty(e.type_id).filter(|t| t.source != 0) else { continue };
+            for part in p.parts(e.id).iter().filter(|x| x.nested.shared) {
+                let mut row = vec![format!("{} : {}", part.family.name, part.type_name), part.family.category.label().to_string()];
+                row.extend([
+                    match &e.kind {
+                        Kind::Component { level: l, .. } => level(*l),
+                        _ => String::new(),
+                    },
+                    String::new(),
+                    String::new(),
+                    format!("{}: {}", tr("In", "상위"), host.family),
+                ]);
+                if !p.phasing.is_empty() {
+                    row.push(crate::phase::label(p.phase_of(e.id)).to_string());
+                }
+                rows.push((e.id, row));
+            }
+        }
+    }
     let total = (0..headers.len())
         .map(|i| {
             if i == 0 {

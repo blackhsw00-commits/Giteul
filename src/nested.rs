@@ -1,0 +1,436 @@
+//! 중첩 패밀리와 공유 패밀리.
+//! 하위 패밀리의 정의는 상위 파일 안에 함께 저장해 파일 경로에 의존하지 않는다.
+//! 배치는 위치·회전 수식, 유형, 매개변수 연결을 가진다. 공유로 지정한 배치는 프로젝트에서 따로 식별한다.
+
+use crate::family::{Family, TypeDef, evaluate};
+use crate::i18n::{tr, trf};
+use crate::model::Project;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+/// 중첩을 허용하는 최대 깊이
+pub const MAX_DEPTH: usize = 6;
+
+/// 상위 패밀리에 놓은 하위 패밀리 하나
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct Nested {
+    pub id: u64,
+    pub name: String,
+    /// children의 uid
+    pub child: String,
+    pub type_name: String,
+    /// 상위 원점에서의 위치 수식 (mm)
+    pub x: String,
+    pub y: String,
+    pub z: String,
+    /// 세로축 회전 수식 (도)
+    pub angle: String,
+    /// (하위 매개변수, 상위 수식)
+    pub links: Vec<(String, String)>,
+    pub shared: bool,
+    /// 0이면 숨기는 수식. 비어 있으면 항상 보인다.
+    pub visible: String,
+}
+
+/// 객체의 하위 구성요소에 따로 지정한 유형과 값
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct PartValue {
+    pub type_name: String,
+    pub values: BTreeMap<String, f64>,
+}
+
+/// 계산한 배치
+pub struct Placed<'a> {
+    pub child: &'a Family,
+    pub def: TypeDef,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    /// 라디안
+    pub angle: f64,
+}
+
+/// 객체 안의 하위 구성요소
+pub struct Part<'a> {
+    /// "3" 또는 "3/5"
+    pub path: String,
+    pub depth: usize,
+    pub nested: &'a Nested,
+    pub family: &'a Family,
+    pub type_name: String,
+}
+
+pub fn join(path: &str, id: u64) -> String {
+    if path.is_empty() { id.to_string() } else { format!("{path}/{id}") }
+}
+
+impl Family {
+    /// 파일 경로와 무관한 식별자. 없으면 내용에서 만들어 같은 파일은 같은 값이 된다.
+    pub fn ensure_uid(&mut self) {
+        if self.uid.is_empty() {
+            let text = serde_json::to_string(self).unwrap_or_default();
+            let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+            self.uid = format!("{hash:016x}");
+        }
+    }
+
+    pub fn child(&self, uid: &str) -> Option<&Family> {
+        self.children.iter().find(|c| c.uid == uid)
+    }
+
+    /// 자신을 포함한 중첩 단계 수
+    pub fn depth(&self) -> usize {
+        1 + self.children.iter().map(Family::depth).max().unwrap_or(0)
+    }
+
+    /// 자신이나 하위에 같은 패밀리가 있는지
+    fn includes(&self, uid: &str, name: &str) -> bool {
+        (!uid.is_empty() && self.uid == uid) || self.name == name || self.children.iter().any(|c| c.includes(uid, name))
+    }
+
+    fn accept_child(&self, child: &mut Family) -> Result<(), String> {
+        child.validate()?;
+        child.ensure_uid();
+        child.ensure_type_ids();
+        // 다른 이름으로 저장한 사본이 같은 식별자를 가지면 새 식별자를 준다.
+        if self.children.iter().any(|c| c.uid == child.uid && c.name != child.name) {
+            child.uid.clear();
+            child.ensure_uid();
+        }
+        if child.includes(&self.uid, &self.name) {
+            return Err(trf!("{}: a family cannot contain itself", "{}: 패밀리가 자기 자신을 포함할 수 없습니다", child.name));
+        }
+        if child.depth() + 1 > MAX_DEPTH {
+            return Err(trf!("Nesting is limited to {MAX_DEPTH} levels", "중첩은 {MAX_DEPTH}단계까지입니다"));
+        }
+        Ok(())
+    }
+
+    /// 하위 패밀리를 원점에 놓는다. 같은 uid의 정의가 있으면 새 정의로 바꾼다. 배치 id를 돌려준다.
+    pub fn insert_child(&mut self, mut child: Family) -> Result<u64, String> {
+        self.accept_child(&mut child)?;
+        self.next_id += 1;
+        let id = self.next_id;
+        let number = self.nested.iter().filter(|n| n.child == child.uid).count() + 1;
+        self.nested.push(Nested {
+            id,
+            name: format!("{} {number}", child.name),
+            child: child.uid.clone(),
+            type_name: child.types.first().map(|t| t.name.clone()).unwrap_or_default(),
+            x: "0".into(),
+            y: "0".into(),
+            z: "0".into(),
+            angle: "0".into(),
+            ..Default::default()
+        });
+        match self.children.iter_mut().find(|c| c.uid == child.uid) {
+            Some(old) => *old = child,
+            None => self.children.push(child),
+        }
+        Ok(id)
+    }
+
+    /// 배치 하나의 하위 패밀리를 다른 것으로 바꾼다. 위치와 연결(이름이 맞는 것)은 남긴다.
+    pub fn replace_child(&mut self, id: u64, mut child: Family) -> Result<(), String> {
+        self.accept_child(&mut child)?;
+        let Some(n) = self.nested.iter_mut().find(|n| n.id == id) else {
+            return Err(tr("Nested family not found", "중첩 패밀리 없음").into());
+        };
+        n.child = child.uid.clone();
+        if !child.types.iter().any(|t| t.name == n.type_name) {
+            n.type_name = child.types.first().map(|t| t.name.clone()).unwrap_or_default();
+        }
+        n.links.retain(|l| child.params.iter().any(|p| p.name == l.0));
+        match self.children.iter_mut().find(|c| c.uid == child.uid) {
+            Some(old) => *old = child,
+            None => self.children.push(child),
+        }
+        self.drop_unused_children();
+        Ok(())
+    }
+
+    pub fn remove_nested(&mut self, id: u64) {
+        self.nested.retain(|n| n.id != id);
+        self.drop_unused_children();
+    }
+
+    fn drop_unused_children(&mut self) {
+        let nested = &self.nested;
+        self.children.retain(|c| nested.iter().any(|n| n.child == c.uid));
+    }
+
+    /// 상위 값으로 배치를 계산한다. 숨긴 배치는 None
+    pub fn place_nested(&self, n: &Nested, values: &HashMap<String, f64>, own: Option<&PartValue>) -> Result<Option<Placed<'_>>, String> {
+        let number = |expr: &str| -> Result<f64, String> {
+            if expr.trim().is_empty() {
+                return Ok(0.0);
+            }
+            let v = evaluate(expr, &mut |name| {
+                values.get(name).copied().ok_or_else(|| trf!("Parameter '{name}' not found", "파라미터 '{name}' 없음"))
+            })
+            .map_err(|e| format!("{}: {e}", n.name))?;
+            if v.abs() > 1e7 {
+                return Err(format!("{}: {}", n.name, tr("Value out of range", "값의 범위를 벗어났습니다")));
+            }
+            Ok(v)
+        };
+        let child = self.child(&n.child).ok_or_else(|| trf!("{}: nested family is missing", "{}: 중첩 패밀리가 없습니다", n.name))?;
+        if !n.visible.trim().is_empty() && number(&n.visible)? == 0.0 {
+            return Ok(None);
+        }
+        let wanted = own.map(|o| o.type_name.as_str()).filter(|t| !t.is_empty()).unwrap_or(&n.type_name);
+        let mut def = child.types.iter().find(|t| t.name == wanted).or_else(|| child.types.first()).cloned().unwrap_or(TypeDef {
+            id: 0,
+            name: String::new(),
+            values: vec![],
+        });
+        let mut set = |name: &str, value: f64| match def.values.iter_mut().find(|v| v.0 == name) {
+            Some(v) => v.1 = value,
+            None => def.values.push((name.to_string(), value)),
+        };
+        for (param, expr) in &n.links {
+            set(param, number(expr)?);
+        }
+        // 객체별 값은 연결하지 않은 인스턴스 매개변수에만 적용한다.
+        for (name, value) in own.into_iter().flat_map(|o| &o.values) {
+            if child.is_instance(name) && !n.links.iter().any(|l| l.0 == *name) {
+                set(name, *value);
+            }
+        }
+        Ok(Some(Placed { child, def, x: number(&n.x)?, y: number(&n.y)?, z: number(&n.z)?, angle: number(&n.angle)?.to_radians() }))
+    }
+
+    /// 모든 유형에서 배치를 계산할 수 있는지 확인
+    pub fn validate_nested(&self) -> Result<(), String> {
+        if self.depth() > MAX_DEPTH {
+            return Err(trf!("Nesting is limited to {MAX_DEPTH} levels", "중첩은 {MAX_DEPTH}단계까지입니다"));
+        }
+        for c in &self.children {
+            if c.includes(&self.uid, &self.name) {
+                return Err(trf!("{}: a family cannot contain itself", "{}: 패밀리가 자기 자신을 포함할 수 없습니다", c.name));
+            }
+            c.validate()?;
+        }
+        for t in &self.types {
+            let values = self.values(Some(t))?;
+            for n in &self.nested {
+                if let Some(placed) = self.place_nested(n, &values, None)? {
+                    if placed.child.blocks(Some(&placed.def))?.is_empty() && placed.child.nested.is_empty() {
+                        return Err(trf!("{}: no geometry", "{}: 형상이 없습니다", n.name));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_parts<'a>(&'a self, def: Option<&TypeDef>, path: &str, own: Option<&BTreeMap<String, PartValue>>, out: &mut Vec<Part<'a>>) {
+        let Ok(values) = self.values(def) else { return };
+        for n in &self.nested {
+            let path = join(path, n.id);
+            // 객체별 값은 공유 배치에만 적용한다. 공유를 끄면 값은 남지만 쓰지 않는다.
+            let value = own.filter(|_| n.shared).and_then(|o| o.get(&path));
+            let Ok(Some(placed)) = self.place_nested(n, &values, value) else { continue };
+            out.push(Part {
+                depth: path.matches('/').count(),
+                path: path.clone(),
+                nested: n,
+                family: placed.child,
+                type_name: placed.def.name.clone(),
+            });
+            placed.child.collect_parts(Some(&placed.def), &path, own, out);
+        }
+    }
+}
+
+impl Project {
+    /// 객체가 가진 하위 구성요소 (보이는 것)
+    pub fn parts(&self, element: u64) -> Vec<Part<'_>> {
+        let mut out = Vec::new();
+        let Some(e) = self.element(element) else { return out };
+        let Some(t) = self.ty(e.type_id) else { return out };
+        let Some(loaded) = self.families.iter().find(|f| f.id == t.source) else { return out };
+        let def = loaded.family.types.iter().find(|d| d.name == t.name);
+        let own = self.instance_values.get(&element).map(|v| loaded.family.with_instance(def, v));
+        loaded.family.collect_parts(own.as_ref().or(def), "", self.nested_values.get(&element), &mut out);
+        out
+    }
+
+    /// 공유 구성요소의 유형이나 값을 객체별로 정한다. None이면 상위 패밀리의 설정으로 되돌린다.
+    pub fn set_part_value(&mut self, element: u64, path: &str, value: Option<PartValue>) -> Result<(), String> {
+        let error = || tr("This element has no editable parameter", "바꿀 수 있는 매개변수가 없는 객체입니다").to_string();
+        if self.pinned.contains(&element) {
+            return Err(error());
+        }
+        {
+            let parts = self.parts(element);
+            let part = parts.iter().find(|p| p.path == path && p.nested.shared).ok_or_else(error)?;
+            if let Some(v) = &value {
+                if v.values.values().any(|x| !x.is_finite()) {
+                    return Err(error());
+                }
+                let wanted = if v.type_name.is_empty() { &part.type_name } else { &v.type_name };
+                let def = part.family.types.iter().find(|t| t.name == *wanted);
+                let changed = part.family.with_instance(def, &v.values);
+                if part.family.nested.is_empty() && part.family.blocks(Some(&changed))?.is_empty() {
+                    return Err(tr("These values make no geometry", "이 값으로는 형상을 만들 수 없습니다").into());
+                }
+            }
+        }
+        let list = self.nested_values.entry(element).or_default();
+        match value.filter(|v| *v != PartValue::default()) {
+            Some(v) => list.insert(path.to_string(), v),
+            None => list.remove(path),
+        };
+        if list.is_empty() {
+            self.nested_values.remove(&element);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::family::FamilyCategory;
+    use crate::model::{Category, Kind};
+    use glam::DVec2;
+
+    fn desk() -> Family {
+        let mut top = Family::template(FamilyCategory::Furniture);
+        top.name = "Desk".into();
+        top.ensure_type_ids();
+        top
+    }
+
+    fn handle() -> Family {
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        f.name = "Handle".into();
+        for p in &mut f.params {
+            p.value = 100.0;
+            p.instance = p.name == "Width";
+        }
+        f.types[0].name = "Small".into();
+        f.types.push(TypeDef { id: 0, name: "Tall".into(), values: vec![("Height".into(), 300.0)] });
+        f.ensure_type_ids();
+        f
+    }
+
+    fn placed(p: &mut Project, f: &Family) -> u64 {
+        let t = p.load_family(f).unwrap();
+        let level = p.levels[0].id;
+        p.add(t, Kind::Component { level, offset: 0.0, position: DVec2::new(1000.0, 0.0), angle: 0.0 })
+    }
+
+    fn volume(p: &Project, id: u64) -> f64 {
+        p.prisms().iter().filter(|s| s.owner == id).map(|s| s.volume()).sum()
+    }
+
+    #[test]
+    fn nested_families_follow_the_parent_and_survive_saving() {
+        let mut f = desk();
+        let alone = {
+            let mut p = Project::new();
+            let id = placed(&mut p, &f);
+            volume(&p, id)
+        };
+        let n = f.insert_child(handle()).unwrap();
+        {
+            let nested = f.nested.iter_mut().find(|x| x.id == n).unwrap();
+            nested.x = "Width".into();
+            nested.z = "Height".into();
+            nested.links = vec![("Depth".into(), "Width/8".into())];
+        }
+        f.validate().unwrap();
+        let width = f.values(f.types.first()).unwrap()["Width"];
+        let mut p = Project::new();
+        let id = placed(&mut p, &f);
+        assert!((volume(&p, id) - alone - 100.0 * width / 8.0 * 100.0).abs() < 1.0);
+        let max = p.prisms().iter().flat_map(|s| s.poly.clone()).fold(f64::MIN, |m, v| m.max(v.x));
+        assert!((max - (1000.0 + width + 50.0)).abs() < 1.0);
+        // 유형을 바꾸면 하위 형상이 따라 바뀐다.
+        let before = volume(&p, id);
+        f.nested[0].type_name = "Tall".into();
+        p.load_family(&f).unwrap();
+        assert!(volume(&p, id) > before);
+        let text = serde_json::to_string(&p).unwrap();
+        let saved: Project = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved, p);
+        assert_eq!(volume(&saved, id), volume(&p, id));
+        let kept: Family = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(kept, f);
+    }
+
+    #[test]
+    fn cycles_depth_and_removal_are_checked() {
+        let mut f = desk();
+        f.ensure_uid();
+        assert!(f.insert_child(f.clone()).is_err());
+        let mut middle = handle();
+        middle.insert_child(desk()).unwrap();
+        assert!(f.insert_child(middle).is_err());
+        let mut chain = handle();
+        for i in 0..MAX_DEPTH {
+            let mut outer = handle();
+            outer.name = format!("Level {i}");
+            let result = outer.insert_child(chain.clone());
+            assert_eq!(result.is_err(), i + 2 > MAX_DEPTH, "{i}");
+            if result.is_ok() {
+                chain = outer;
+            }
+        }
+        let a = f.insert_child(handle()).unwrap();
+        let b = f.insert_child(handle()).unwrap();
+        assert_eq!(f.children.len(), 1);
+        f.remove_nested(a);
+        assert_eq!(f.children.len(), 1);
+        let mut other = handle();
+        other.name = "Knob".into();
+        f.replace_child(b, other).unwrap();
+        assert_eq!(f.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Knob"]);
+        f.remove_nested(b);
+        assert!(f.children.is_empty() && f.nested.is_empty());
+    }
+
+    #[test]
+    fn shared_parts_are_identified_scheduled_and_exported() {
+        let mut f = desk();
+        let n = f.insert_child(handle()).unwrap();
+        f.nested[0].z = "Height".into();
+        let mut p = Project::new();
+        let id = placed(&mut p, &f);
+        let path = n.to_string();
+        // 공유가 아니면 객체별로 바꿀 수 없다.
+        assert!(!p.parts(id)[0].nested.shared);
+        assert!(p.set_part_value(id, &path, Some(PartValue::default())).is_err());
+        f.nested[0].shared = true;
+        p.load_family(&f).unwrap();
+        assert!(p.parts(id)[0].nested.shared);
+        assert!(p.prisms().iter().any(|s| s.part.as_deref() == Some(path.as_str())));
+        let before = volume(&p, id);
+        let value = PartValue { type_name: "Tall".into(), values: [("Width".to_string(), 200.0)].into() };
+        p.set_part_value(id, &path, Some(value.clone())).unwrap();
+        assert!(volume(&p, id) > before * 1.0);
+        // 공유를 끄면 상위 설정으로 보이고, 다시 켜면 객체별 값이 돌아온다.
+        let changed = volume(&p, id);
+        f.nested[0].shared = false;
+        p.load_family(&f).unwrap();
+        assert!((volume(&p, id) - before).abs() < 1.0);
+        f.nested[0].shared = true;
+        p.load_family(&f).unwrap();
+        assert!((volume(&p, id) - changed).abs() < 1.0);
+        // 상위 패밀리를 다시 불러와도 객체별 값이 남는다.
+        p.load_family(&f).unwrap();
+        assert_eq!(p.nested_values[&id][&path], value);
+        let table = crate::schedule::schedule(&p, Category::Component);
+        assert_eq!(table.rows.len(), 2);
+        assert!(table.rows.iter().all(|r| r.1.len() == table.headers.len()));
+        let ifc = crate::ifc::export(&p);
+        assert!(ifc.contains("'Handle : Tall'"));
+        assert_eq!(ifc, crate::ifc::export(&p));
+        p.delete(&[id]);
+        assert!(p.nested_values.is_empty());
+    }
+}

@@ -230,6 +230,116 @@ fn round_table() -> Family {
     f
 }
 
+/// 중첩 패밀리의 삽입·배치·매개변수 연결·교체·삭제
+fn nested_editor(ui: &mut egui::Ui, f: &mut Family, current: usize) -> Result<(), String> {
+    let pick = || rfd::FileDialog::new().add_filter(tr("Giteul Family", "기틀 패밀리"), &["gfa"]).pick_file();
+    let mut result = Ok(());
+    ui.horizontal(|ui| {
+        if ui.button(tr("Insert from File", "파일에서 삽입")).clicked() {
+            if let Some(path) = pick() {
+                result = Family::load(&path).and_then(|child| f.insert_child(child).map(|_| ()));
+            }
+        }
+        ui.menu_button(tr("Insert Built-in", "기본 패밀리 삽입"), |ui| {
+            for c in FamilyCategory::ALL {
+                if ui.button(c.label()).clicked() {
+                    ui.close();
+                    let mut child = Family::template(c);
+                    if child.name == f.name {
+                        child.name += " 2";
+                    }
+                    result = f.insert_child(child).map(|_| ());
+                }
+            }
+        });
+    });
+    let values = f.values(f.types.get(current)).unwrap_or_default();
+    let parent_params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    let (mut remove, mut replace) = (None, None);
+    for i in 0..f.nested.len() {
+        let mut n = f.nested[i].clone();
+        let Some(child) = f.child(&n.child) else { continue };
+        let types: Vec<String> = child.types.iter().map(|t| t.name.clone()).collect();
+        let params: Vec<String> = child.params.iter().filter(|p| p.formula.trim().is_empty()).map(|p| p.name.clone()).collect();
+        let title = format!("{} — {} ({})", n.name, child.name, child.category.label());
+        ui.push_id(n.id, |ui| {
+            ui.separator();
+            ui.strong(title);
+            egui::Grid::new("place").num_columns(2).show(ui, |ui| {
+                ui.label(tr("Name", "이름"));
+                ui.text_edit_singleline(&mut n.name);
+                ui.end_row();
+                ui.label(tr("Type", "유형"));
+                egui::ComboBox::from_id_salt("child_type").selected_text(&n.type_name).show_ui(ui, |ui| {
+                    for t in &types {
+                        ui.selectable_value(&mut n.type_name, t.clone(), t);
+                    }
+                });
+                ui.end_row();
+                for (label, expr) in [
+                    ("X", &mut n.x),
+                    ("Y", &mut n.y),
+                    ("Z", &mut n.z),
+                    (tr("Rotation (deg)", "회전 (도)"), &mut n.angle),
+                    (tr("Visible (0 = hide)", "표시 (0이면 숨김)"), &mut n.visible),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::TextEdit::singleline(expr).desired_width(160.0));
+                    ui.end_row();
+                }
+                let mut unlink = None;
+                for (k, (param, expr)) in n.links.iter_mut().enumerate() {
+                    ui.label(format!("{param} ="));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(expr).desired_width(130.0));
+                        if ui.small_button("×").clicked() {
+                            unlink = Some(k);
+                        }
+                    });
+                    ui.end_row();
+                }
+                if let Some(k) = unlink {
+                    n.links.remove(k);
+                }
+            });
+            ui.checkbox(&mut n.shared, tr("Shared", "공유"));
+            ui.horizontal(|ui| {
+                ui.menu_button(tr("Link Parameter", "매개변수 연결"), |ui| {
+                    for param in params.iter().filter(|p| !n.links.iter().any(|l| l.0 == **p)).cloned().collect::<Vec<_>>() {
+                        ui.menu_button(&param, |ui| {
+                            for parent in &parent_params {
+                                if ui.button(parent).clicked() {
+                                    ui.close();
+                                    n.links.push((param.clone(), parent.clone()));
+                                }
+                            }
+                        });
+                    }
+                });
+                if ui.button(tr("Replace", "교체")).clicked() {
+                    replace = Some(n.id);
+                }
+                if ui.button(tr("Delete", "삭제")).clicked() {
+                    remove = Some(n.id);
+                }
+            });
+            if let Err(e) = f.place_nested(&n, &values, None) {
+                ui.colored_label(Color32::from_rgb(255, 130, 110), e);
+            }
+        });
+        f.nested[i] = n;
+    }
+    if let Some(id) = replace {
+        if let Some(path) = pick() {
+            result = Family::load(&path).and_then(|child| f.replace_child(id, child));
+        }
+    }
+    if let Some(id) = remove {
+        f.remove_nested(id);
+    }
+    result
+}
+
 pub struct Editor {
     family: Family,
     saved: Family,
@@ -298,8 +408,12 @@ impl Editor {
         });
         let Some(path) = path else { return false };
         let path = path.with_extension("gfa");
-        match self.family.save(&path) {
+        let mut family = self.family.clone();
+        family.ensure_uid();
+        family.revision += 1;
+        match family.save(&path) {
             Ok(()) => {
+                self.family = family;
                 self.saved = self.family.clone();
                 self.message = trf!("Saved: {}", "저장: {}", path.display());
                 self.path = Some(path);
@@ -539,6 +653,11 @@ impl Editor {
         });
 
         ui.separator();
+        ui.collapsing(tr("Nested Families", "중첩 패밀리"), |ui| {
+            if let Err(e) = nested_editor(ui, f, self.current) {
+                self.message = e;
+            }
+        });
         ui.collapsing(tr("Reference Planes", "참조 평면"), |ui| {
             let mut delete = None;
             for axis in 0..3 {

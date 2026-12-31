@@ -31,6 +31,7 @@ mod link;
 mod link_ui;
 mod model;
 mod modify;
+mod nested;
 mod phase;
 mod quality;
 mod quality_ui;
@@ -3687,6 +3688,90 @@ impl App {
         chosen
     }
 
+    /// 선택한 객체의 공유 구성요소. 유형과 객체별 매개변수를 따로 정한다.
+    fn shared_parts(&mut self, ui: &mut egui::Ui, id: u64) {
+        let own = self.project.nested_values.get(&id).cloned().unwrap_or_default();
+        let parent = self
+            .project
+            .element(id)
+            .and_then(|e| self.project.ty(e.type_id))
+            .and_then(|t| Some(&self.project.families.iter().find(|f| f.id == t.source)?.family));
+        if parent.is_none_or(|f| f.nested.is_empty()) {
+            return;
+        }
+        // (경로, 깊이, 이름, 분류, 유형, 유형 목록, 객체별 매개변수(이름, 값, 종류))
+        type Row = (String, usize, String, String, String, Vec<String>, Vec<(String, f64, family::ParamKind)>);
+        let rows: Vec<Row> = self
+            .project
+            .parts(id)
+            .iter()
+            .filter(|p| p.nested.shared)
+            .map(|p| {
+                let def = p.family.types.iter().find(|t| t.name == p.type_name);
+                let values = own.get(&p.path).map(|v| p.family.with_instance(def, &v.values));
+                let values = p.family.values(values.as_ref().or(def)).unwrap_or_default();
+                let params = p
+                    .family
+                    .params
+                    .iter()
+                    .filter(|x| p.family.is_instance(&x.name) && !p.nested.links.iter().any(|l| l.0 == x.name))
+                    .map(|x| (x.name.clone(), values.get(&x.name).copied().unwrap_or(x.value), x.kind))
+                    .collect();
+                (
+                    p.path.clone(),
+                    p.depth,
+                    p.nested.name.clone(),
+                    p.family.category.label().to_string(),
+                    p.type_name.clone(),
+                    p.family.types.iter().map(|t| t.name.clone()).collect(),
+                    params,
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.strong(tr("Shared Components", "공유 구성요소"));
+        let mut change = None;
+        for (path, depth, name, category, type_name, types, params) in rows {
+            let mut value = own.get(&path).cloned().unwrap_or_default();
+            let before = value.clone();
+            ui.push_id(&path, |ui| {
+                ui.label(format!("{}{name} ({category})", "  ".repeat(depth)));
+                let mut chosen = type_name.clone();
+                egui::ComboBox::from_id_salt("part_type").selected_text(&type_name).show_ui(ui, |ui| {
+                    for t in &types {
+                        ui.selectable_value(&mut chosen, t.clone(), t);
+                    }
+                });
+                if chosen != type_name {
+                    value.type_name = chosen;
+                }
+                for (param, current, kind) in params {
+                    ui.horizontal(|ui| {
+                        ui.label(&param);
+                        let mut shown = current / kind.scale();
+                        if ui.add(egui::DragValue::new(&mut shown).range(0.0..=100000.0).update_while_editing(false)).changed() {
+                            value.values.insert(param.clone(), shown * kind.scale());
+                        }
+                    });
+                }
+                if own.contains_key(&path) && ui.small_button(tr("Reset", "초기화")).clicked() {
+                    value = Default::default();
+                }
+            });
+            if value != before {
+                change = Some((path, value));
+            }
+        }
+        if let Some((path, value)) = change {
+            if let Err(e) = self.edit(|p| p.set_part_value(id, &path, Some(value))) {
+                self.message = e;
+            }
+        }
+    }
+
     fn instance_parameters(&mut self, ui: &mut egui::Ui, id: u64) {
         let Some((family, def)) = self.project.element(id).and_then(|e| self.project.ty(e.type_id)).and_then(|t| {
             let family = &self.project.families.iter().find(|f| f.id == t.source)?.family;
@@ -4129,6 +4214,7 @@ impl App {
             }
             self.edit(|p| p.replace_element(e));
             self.instance_parameters(ui, id);
+            self.shared_parts(ui, id);
             self.slope_and_panels(ui, id);
             self.identity_data(ui, id);
             if matches!(self.project.element(id).map(|e| &e.kind), Some(Kind::Wall { .. })) {

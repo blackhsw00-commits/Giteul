@@ -50,6 +50,12 @@ fn guid(kind: u64, id: u64) -> String {
     format!("'{}'", String::from_utf8_lossy(&out))
 }
 
+/// 공유 구성요소의 GlobalId. 같은 객체의 같은 경로는 항상 같다.
+fn part_guid(element: u64, path: &str) -> String {
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    guid(hash | 1 << 63, element)
+}
+
 fn real(v: f64) -> String {
     let v = if v.abs() < 5e-7 { 0.0 } else { v };
     let s = format!("{v:.6}");
@@ -287,7 +293,7 @@ pub fn export(project: &Project) -> String {
         f.add(format!("IFCRELAGGREGATES({},$,$,$,#{building},{})", guid(3, 1), list(&storeys)));
     }
 
-    let mut solids: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut solids: HashMap<(u64, Option<String>), Vec<usize>> = HashMap::new();
     for prism in project.prisms() {
         let n = prism.poly.len();
         if n < 3 || prism.z1 - prism.z0 < 1e-6 {
@@ -329,14 +335,14 @@ pub fn export(project: &Project) -> String {
             }
         }
         let shell = f.add(format!("IFCCLOSEDSHELL({})", list(&faces)));
-        solids.entry(prism.owner).or_default().push(f.add(format!("IFCFACETEDBREP(#{shell})")));
+        solids.entry((prism.owner, prism.part.clone())).or_default().push(f.add(format!("IFCFACETEDBREP(#{shell})")));
     }
 
     // 불러올 때 검사한 내용이므로 잘못된 매핑은 건너뛴다.
     let mappings = parse_mapping(&project.ifc_mapping).unwrap_or_default();
     let mut contained: Vec<Vec<usize>> = vec![vec![]; levels.len()];
     for e in &project.elements {
-        let (Some(items), Some(ty)) = (solids.get(&e.id), project.ty(e.type_id)) else { continue };
+        let Some(ty) = project.ty(e.type_id) else { continue };
         let Some(name) = class(ty.category) else { continue };
         // 로드한 패밀리는 패밀리 분류의 IFC 객체로 쓴다.
         let family = project.family_category(e.type_id).filter(|c| *c != crate::family::FamilyCategory::Component);
@@ -356,6 +362,28 @@ pub fn export(project: &Project) -> String {
             | Kind::Stair { level, .. }
             | Kind::Railing { level, .. } => Some(*level),
         };
+        // 공유 중첩 패밀리는 객체 식별자와 경로에서 만든 별도의 IFC 객체로 쓴다.
+        let shared: Vec<crate::nested::Part> = project.parts(e.id).into_iter().filter(|p| p.nested.shared).collect();
+        for part in &shared {
+            let Some(items) = solids.get(&(e.id, Some(part.path.clone()))) else { continue };
+            let (entity, kind) = part.family.category.ifc();
+            let shape = f.add(format!("IFCSHAPEREPRESENTATION(#{context},'Body','Brep',{})", list(items)));
+            let product = f.add(format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape}))"));
+            let title = text(&format!("{} : {}", part.family.name, part.type_name));
+            let head = format!("{},$,{title},$,{},#{placement},#{product},$", part_guid(e.id, &part.path), text(&part.type_name));
+            let tail = match part.family.category {
+                crate::family::FamilyCategory::Door | crate::family::FamilyCategory::Window => ",$,$,$,$,$".to_string(),
+                _ if kind != "NOTDEFINED" => format!(",.{kind}."),
+                _ => ",$".to_string(),
+            };
+            let id = f.add(format!("{entity}({head}{tail})"));
+            if let Some(i) = level.and_then(|l| levels.iter().position(|x| x.id == l)) {
+                contained[i].push(id);
+            } else if let Some(first) = contained.first_mut() {
+                first.push(id);
+            }
+        }
+        let Some(items) = solids.get(&(e.id, None)) else { continue };
         let shape = f.add(format!("IFCSHAPEREPRESENTATION(#{context},'Body','Brep',{})", list(items)));
         let product = f.add(format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape}))"));
         let head =

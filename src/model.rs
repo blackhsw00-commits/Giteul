@@ -335,6 +335,15 @@ fn is_default_phase(filter: &crate::phase::PhaseFilter) -> bool {
     *filter == Default::default()
 }
 
+/// 패밀리 좌표계를 놓는 자리
+#[derive(Clone, Copy)]
+struct Frame {
+    origin: DVec2,
+    x: DVec2,
+    y: DVec2,
+    z: f64,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Project {
     pub format: String,
@@ -350,6 +359,9 @@ pub struct Project {
     /// 객체 -> 인스턴스 매개변수 값
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub instance_values: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>,
+    /// 객체 -> 하위 구성요소 경로 -> 객체별 유형과 값
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub nested_values: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, crate::nested::PartValue>>,
     #[serde(default)]
     pub terrain: Option<Terrain>,
     #[serde(default)]
@@ -899,6 +911,8 @@ pub struct Prism {
     pub posts: Option<Vec<bool>>,
     /// 기울임: (기준점, 기울기). 위아래 면을 함께 기울인다.
     pub tilt: Option<(DVec2, DVec2)>,
+    /// 공유 중첩 패밀리의 형상이면 그 경로
+    pub part: Option<String>,
 }
 
 /// 인접한 옆면의 각도가 이보다 작으면 곡면으로 보고 부드럽게 칠한다.
@@ -919,6 +933,7 @@ impl Prism {
             hidden: vec![],
             posts: None,
             tilt: None,
+            part: None,
         }
     }
     pub fn top_poly(&self) -> &[DVec2] {
@@ -1353,6 +1368,7 @@ impl Project {
             elements: vec![],
             families: vec![],
             instance_values: Default::default(),
+            nested_values: Default::default(),
             terrain: None,
             sections: vec![],
             dimensions: vec![],
@@ -2467,20 +2483,6 @@ impl Project {
         out
     }
 
-    /// 객체에 적용할 유형 값. 인스턴스 값 때문에 형상을 만들 수 없으면 유형 값을 쓴다.
-    fn blocks_of(&self, owner: u64, loaded: &LoadedFamily, t: &FamilyType) -> Vec<crate::family::Block> {
-        let family = &loaded.family;
-        let def = family.types.iter().find(|d| d.name == t.name);
-        if let Some(values) = self.instance_values.get(&owner) {
-            if let Ok(blocks) = family.blocks(Some(&family.with_instance(def, values))) {
-                if !blocks.is_empty() {
-                    return blocks;
-                }
-            }
-        }
-        family.blocks(def).unwrap_or_default()
-    }
-
     /// 객체의 인스턴스 값을 정한다. None이면 유형 값으로 되돌린다.
     pub fn set_instance_value(&mut self, id: u64, name: &str, value: Option<f64>) -> Result<(), String> {
         let loaded = self
@@ -2514,10 +2516,65 @@ impl Project {
 
     fn family_prisms(&self, owner: u64, t: &FamilyType, origin: DVec2, x: DVec2, y: DVec2, z: f64) -> Vec<Prism> {
         let Some(loaded) = self.families.iter().find(|f| f.id == t.source) else { return vec![] };
-        let at = |px: f64, py: f64| origin + x * px + y * py;
+        let family = &loaded.family;
+        let def = family.types.iter().find(|d| d.name == t.name);
+        // 인스턴스 값 때문에 형상을 만들 수 없으면 유형 값을 쓴다.
+        let own = self
+            .instance_values
+            .get(&owner)
+            .map(|v| family.with_instance(def, v))
+            .filter(|d| family.blocks(Some(d)).is_ok_and(|b| !b.is_empty()));
         let mut out = Vec::new();
-        for b in self.blocks_of(owner, loaded, t) {
-            let base = |poly| Prism { material: Some(b.material), ..Prism::new(owner, t.category, poly, z + b.min[2], z + b.max[2]) };
+        let frame = Frame { origin, x, y, z };
+        self.place_family(owner, t.category, family, own.as_ref().or(def), frame, "", None, &mut out);
+        out
+    }
+
+    /// 패밀리의 형상과 중첩 패밀리를 주어진 좌표계에 놓는다. part는 가장 가까운 공유 배치의 경로
+    #[allow(clippy::too_many_arguments)]
+    fn place_family(
+        &self,
+        owner: u64,
+        category: Category,
+        family: &Family,
+        def: Option<&crate::family::TypeDef>,
+        frame: Frame,
+        path: &str,
+        part: Option<&str>,
+        out: &mut Vec<Prism>,
+    ) {
+        let Frame { origin, x, y, z } = frame;
+        let start = out.len();
+        self.block_prisms(owner, category, family, family.blocks(def).unwrap_or_default(), frame, out);
+        for prism in &mut out[start..] {
+            prism.part = part.map(str::to_string);
+        }
+        let Ok(values) = family.values(def) else { return };
+        let own = self.nested_values.get(&owner);
+        for n in &family.nested {
+            let path = crate::nested::join(path, n.id);
+            let value = own.filter(|_| n.shared).and_then(|o| o.get(&path));
+            let Ok(Some(placed)) = family.place_nested(n, &values, value) else { continue };
+            let (sin, cos) = placed.angle.sin_cos();
+            let child = Frame { origin: origin + x * placed.x + y * placed.y, x: x * cos + y * sin, y: y * cos - x * sin, z: z + placed.z };
+            let part = if n.shared { Some(path.as_str()) } else { part };
+            self.place_family(owner, category, placed.child, Some(&placed.def), child, &path, part, out);
+        }
+    }
+
+    fn block_prisms(
+        &self,
+        owner: u64,
+        category: Category,
+        family: &Family,
+        blocks: Vec<crate::family::Block>,
+        frame: Frame,
+        out: &mut Vec<Prism>,
+    ) {
+        let Frame { origin, x, y, z } = frame;
+        let at = |px: f64, py: f64| origin + x * px + y * py;
+        for b in blocks {
+            let base = |poly| Prism { material: Some(b.material), ..Prism::new(owner, category, poly, z + b.min[2], z + b.max[2]) };
             let size = [0, 1, 2].map(|i| b.max[i] - b.min[i]);
             let chamfer = b.chamfer.min(size[0].min(size[1]).min(size[2]) / 2.0 - 0.5).max(0.0);
             let segments = b.segments.clamp(1, 12) as usize;
@@ -2528,7 +2585,7 @@ impl Project {
                     (chamfer * (1.0 - a.sin()), chamfer * (1.0 - a.cos()), a)
                 })
                 .collect();
-            let solid = loaded.family.solids.get(b.solid);
+            let solid = family.solids.get(b.solid);
             if !b.cuts.is_empty() {
                 let flat = |ring: &[[f64; 2]]| ring.iter().map(|p| DVec2::from_array(*p)).collect::<Vec<_>>();
                 let subject = match b.section.as_ref().filter(|x| x.valid()) {
@@ -2671,7 +2728,6 @@ impl Project {
                 }
             }
         }
-        out
     }
 
     /// 패밀리를 프로젝트에 로드한다. 같은 이름이 있으면 덮어쓰고 배치된 객체를 갱신한다.
@@ -2766,6 +2822,7 @@ impl Project {
         self.elements.retain(|e| !ids.contains(&e.id) && !matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)));
         let kept = &self.elements;
         self.instance_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
+        self.nested_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.grids.retain(|g| !ids.contains(&g.id));
         self.sections.retain(|s| !ids.contains(&s.id));
         self.dimensions.retain(|d| !ids.contains(&d.id));
@@ -2901,6 +2958,9 @@ impl Project {
             }
             if let Some(values) = self.instance_values.get(&e.id).cloned() {
                 self.instance_values.insert(map[&e.id], values);
+            }
+            if let Some(values) = self.nested_values.get(&e.id).cloned() {
+                self.nested_values.insert(map[&e.id], values);
             }
             e.id = map[&e.id];
             self.elements.push(e);

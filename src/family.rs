@@ -380,6 +380,19 @@ pub struct Family {
     pub planes: Vec<Plane>,
     pub solids: Vec<Solid>,
     pub types: Vec<TypeDef>,
+    /// 파일 경로와 무관한 식별자와 개정 번호
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+    #[serde(default, skip_serializing_if = "no_id")]
+    pub revision: u64,
+    /// 중첩 패밀리의 정의와 배치
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Family>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<crate::nested::Nested>,
+    /// 이 버전이 모르는 항목은 그대로 보존한다.
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -982,6 +995,11 @@ impl Family {
             planes: vec![],
             solids: vec![],
             types: vec![],
+            uid: String::new(),
+            revision: 0,
+            children: vec![],
+            nested: vec![],
+            extra: Default::default(),
         }
     }
 
@@ -1118,7 +1136,7 @@ impl Family {
             }
         }
         for t in &self.types {
-            if self.blocks(Some(t))?.is_empty() {
+            if self.blocks(Some(t))?.is_empty() && self.nested.is_empty() {
                 return Err(trf!("{}: no geometry", "{}: 형상이 없습니다", t.name));
             }
             if self.category.is_opening() {
@@ -1132,7 +1150,7 @@ impl Family {
                 }
             }
         }
-        Ok(())
+        self.validate_nested()
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
