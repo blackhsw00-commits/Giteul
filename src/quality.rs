@@ -32,10 +32,11 @@ pub enum Check {
     Mesh,
     Property,
     Duplicate,
+    Solid,
 }
 
 impl Check {
-    pub const ALL: [Check; 18] = [
+    pub const ALL: [Check; 19] = [
         Check::DuplicateId,
         Check::Host,
         Check::Level,
@@ -54,6 +55,7 @@ impl Check {
         Check::Mesh,
         Check::Property,
         Check::Duplicate,
+        Check::Solid,
     ];
 
     pub fn label(self) -> &'static str {
@@ -76,6 +78,7 @@ impl Check {
             Self::Mesh => tr("Mesh", "메시·형상"),
             Self::Property => tr("Source properties", "원본 속성"),
             Self::Duplicate => tr("Duplicate object", "중복 객체"),
+            Self::Solid => tr("Invalid solid", "잘못된 솔리드"),
         }
     }
 }
@@ -288,6 +291,27 @@ fn drop_references(p: &mut Project) {
     p.nested_values.retain(|id, _| has.contains(id));
     p.instance_texts.retain(|id, _| has.contains(id));
     p.hosting.retain(|id, _| has.contains(id));
+}
+
+/// 객체의 형상 조각이 닫혀 있고 면 방향이 바른지 검사한다.
+fn solids(r: &mut Report) {
+    let p = r.p;
+    // 좌표가 잘못된 프로젝트는 형상을 만들 수 없다.
+    if r.out.iter().any(|i| i.check == Check::Coordinates) {
+        return;
+    }
+    let mut seen = HashSet::new();
+    for prism in p.prisms() {
+        // 잘못된 좌표와 치수는 앞의 검사에서 알린다.
+        let finite = prism.poly.iter().chain(prism.top_poly()).all(|q| q.is_finite()) && prism.z0.is_finite() && prism.z1.is_finite();
+        if !finite || prism.poly.len() < 3 || prism.z1 - prism.z0 < 1e-6 || seen.contains(&prism.owner) {
+            continue;
+        }
+        if let (Err(text), Some(e)) = (crate::solid::check(&prism), p.element(prism.owner)) {
+            seen.insert(prism.owner);
+            r.element(Check::Solid, Severity::Error, e, text, None);
+        }
+    }
 }
 
 fn references(r: &mut Report) {
@@ -817,7 +841,7 @@ fn marks(r: &mut Report) {
 /// 프로젝트 전체를 검사한다. 심각한 것부터 늘어놓는다.
 pub fn check(p: &Project) -> Vec<Issue> {
     let mut r = Report { p, out: Vec::new() };
-    for step in [ids, references, geometry, wall_joins, openings, boundaries, constraints, materials, ifc, marks, links] {
+    for step in [ids, references, geometry, wall_joins, openings, boundaries, constraints, materials, ifc, marks, links, solids] {
         step(&mut r);
     }
     r.out.sort_by_key(|i| (i.severity, i.check, i.id));

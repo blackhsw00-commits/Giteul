@@ -51,6 +51,7 @@ mod schedule;
 mod sets;
 mod settings;
 mod sheet;
+mod solid;
 mod terrain;
 mod theme;
 mod timeliner;

@@ -999,6 +999,7 @@ impl Prism {
         }
         let n = self.poly.len();
         let top = self.top_poly();
+        let ccw = polygon_area(&self.poly) > 0.0;
         let faces: Vec<DVec3> = (0..n).map(|i| self.face_normal(i)).collect();
         for i in 0..n {
             if self.hidden.contains(&i) {
@@ -1016,8 +1017,11 @@ impl Prism {
                     [start, end, end, start]
                 }
             };
-            out.push(([normals[0], normals[1], normals[2]], [corners[0], corners[1], corners[2]]));
-            out.push(([normals[0], normals[2], normals[3]], [corners[0], corners[2], corners[3]]));
+            // 시계 방향 다각형은 감는 순서를 뒤집어 모든 면이 바깥을 향하게 한다.
+            let turn = if ccw { [[0, 1, 2], [0, 2, 3]] } else { [[0, 2, 1], [0, 3, 2]] };
+            for t in turn {
+                out.push((t.map(|k| normals[k]), t.map(|k| corners[k])));
+            }
         }
         out
     }
