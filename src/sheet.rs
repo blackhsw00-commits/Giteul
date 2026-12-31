@@ -498,6 +498,18 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
     {
         out.push(Prim::Text(DVec2::new(size.x - 60.0, y), h, text));
     }
+    // 개정표: 표제란 바로 위에 번호, 날짜, 내용을 아래에서 위로 쌓는다.
+    let revisions = p.revisions.get(&sheet.id).map_or(&[][..], Vec::as_slice);
+    let heading = (!revisions.is_empty()).then(|| ["Rev".to_string(), "Date".to_string(), "Description".to_string()]);
+    let lines =
+        heading.into_iter().chain(revisions.iter().enumerate().map(|(i, (date, text))| [(i + 1).to_string(), date.clone(), text.clone()]));
+    for (row, cells) in lines.enumerate() {
+        let y = top + 5.0 * row as f64;
+        out.push(Prim::Polygon(rect(DVec2::new(block.x, y), DVec2::new(size.x - 10.0, y + 5.0)), None));
+        for (x, cell) in [5.0, 20.0, 65.0].into_iter().zip(cells) {
+            out.push(Prim::Text(DVec2::new(block.x + x, y + 2.5), 2.2, cell));
+        }
+    }
     let mut boxes = Vec::new();
     for v in &sheet.viewports {
         if let Some(table) = table_of(p, v.view) {
@@ -764,5 +776,8 @@ mod tests {
         assert!(prims.iter().any(|q| matches!(q, Prim::Text(_, _, t) if t == "Client: Kim")));
         let saved: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(saved.info, p.info);
+        p.revisions.insert(s.id, vec![("2026-12-31".into(), "Door moved".into())]);
+        let (prims, _) = compose(&p, &s);
+        assert!(prims.iter().any(|q| matches!(q, Prim::Text(_, _, t) if t == "Door moved")));
     }
 }

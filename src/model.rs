@@ -440,6 +440,9 @@ pub struct Project {
     /// 뷰 키별 객체 재지정: 색, 또는 None이면 영구 숨김
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub view_overrides: std::collections::BTreeMap<String, std::collections::BTreeMap<u64, Option<[u8; 3]>>>,
+    /// 시트별 개정 내역 (날짜, 내용). 표제란 위에 표로 쓴다.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub revisions: std::collections::BTreeMap<u64, Vec<(String, String)>>,
     /// 프로젝트 정보. 시트 표제란에 쓴다.
     #[serde(default, skip_serializing_if = "ProjectInfo::is_empty")]
     pub info: ProjectInfo,
@@ -1389,6 +1392,7 @@ impl Project {
             phasing: Default::default(),
             view_filters: Default::default(),
             info: Default::default(),
+            revisions: Default::default(),
             schedule_phase: Default::default(),
             view_overrides: Default::default(),
         };

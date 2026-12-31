@@ -109,6 +109,43 @@ impl App {
         if info != self.project.info {
             self.edit(|p| p.info = info);
         }
+        let old = self.project.revisions.get(&id).cloned().unwrap_or_default();
+        let mut revisions = old.clone();
+        ui.collapsing(tr("Revisions on this sheet", "이 시트의 개정"), |ui| {
+            let mut remove = None;
+            for (i, (date, text)) in revisions.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label((i + 1).to_string());
+                    ui.add(
+                        egui::TextEdit::singleline(date).id_salt(("revision date", i)).hint_text(tr("Date", "날짜")).desired_width(70.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .id_salt(("revision text", i))
+                            .hint_text(tr("Description", "내용"))
+                            .desired_width(90.0),
+                    );
+                    if ui.button("×").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                revisions.remove(i);
+            }
+            if ui.button(tr("Add Revision", "개정 추가")).clicked() {
+                revisions.push(Default::default());
+            }
+        });
+        if revisions != old {
+            self.edit(|p| {
+                if revisions.is_empty() {
+                    p.revisions.remove(&id);
+                } else {
+                    p.revisions.insert(id, revisions);
+                }
+            });
+        }
         ui.menu_button(tr("Add View", "뷰 추가"), |ui| {
             for v in views {
                 if ui.button(sheet::view_title(&self.project, v)).clicked() {
