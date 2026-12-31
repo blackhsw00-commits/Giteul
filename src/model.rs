@@ -414,6 +414,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub unjoined: std::collections::BTreeSet<(u64, u8)>,
     /// 요소의 마크·주석
+    /// 뷰 키별 필터
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub view_filters: std::collections::BTreeMap<String, Vec<crate::graphics::ViewFilter>>,
     /// 요소의 공정. 없으면 신축
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub phasing: std::collections::BTreeMap<u64, crate::phase::Phase>,
@@ -1351,6 +1354,7 @@ impl Project {
             remarks: Default::default(),
             hidden_categories: vec![],
             phasing: Default::default(),
+            view_filters: Default::default(),
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);

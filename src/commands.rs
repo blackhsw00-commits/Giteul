@@ -1,6 +1,6 @@
 //! 레빗의 편집 보조 명령: 인스턴스 선택, 유사 작성, 마지막 명령 반복, 우클릭 메뉴, 가시성, 선택 필터.
 
-use crate::graphics::Detail;
+use crate::graphics::{Detail, ViewFilter};
 use crate::i18n::{tr, trf};
 use crate::model::{Category, Kind, Project};
 use crate::settings::shortcut_label;
@@ -89,6 +89,9 @@ impl App {
         let view = self.view_key().and_then(|k| self.project.view_settings.get(&k)).copied().unwrap_or_default();
         let off = view.hidden;
         wanted.extend(self.project.hidden_by_phase(view.phase));
+        if let Some(key) = self.view_key() {
+            wanted.extend(self.project.hidden_by_filters(&key));
+        }
         if off != 0 {
             wanted.extend(self.project.elements.iter().filter(|e| category_off(off, self.project.category_of(e))).map(|e| e.id));
         }
@@ -286,6 +289,9 @@ impl App {
         let templates: Vec<String> = self.project.templates.iter().map(|t| t.name.clone()).collect();
         let linked = key.as_ref().and_then(|k| self.project.template_links.get(k)).cloned();
         let mut template = None;
+        let mut filter_change = None;
+        let sets: Vec<(u64, String)> = self.project.sets.iter().map(|s| (s.id, s.name.clone())).collect();
+        let filters = key.as_ref().and_then(|k| self.project.view_filters.get(k)).cloned().unwrap_or_default();
         egui::Window::new(tr("Visibility/Graphics", "가시성/그래픽"))
             .open(&mut open)
             .collapsible(false)
@@ -346,6 +352,40 @@ impl App {
                     });
                 }
                 ui.separator();
+                ui.label(tr("Filters (this view)", "필터 (이 뷰)"));
+                if sets.is_empty() {
+                    ui.weak(tr("Create a set in View > Sets first.", "먼저 뷰 > 세트에서 세트를 만드십시오."));
+                }
+                for (set, name) in &sets {
+                    let old = filters.iter().find(|f| f.set == *set).copied();
+                    let mut new = old;
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        let off = tr("Off", "끔");
+                        let text = match old {
+                            None => off,
+                            Some(ViewFilter { color: Some(_), .. }) => tr("Color", "색"),
+                            Some(_) => tr("Hide", "숨김"),
+                        };
+                        ui.add_enabled_ui(key.is_some(), |ui| {
+                            egui::ComboBox::from_id_salt(("view filter", set)).selected_text(text).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut new, None, off);
+                                let color = old.and_then(|f| f.color).unwrap_or([40, 160, 90]);
+                                if ui.selectable_label(old.is_some_and(|f| f.color.is_some()), tr("Color", "색")).clicked() {
+                                    new = Some(ViewFilter { set: *set, color: Some(color) });
+                                }
+                                ui.selectable_value(&mut new, Some(ViewFilter { set: *set, color: None }), tr("Hide", "숨김"));
+                            });
+                        });
+                        if let Some(color) = new.as_mut().and_then(|f| f.color.as_mut()) {
+                            ui.color_edit_button_srgb(color);
+                        }
+                    });
+                    if new != old {
+                        filter_change = Some((*set, new));
+                    }
+                }
+                ui.separator();
                 ui.label(tr("View templates", "뷰 템플릿"));
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.template_name).desired_width(160.0).hint_text(tr("Name", "이름")));
@@ -373,6 +413,9 @@ impl App {
                     });
                 }
             });
+        if let (Some((set, filter)), Some(key)) = (filter_change, &key) {
+            self.edit(|p| p.set_view_filter(key, set, filter));
+        }
         if off != self.project.hidden_categories {
             self.edit(|p| p.hidden_categories = off);
         }

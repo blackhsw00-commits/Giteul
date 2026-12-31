@@ -51,9 +51,56 @@ pub struct ViewTemplate {
     pub settings: ViewSettings,
     #[serde(default)]
     pub graphics: Graphics,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<ViewFilter>,
+}
+
+/// 뷰 필터: 선택 세트(검색 세트)에 맞는 객체를 이 뷰에서 칠하거나 숨긴다.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct ViewFilter {
+    pub set: u64,
+    /// None이면 숨김
+    pub color: Option<[u8; 3]>,
 }
 
 impl Project {
+    fn filtered(&self, key: &str) -> impl Iterator<Item = (Vec<u64>, Option<[u8; 3]>)> + '_ {
+        self.view_filters
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| self.sets.iter().find(|s| s.id == f.set).map(|s| (crate::sets::members(self, s), f.color)))
+    }
+
+    /// 필터가 숨기는 객체
+    pub fn hidden_by_filters(&self, key: &str) -> Vec<u64> {
+        self.filtered(key).filter(|f| f.1.is_none()).flat_map(|f| f.0).collect()
+    }
+
+    /// 필터가 칠하는 객체. 여러 필터에 걸리면 먼저 만든 세트의 색
+    pub fn filter_colors(&self, key: &str) -> std::collections::HashMap<u64, [u8; 3]> {
+        let mut out = std::collections::HashMap::new();
+        for (ids, color) in self.filtered(key) {
+            if let Some(color) = color {
+                for id in ids {
+                    out.entry(id).or_insert(color);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn set_view_filter(&mut self, key: &str, set: u64, filter: Option<ViewFilter>) {
+        let list = self.view_filters.entry(key.to_string()).or_default();
+        list.retain(|f| f.set != set);
+        list.extend(filter);
+        // 색이 겹칠 때의 순서를 세트 번호로 고정한다.
+        list.sort_by_key(|f| f.set);
+        if list.is_empty() {
+            self.view_filters.remove(key);
+        }
+    }
+
     pub fn graphics_of(&self, key: &str) -> Graphics {
         self.graphics.get(key).cloned().unwrap_or_default()
     }
@@ -74,7 +121,8 @@ impl Project {
         }
         let mut settings = self.view_settings.get(key).copied().unwrap_or_default();
         settings.section_box = None;
-        let template = ViewTemplate { name: name.to_string(), settings, graphics: self.graphics_of(key) };
+        let filters = self.view_filters.get(key).cloned().unwrap_or_default();
+        let template = ViewTemplate { name: name.to_string(), settings, graphics: self.graphics_of(key), filters };
         match self.templates.iter_mut().find(|t| t.name == name) {
             Some(old) => *old = template,
             None => self.templates.push(template),
@@ -99,6 +147,10 @@ impl Project {
         settings.section_box = self.view_settings.get(key).and_then(|s| s.section_box);
         self.view_settings.insert(key.to_string(), settings);
         self.set_graphics(key, t.graphics);
+        match t.filters.is_empty() {
+            true => drop(self.view_filters.remove(key)),
+            false => drop(self.view_filters.insert(key.to_string(), t.filters)),
+        }
         self.template_links.insert(key.to_string(), t.name);
     }
 
@@ -179,5 +231,30 @@ mod tests {
         assert_eq!(t.detail_lines(Detail::Coarse), Vec::<f64>::new());
         assert_eq!(t.detail_lines(Detail::Medium), vec![0.4, 0.6]);
         assert_eq!(t.detail_lines(Detail::Fine).len(), 4);
+    }
+
+    #[test]
+    fn view_filters_color_and_hide_set_members() {
+        let mut p = crate::link::tests::walls(2);
+        let ids: Vec<u64> = p.elements.iter().map(|e| e.id).collect();
+        for (i, item) in [ids[..1].to_vec(), ids.clone()].into_iter().enumerate() {
+            let id = p.take_id();
+            p.sets.push(crate::sets::SelectionSet { id, name: format!("s{i}"), content: crate::sets::Content::Items(item) });
+        }
+        let (a, b) = (p.sets[0].id, p.sets[1].id);
+        p.set_view_filter("3d", b, Some(ViewFilter { set: b, color: Some([0, 0, 255]) }));
+        p.set_view_filter("3d", a, Some(ViewFilter { set: a, color: Some([255, 0, 0]) }));
+        let colors = p.filter_colors("3d");
+        assert_eq!((colors[&ids[0]], colors[&ids[1]]), ([255, 0, 0], [0, 0, 255]));
+        p.set_view_filter("3d", a, Some(ViewFilter { set: a, color: None }));
+        assert_eq!(p.hidden_by_filters("3d"), vec![ids[0]]);
+        assert!(p.filter_colors("plan1-0").is_empty());
+        p.save_template("3d", "F");
+        p.apply_template("F", "plan9-0");
+        assert_eq!(p.view_filters["plan9-0"], p.view_filters["3d"]);
+        p.view_filters.remove("plan9-0");
+        p.set_view_filter("3d", a, None);
+        p.set_view_filter("3d", b, None);
+        assert!(p.view_filters.is_empty());
     }
 }

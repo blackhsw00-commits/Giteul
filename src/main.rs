@@ -2295,7 +2295,8 @@ impl App {
         let pen = |id: u64| self.project.element(id).map(|e| graphics.line(self.project.category_of(e)));
         let phase_filter = self.project.view_settings.get(&format!("plan{level}-{variant}")).map_or_else(Default::default, |v| v.phase);
         let phased = |id: u64| phase::PhaseFilter::tint(phase_filter, self.project.phase_of(id));
-        let color = |id: u64| match phased(id).or(pen(id).and_then(|p| p.color)) {
+        let filtered = self.project.filter_colors(&format!("plan{level}-{variant}"));
+        let color = |id: u64| match filtered.get(&id).copied().or_else(|| phased(id)).or_else(|| pen(id).and_then(|p| p.color)) {
             _ if selected(id) => BLUE,
             Some([r, g, b]) => Color32::from_rgb(r, g, b),
             None => crate::theme::ink(),
@@ -2357,7 +2358,8 @@ impl App {
                 continue;
             }
             let Some(s) = self.project.wall_shape(e.id) else { continue };
-            let fill = if selected(e.id) { Color32::from_rgb(52, 96, 150) } else { Color32::from_gray(96) };
+            let tint = filtered.get(&e.id).map(|&[r, g, b]| Color32::from_rgb(r / 2, g / 2, b / 2));
+            let fill = if selected(e.id) { Color32::from_rgb(52, 96, 150) } else { tint.unwrap_or(Color32::from_gray(96)) };
             // 다른 벽이 관통하는 곳에서 끊어 그린다.
             let cut_z = self.project.elevation(level) + self.project.plan_settings(level, variant).cut;
             for sections in self.project.wall_runs(e.id, &s, cut_z) {
@@ -3179,7 +3181,7 @@ impl App {
                 unseen.extend(gone);
                 Some(paint)
             }
-            None => self.clash.paint().or_else(|| self.compare.paint()).or_else(|| self.issue_paint()),
+            None => self.clash.paint().or_else(|| self.compare.paint()).or_else(|| self.issue_paint()).or_else(|| self.filter_paint()),
         };
         ui.painter_at(crop).add(egui_wgpu::Callback::new_paint_callback(
             rect,
@@ -3709,6 +3711,18 @@ impl App {
                 self.message = e;
             }
         }
+    }
+
+    /// 3D·입면·단면에 뷰 필터 색을 입힌다. 선택한 객체는 선택 색을 유지한다.
+    fn filter_paint(&self) -> Option<view::Paint> {
+        let colors: std::collections::HashMap<u64, [f32; 3]> = self
+            .project
+            .filter_colors(&self.view_key()?)
+            .into_iter()
+            .filter(|(id, _)| !self.selection.contains(id))
+            .map(|(id, c)| (id, c.map(|v| f32::from(v) / 255.0)))
+            .collect();
+        (!colors.is_empty()).then_some(view::Paint { colors, dim: false })
     }
 
     /// 선택한 객체의 공정을 한 번에 바꾼다.
