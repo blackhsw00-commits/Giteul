@@ -477,6 +477,8 @@ enum Action {
     HideCategory,
     IsolateCategory,
     HideCategoryInView,
+    /// 선택 객체를 이 뷰에 저장해 숨기거나 색을 지정한다.
+    OverrideInView(Option<Option<[u8; 3]>>),
     ZoomOut,
     ZoomPrevious,
     RevealHidden,
@@ -1034,7 +1036,15 @@ impl App {
                 self.revealed.clear();
             }
             Action::RevealHidden => self.reveal = !self.reveal,
+            Action::OverrideInView(value) => self.override_in_view(value),
             Action::UnhideElement => {
+                if let Some(key) = self.view_key() {
+                    let own = self.project.view_overrides.get(&key);
+                    let ids: Vec<u64> = self.selection.iter().copied().filter(|id| own.is_some_and(|o| o.get(id) == Some(&None))).collect();
+                    if !ids.is_empty() {
+                        self.edit(|p| p.set_override(&key, &ids, None));
+                    }
+                }
                 for id in &self.selection {
                     self.hidden.remove(id);
                     self.revealed.remove(id);
@@ -2138,6 +2148,7 @@ impl App {
                                 "SO" => Some(Action::SetTool(Tool::Opening)),
                                 "ME" => Some(Action::SetTool(Tool::Measure)),
                                 "HH" => Some(Action::Hide),
+                                "EH" => Some(Action::OverrideInView(Some(None))),
                                 "HI" => Some(Action::Isolate),
                                 "HR" => Some(Action::Unhide),
                                 "GP" => Some(Action::Group),

@@ -417,6 +417,9 @@ pub struct Project {
     /// 뷰 키별 필터
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub view_filters: std::collections::BTreeMap<String, Vec<crate::graphics::ViewFilter>>,
+    /// 뷰 키별 객체 재지정: 색, 또는 None이면 영구 숨김
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub view_overrides: std::collections::BTreeMap<String, std::collections::BTreeMap<u64, Option<[u8; 3]>>>,
     /// 요소의 공정. 없으면 신축
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub phasing: std::collections::BTreeMap<u64, crate::phase::Phase>,
@@ -1355,6 +1358,7 @@ impl Project {
             hidden_categories: vec![],
             phasing: Default::default(),
             view_filters: Default::default(),
+            view_overrides: Default::default(),
         };
         p.add_level("Level 1", 0.0);
         p.add_level("Level 2", 3000.0);

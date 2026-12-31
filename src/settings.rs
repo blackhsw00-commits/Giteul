@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::RwLock;
 
 /// (기본 단축키, 영어 이름, 한국어 이름). 기본 단축키가 명령의 ID다.
-pub const COMMANDS: [(&str, &str, &str); 65] = [
+pub const COMMANDS: [(&str, &str, &str); 66] = [
     ("MD", "Select", "선택"),
     ("WA", "Wall", "벽"),
     ("DR", "Door", "문"),
@@ -41,6 +41,7 @@ pub const COMMANDS: [(&str, &str, &str); 65] = [
     ("ME", "Measure", "측정"),
     ("HH", "Hide", "숨기기"),
     ("HI", "Isolate", "격리"),
+    ("EH", "Hide in View", "뷰에서 숨기기"),
     ("HR", "Reset Hidden", "숨김 해제"),
     ("GP", "Group", "그룹"),
     ("UG", "Ungroup", "그룹 해제"),

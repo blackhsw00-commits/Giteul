@@ -102,6 +102,17 @@ impl App {
         self.hidden.extend(self.by_category.iter().copied());
     }
 
+    pub(crate) fn override_in_view(&mut self, value: Option<Option<[u8; 3]>>) {
+        let Some(key) = self.view_key() else { return };
+        let ids = self.selection.clone();
+        if ids.is_empty() {
+            return;
+        }
+        self.edit(|p| p.set_override(&key, &ids, value));
+        // 색이 보이도록, 숨긴 객체가 남지 않도록 선택을 푼다.
+        self.selection.clear();
+    }
+
     /// 선택한 객체가 로드한 패밀리면 그 패밀리
     pub(crate) fn instance_family(&self) -> Option<crate::family::Family> {
         let e = self.project.element(*self.selection.first()?)?;
@@ -235,9 +246,31 @@ impl App {
             if item(ui, tr("Copy to Clipboard", "클립보드에 복사"), "Ctrl+C") {
                 chosen = Some(Action::Copy);
             }
-            if item(ui, tr("Hide in View", "뷰에서 숨기기"), &shortcut_label("HH")) {
+            if item(ui, tr("Hide Temporarily", "임시 숨기기"), &shortcut_label("HH")) {
                 chosen = Some(Action::Hide);
             }
+            if item(ui, tr("Hide in View", "뷰에서 숨기기"), &shortcut_label("EH")) {
+                chosen = Some(Action::OverrideInView(Some(None)));
+            }
+            ui.menu_button(tr("Override Color in View", "뷰에서 색 지정"), |ui| {
+                for (name, color) in [
+                    (tr("Red", "빨강"), [225, 80, 70]),
+                    (tr("Orange", "주황"), [235, 150, 40]),
+                    (tr("Green", "초록"), [40, 170, 90]),
+                    (tr("Blue", "파랑"), [50, 130, 230]),
+                    (tr("Purple", "보라"), [160, 90, 210]),
+                    (tr("Gray", "회색"), [125, 125, 132]),
+                ] {
+                    if ui.button(name).clicked() {
+                        chosen = Some(Action::OverrideInView(Some(Some(color))));
+                        ui.close();
+                    }
+                }
+                if ui.button(tr("Reset", "원래대로")).clicked() {
+                    chosen = Some(Action::OverrideInView(None));
+                    ui.close();
+                }
+            });
             // 분류 명령은 객체에만 적용된다.
             if self.selection.iter().any(|id| self.project.element(*id).is_some()) {
                 if item(ui, tr("Hide Category", "분류 숨기기"), &shortcut_label("HC")) {

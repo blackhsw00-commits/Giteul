@@ -74,7 +74,22 @@ impl Project {
 
     /// 필터가 숨기는 객체
     pub fn hidden_by_filters(&self, key: &str) -> Vec<u64> {
-        self.filtered(key).filter(|f| f.1.is_none()).flat_map(|f| f.0).collect()
+        let own = self.view_overrides.get(key).into_iter().flatten().filter(|o| o.1.is_none()).map(|o| *o.0);
+        self.filtered(key).filter(|f| f.1.is_none()).flat_map(|f| f.0).chain(own).collect()
+    }
+
+    /// 이 뷰에서 객체를 따로 지정한다. Some(Some(색)), Some(None)=숨김, None=원래대로
+    pub fn set_override(&mut self, key: &str, ids: &[u64], value: Option<Option<[u8; 3]>>) {
+        let list = self.view_overrides.entry(key.to_string()).or_default();
+        for id in ids {
+            match value {
+                Some(v) => list.insert(*id, v),
+                None => list.remove(id),
+            };
+        }
+        if list.is_empty() {
+            self.view_overrides.remove(key);
+        }
     }
 
     /// 필터가 칠하는 객체. 여러 필터에 걸리면 먼저 만든 세트의 색
@@ -87,6 +102,8 @@ impl Project {
                 }
             }
         }
+        // 객체별 지정이 필터보다 우선한다.
+        out.extend(self.view_overrides.get(key).into_iter().flatten().filter_map(|(id, c)| c.map(|c| (*id, c))));
         out
     }
 
@@ -253,6 +270,12 @@ mod tests {
         p.apply_template("F", "plan9-0");
         assert_eq!(p.view_filters["plan9-0"], p.view_filters["3d"]);
         p.view_filters.remove("plan9-0");
+        p.set_override("3d", &ids[1..], Some(Some([9, 9, 9])));
+        assert_eq!(p.filter_colors("3d")[&ids[1]], [9, 9, 9]);
+        p.set_override("3d", &ids[1..], Some(None));
+        assert!(p.hidden_by_filters("3d").contains(&ids[1]));
+        p.set_override("3d", &ids[1..], None);
+        assert!(p.view_overrides.is_empty());
         p.set_view_filter("3d", a, None);
         p.set_view_filter("3d", b, None);
         assert!(p.view_filters.is_empty());
