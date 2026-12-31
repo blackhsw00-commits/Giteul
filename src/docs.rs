@@ -533,9 +533,15 @@ impl App {
             ViewId::Takeoff => (schedule::materials(&self.project), "Materials"),
             _ => (schedule::rooms(&self.project), "Rooms"),
         };
+        let mut phase = self.project.schedule_phase;
+        let phased = !self.project.phasing.is_empty() && matches!(self.view, ViewId::Schedule(_) | ViewId::Takeoff);
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(self.view_name(self.view));
+                if phased {
+                    ui.label(tr("Phase filter", "공정 필터"));
+                    crate::phase_choice(ui, "schedule phase", &mut phase);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr("Export CSV…", "CSV 내보내기…")).clicked() {
                         if let Some(path) =
@@ -574,5 +580,8 @@ impl App {
                 });
             });
         });
+        if phase != self.project.schedule_phase {
+            self.edit(|p| p.schedule_phase = phase);
+        }
     }
 }

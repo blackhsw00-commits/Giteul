@@ -230,6 +230,14 @@ fn properties(f: &mut File, element: u64, product: usize, project: &Project, ty:
     if ty.thickness > 0.0 {
         ids.push(f.add(format!("IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE({}),$)", real(ty.thickness))));
     }
+    // 공정은 IFC의 Status 값으로 쓴다.
+    if let Some(phase) = project.phase_of(element) {
+        let status = match phase {
+            crate::phase::Phase::Existing => "EXISTING",
+            crate::phase::Phase::Demolished => "DEMOLISH",
+        };
+        ids.push(f.add(format!("IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('{status}'),$)")));
+    }
     let set = f.add(format!("IFCPROPERTYSET({},$,'Pset_Giteul',$,{})", guid(7, element), list(&ids)));
     f.add(format!("IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{product}),#{set})", guid(8, element)));
 }

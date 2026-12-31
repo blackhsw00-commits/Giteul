@@ -315,6 +315,10 @@ pub struct Element {
     pub kind: Kind,
 }
 
+fn is_default_phase(filter: &crate::phase::PhaseFilter) -> bool {
+    *filter == Default::default()
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Project {
     pub format: String,
@@ -420,6 +424,9 @@ pub struct Project {
     /// 뷰 키별 객체 재지정: 색, 또는 None이면 영구 숨김
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub view_overrides: std::collections::BTreeMap<String, std::collections::BTreeMap<u64, Option<[u8; 3]>>>,
+    /// 일람표와 물량표에 적용하는 공정 필터
+    #[serde(default, skip_serializing_if = "is_default_phase")]
+    pub schedule_phase: crate::phase::PhaseFilter,
     /// 요소의 공정. 없으면 신축
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub phasing: std::collections::BTreeMap<u64, crate::phase::Phase>,
@@ -1358,6 +1365,7 @@ impl Project {
             hidden_categories: vec![],
             phasing: Default::default(),
             view_filters: Default::default(),
+            schedule_phase: Default::default(),
             view_overrides: Default::default(),
         };
         p.add_level("Level 1", 0.0);

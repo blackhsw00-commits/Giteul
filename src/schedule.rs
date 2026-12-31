@@ -47,6 +47,10 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         Stair => vec![tr("Risers", "챌판 수"), tr("Riser (mm)", "챌판 높이 (mm)"), tr("Tread (mm)", "디딤판 (mm)")],
     });
     headers.extend([tr("Mark", "마크"), tr("Comments", "주석")]);
+    // 공정을 쓰는 프로젝트만 공정 열을 둔다.
+    if !p.phasing.is_empty() {
+        headers.push(tr("Phase", "공정"));
+    }
     // 합계를 내는 열
     let summed: &[usize] = match category {
         Wall => &[2, 4, 5],
@@ -57,7 +61,7 @@ pub fn schedule(p: &Project, category: Category) -> Table {
     };
     let mut sums = vec![0.0; headers.len()];
     let mut rows = Vec::new();
-    for e in p.elements.iter().filter(|e| p.category_of(e) == category) {
+    for e in p.elements.iter().filter(|e| p.category_of(e) == category && p.schedule_phase.shows(p.phase_of(e.id))) {
         let Some(t) = p.ty(e.type_id) else { continue };
         let mut row = vec![format!("{} : {}", t.family, t.name)];
         let mut add = |row: &mut Vec<String>, v: f64| {
@@ -113,6 +117,9 @@ pub fn schedule(p: &Project, category: Category) -> Table {
         }
         let remark = p.remarks.get(&e.id).cloned().unwrap_or_default();
         row.extend([remark.mark, remark.comments]);
+        if !p.phasing.is_empty() {
+            row.push(crate::phase::label(p.phase_of(e.id)).to_string());
+        }
         rows.push((e.id, row));
     }
     let total = (0..headers.len())
@@ -246,5 +253,18 @@ mod tests {
         let quads = crate::docs::cut_quads(&s, glam::DVec2::new(-1000.0, 1000.0), glam::DVec2::X);
         assert_eq!(quads.len(), 1);
         assert!((quads[0][0].0 - 1000.0).abs() < 1e-6 && (quads[0][1].0 - 5000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn schedules_and_ifc_follow_phasing() {
+        let mut p = crate::link::tests::walls(3);
+        let id = p.elements[0].id;
+        assert_eq!(schedule(&p, Category::Wall).rows.len(), 3);
+        p.set_phase(&[id], Some(crate::phase::Phase::Demolished));
+        let all = schedule(&p, Category::Wall);
+        assert_eq!(all.headers.len(), all.rows[0].1.len());
+        p.schedule_phase = crate::phase::PhaseFilter::Completed;
+        assert_eq!(schedule(&p, Category::Wall).rows.len(), 2);
+        assert!(crate::ifc::export(&p).contains("IFCLABEL('DEMOLISH')"));
     }
 }
