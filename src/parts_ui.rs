@@ -146,7 +146,10 @@ impl App {
             if response.drag_stopped() {
                 self.part_drag = None;
                 if offset != DVec2::ZERO {
-                    self.edit_parts(|p, id, paths| p.move_parts(id, paths, offset, 0.0));
+                    self.edit_parts(|p, id, paths| {
+                        let d = p.part_frame(id).delta(offset);
+                        p.move_parts(id, paths, d, 0.0)
+                    });
                 }
             }
         }
@@ -166,17 +169,21 @@ impl App {
             return false;
         }
         let (origin, latest, shift) = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos(), i.modifiers.shift));
-        let plane = |p: egui::Pos2, z: f64| -> Option<DVec2> {
+        // 상위 객체의 면(기울었으면 기운 면)을 따라 끈다.
+        let id = self.part.as_ref().map_or(0, |p| p.0);
+        let frame = self.project.part_frame(id);
+        let up = frame.up();
+        let plane = |p: egui::Pos2, through: DVec3| -> Option<DVec3> {
             let (from, dir): (DVec3, DVec3) = cam.ray(rect, p);
-            let t = (z - from.z) / dir.z;
-            (dir.z.abs() > 1e-9 && t > 0.0).then(|| (from + dir * t).truncate())
+            let t = (through - from).dot(up) / dir.dot(up);
+            (dir.dot(up).abs() > 1e-9 && t > 0.0).then(|| from + dir * t)
         };
         if response.drag_started_by(PointerButton::Primary) && !shift {
             if let Some(start) = origin {
                 let hit = cam.pick_prism(rect, start, prisms).map(|h| h.1);
                 let paths: Vec<(u64, String)> = self.part_paths().iter().map(|p| (p.0, p.1.to_string())).collect();
                 let own = hit.filter(|s| s.nest.as_deref().is_some_and(|n| paths.iter().any(|p| p.0 == s.owner && under(n, &p.1))));
-                self.part_drag = own.and_then(|s| plane(start, s.z0).map(|p| p.extend(s.z0)));
+                self.part_drag = own.and_then(|s| s.poly.first().map(|q| q.extend(s.z0 + s.lift(*q)))).and_then(|q| plane(start, q));
                 // 상위 객체의 다른 부분을 끌어도 객체는 옮기지 않는다.
                 if self.part_drag.is_none() && hit.is_some_and(|s| paths.iter().any(|p| p.0 == s.owner)) {
                     return true;
@@ -184,8 +191,8 @@ impl App {
             }
         }
         let Some(start) = self.part_drag else { return false };
-        if let Some(now) = latest.and_then(|p| plane(p, start.z)) {
-            let offset = ((now - start.truncate()) / STEP).round() * STEP;
+        if let Some(now) = latest.and_then(|p| plane(p, start)) {
+            let offset = (frame.delta3(now - start).0 / STEP).round() * STEP;
             if let Some(pointer) = latest {
                 let text = trf!("Move {}", "이동 {}", crate::model::format_length(offset.length()));
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drag part")));
@@ -216,7 +223,7 @@ impl App {
                     self.points.push(p);
                     return true;
                 };
-                let d = p - a;
+                let d = self.part_local_delta(p - a);
                 if self.tool == Tool::Move {
                     self.edit_parts(|pr, id, paths| pr.move_parts(id, paths, d, 0.0));
                     self.set_tool(Tool::Select);
@@ -228,7 +235,8 @@ impl App {
             Tool::Rotate => {
                 if self.points.len() == 2 {
                     let (c, r) = (self.points[0], self.points[1]);
-                    let angle = (r - c).angle_to(p - c);
+                    let angle = self.part_local_delta(r - c).angle_to(self.part_local_delta(p - c));
+                    let c = self.part_local_point(c);
                     self.edit_parts(|pr, id, paths| pr.rotate_parts(id, paths, c, angle));
                     self.set_tool(Tool::Select);
                 } else if last.is_none_or(|a| a.distance(p) >= STEP) {
@@ -245,7 +253,7 @@ impl App {
                     let mut paths = vec![path];
                     paths.extend(self.part_more.clone());
                     let mut next = self.project.clone();
-                    let result = next.mirror_parts(id, &paths, a, p - a);
+                    let result = next.mirror_parts(id, &paths, self.part_local_point(a), self.part_local_delta(p - a));
                     self.take_parts(id, next, result);
                     self.set_tool(Tool::Select);
                 }
@@ -256,13 +264,26 @@ impl App {
                     return true;
                 };
                 if (p - a).length() >= STEP {
-                    let steps: Vec<DVec2> = (1..self.array_count).map(|k| (p - a) * f64::from(k as u32)).collect();
+                    let d = self.part_local_delta(p - a);
+                    let steps: Vec<DVec2> = (1..self.array_count).map(|k| d * f64::from(k as u32)).collect();
                     self.copy_parts_with(&steps, false);
                 }
             }
             _ => return false,
         }
         true
+    }
+
+    /// 화면의 이동량을 고른 객체의 좌표로 바꾼다.
+    fn part_local_delta(&self, d: DVec2) -> DVec2 {
+        self.part.as_ref().map_or(d, |p| self.project.part_frame(p.0).delta(d))
+    }
+
+    /// 화면의 점을 고른 구성요소 높이의 객체 좌표로 바꾼다.
+    fn part_local_point(&self, at: DVec2) -> DVec2 {
+        let Some((id, path)) = &self.part else { return at };
+        let z = self.project.part_pose(*id, path).map_or(0.0, |p| p.z);
+        self.project.part_frame(*id).point(at, z)
     }
 
     /// 새로 만든 복사본을 고른다.
@@ -350,7 +371,7 @@ impl App {
         }
         self.part_tools(ui, locked);
         ui.add_enabled_ui(!locked, |ui| {
-            ui.label(tr("Move all by (mm)", "함께 이동 (mm)"));
+            ui.label(tr("Move all by, parent axes (mm)", "함께 이동, 상위 좌표 (mm)"));
             let key = egui::Id::unique("part offset");
             let mut by = ui.data(|d| d.get_temp::<[f64; 3]>(key)).unwrap_or_default();
             ui.horizontal(|ui| {
