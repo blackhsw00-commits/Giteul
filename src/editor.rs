@@ -933,6 +933,13 @@ impl Editor {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(100.0));
                         ui.checkbox(&mut s.void, tr("Void", "보이드"));
+                        if !s.void {
+                            egui::ComboBox::from_id_salt("op").width(80.0).selected_text(s.op.label()).show_ui(ui, |ui| {
+                                for op in SolidOp::ALL {
+                                    ui.selectable_value(&mut s.op, op, op.label());
+                                }
+                            });
+                        }
                         egui::ComboBox::from_id_salt("mat").selected_text(s.material.label()).show_ui(ui, |ui| {
                             for m in Material::ALL {
                                 ui.selectable_value(&mut s.material, m, m.label());

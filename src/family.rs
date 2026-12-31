@@ -423,6 +423,34 @@ pub struct Solid {
     /// 0이면 숨기는 수식. 비어 있으면 항상 보인다.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub visible: String,
+    /// 앞의 솔리드와의 결합 방식 (보이드는 void를 쓴다)
+    #[serde(default, skip_serializing_if = "SolidOp::is_add")]
+    pub op: SolidOp,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum SolidOp {
+    /// 따로 더한다.
+    #[default]
+    Add,
+    /// 합집합: 겹치는 부분을 한 번만 남긴다.
+    Union,
+    /// 교집합: 앞의 형상에서 이 솔리드와 겹치는 부분만 남긴다.
+    Intersect,
+}
+
+impl SolidOp {
+    pub const ALL: [SolidOp; 3] = [SolidOp::Add, SolidOp::Union, SolidOp::Intersect];
+    fn is_add(&self) -> bool {
+        *self == SolidOp::Add
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            SolidOp::Add => tr("Add", "추가"),
+            SolidOp::Union => tr("Union", "합집합"),
+            SolidOp::Intersect => tr("Intersect", "교집합"),
+        }
+    }
 }
 
 pub fn cylinder() -> Vec<[f64; 2]> {
@@ -507,6 +535,8 @@ pub struct Block {
     pub cuts: Vec<Vec<[f64; 2]>>,
     /// 원기둥 솔리드의 평면 원. 보이드가 있으면 이 다각형에서 뺀다.
     pub outline: Option<Vec<[f64; 2]>>,
+    /// 곡면 형상을 불리언 연산을 위해 높이별로 나눈 마디. outline을 그대로 세운다.
+    pub sliced: bool,
 }
 
 /// 단면 형상의 한 마디: 아랫면, 윗면, 아래·위 높이
@@ -586,6 +616,39 @@ fn clip(points: Vec<[f64; 2]>, axis: usize, limit: f64, sign: f64) -> Vec<[f64; 
 }
 
 /// 상자가 아닌 수직 보이드(압출 단면, 원기둥)의 평면 다각형
+fn rectangle(min: [f64; 3], max: [f64; 3]) -> Vec<[f64; 2]> {
+    vec![[min[0], min[1]], [max[0], min[1]], [max[0], max[1]], [min[0], max[1]]]
+}
+
+/// 마디 목록과 교차하는 부분만 남긴다. 교집합은 바깥 영역을 잘라내는 것과 같다.
+fn intersect(blocks: &[Block], cutters: &[(Block, Option<Vec<[f64; 2]>>)]) -> Result<Vec<Block>, String> {
+    let mut out = Vec::new();
+    for (cut, ring) in cutters {
+        let ring: Vec<DVec2> = ring.clone().unwrap_or_else(|| rectangle(cut.min, cut.max)).iter().map(|p| DVec2::from_array(*p)).collect();
+        let (mut lo, mut hi) = (DVec2::from_array([cut.min[0], cut.min[1]]), DVec2::from_array([cut.max[0], cut.max[1]]));
+        for b in blocks {
+            lo = lo.min(DVec2::new(b.min[0], b.min[1]));
+            hi = hi.max(DVec2::new(b.max[0], b.max[1]));
+        }
+        let (lo, hi) = (lo - DVec2::splat(100.0), hi + DVec2::splat(100.0));
+        let big = [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)];
+        let outside: Vec<Vec<[f64; 2]>> =
+            crate::cut::difference(&big, &[ring])?.into_iter().map(|p| p.ring.iter().map(|q| q.to_array()).collect()).collect();
+        for b in blocks {
+            let (z0, z1) = (b.min[2].max(cut.min[2]), b.max[2].min(cut.max[2]));
+            let apart = (0..2).any(|i| cut.max[i] <= b.min[i] + OVERLAP || cut.min[i] >= b.max[i] - OVERLAP);
+            if z1 - z0 <= OVERLAP || apart {
+                continue;
+            }
+            let mut part = b.clone();
+            (part.min[2], part.max[2], part.chamfer) = (z0, z1, 0.0);
+            part.cuts.extend(outside.iter().cloned());
+            out.push(part);
+        }
+    }
+    Ok(out)
+}
+
 fn void_ring(s: &Solid, b: &Block) -> Option<Vec<[f64; 2]>> {
     let [lo, hi] = b.frame;
     let size = [hi[0] - lo[0], hi[1] - lo[1]];
@@ -1069,6 +1132,7 @@ impl Family {
                 section: s.section.clone(),
                 cuts: Vec::new(),
                 outline: None,
+                sliced: false,
             };
             for i in 0..3 {
                 let (a, c) = (get(s.min[i])?, get(s.max[i])?);
@@ -1102,7 +1166,8 @@ impl Family {
             if !s.void && !s.profile.is_empty() {
                 b.outline = void_ring(s, &b);
             }
-            if s.void {
+            let op = if s.void { None } else { Some(s.op) };
+            if op != Some(SolidOp::Add) {
                 let ring = void_ring(s, &b);
                 let boxed = s.section.is_none() && s.profile.is_empty();
                 // 높이에 따라 달라지는 보이드(원뿔·구·블렌드)는 얇은 마디로 나눠 자른다.
@@ -1118,6 +1183,9 @@ impl Family {
                         "{}: 지원하지 않는 보이드 모양이라 적용하지 않았습니다",
                         s.name
                     ));
+                    if op.is_some() {
+                        out.push(b);
+                    }
                     continue;
                 }
                 let broken = cutters.iter().filter_map(|c| c.1.as_ref()).find_map(|ring| {
@@ -1126,11 +1194,42 @@ impl Family {
                 });
                 if let Some(e) = broken {
                     warnings.push(format!("{}: {e}", s.name));
+                    if op.is_some() {
+                        out.push(b);
+                    }
                     continue;
                 }
-                for o in out.iter().filter(|o| o.round && o.outline.is_none() && o.overlaps(&b)) {
-                    let name = &self.solids[o.solid].name;
-                    warnings.push(trf!("{name}: this shape cannot be cut by a void", "{name}: 이 모양은 보이드로 자를 수 없습니다"));
+                // 곡면 솔리드는 높이별 마디로 나눠 연산한다.
+                let mut targets = Vec::new();
+                for o in std::mem::take(&mut out) {
+                    let needed = o.round && o.outline.is_none() && (op == Some(SolidOp::Intersect) || o.overlaps(&b));
+                    if !needed {
+                        targets.push(o);
+                        continue;
+                    }
+                    let slices = sliced_void(&self.solids[o.solid], &o);
+                    if slices.is_empty() {
+                        let name = &self.solids[o.solid].name;
+                        warnings.push(trf!("{name}: this shape cannot be cut", "{name}: 이 모양은 자를 수 없습니다"));
+                        targets.push(o);
+                    }
+                    targets.extend(slices.into_iter().map(|(part, outline)| Block {
+                        outline,
+                        section: None,
+                        round: false,
+                        chamfer: 0.0,
+                        sliced: true,
+                        ..part
+                    }));
+                }
+                out = targets;
+                if op == Some(SolidOp::Intersect) {
+                    match intersect(&out, &cutters) {
+                        Ok(result) => out = result,
+                        // 실패하면 원래 형상을 그대로 둔다.
+                        Err(e) => warnings.push(format!("{}: {e}", s.name)),
+                    }
+                    continue;
                 }
                 for (b, ring) in cutters {
                     let rect = vec![[b.min[0], b.min[1]], [b.max[0], b.min[1]], [b.max[0], b.max[1]], [b.min[0], b.max[1]]];
@@ -1143,6 +1242,9 @@ impl Family {
                             None => o.subtract(&b),
                         })
                         .collect();
+                }
+                if op.is_some() {
+                    out.push(b);
                 }
             } else {
                 out.push(b);
@@ -1188,6 +1290,7 @@ impl Family {
             section: None,
             material_param: String::new(),
             visible: String::new(),
+            op: SolidOp::Add,
         });
     }
 
@@ -1681,15 +1784,16 @@ mod tests {
         f.solids[1].section = Some(Section::swept_blend());
         assert!(placed_volume(&f) < full);
         assert!(f.warnings(None).is_empty());
-        // 블렌드 솔리드는 직육면체 보이드로도 자르지 않고, 겹쳐서 늘어나지도 않는다.
+        // 블렌드 솔리드는 높이별 마디로 나눠 자른다. 늘어나지 않고 줄어든다.
         f.solids[0].section = Some(Section::blend());
         f.solids[1].section = None;
         let mid = (f.add_plane(0, "L", "-100"), f.add_plane(0, "R", "100"));
         f.solids[1].min[0] = mid.0;
         f.solids[1].max[0] = mid.1;
-        let blocks = f.blocks(None).unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(f.warnings(None).len(), 1);
+        let cut = placed_volume(&f);
+        f.solids.truncate(1);
+        let whole = placed_volume(&f);
+        assert!(cut < whole && cut > 0.0, "{cut} {whole}");
     }
 
     #[test]
@@ -1845,5 +1949,51 @@ mod tests {
         let table = crate::schedule::schedule(&p, crate::model::Category::Component);
         assert_eq!(table.rows[0].1[1], FamilyCategory::StructuralColumn.label());
         assert!(table.rows.iter().all(|r| r.1.len() == table.headers.len()));
+    }
+
+    #[test]
+    fn union_difference_and_intersection_volumes() {
+        use crate::model::{Kind, Project};
+        let volume = |f: &Family| {
+            let mut p = Project::new();
+            let t = p.load_family(f).unwrap();
+            let level = p.levels[0].id;
+            let id = p.add(t, Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
+            p.prisms().iter().filter(|s| s.owner == id).map(|s| s.volume()).sum::<f64>()
+        };
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        for p in &mut f.params {
+            p.value = 1000.0;
+        }
+        f.types[0].values.clear();
+        let full = volume(&f);
+        assert!((full - 1e9).abs() < 1.0);
+        // x가 500..1500인 두 번째 상자
+        let a = f.add_plane(0, "A", "0");
+        let b = f.add_plane(0, "B", "1000");
+        let base = f.solids[0].clone();
+        let second =
+            Solid { name: "Second".into(), min: [a, base.min[1], base.min[2]], max: [b, base.max[1], base.max[2]], ..base.clone() };
+        f.solids.push(second);
+        assert!((volume(&f) - 2e9).abs() < 1.0);
+        f.solids[1].op = SolidOp::Union;
+        assert!((volume(&f) - 1.5e9).abs() < 1e3);
+        f.solids[1].op = SolidOp::Intersect;
+        assert!((volume(&f) - 0.5e9).abs() < 1e3);
+        f.solids[1].op = SolidOp::Add;
+        f.solids[1].void = true;
+        assert!((volume(&f) - 0.5e9).abs() < 1e3);
+        // 곡면(구) 솔리드도 자르고 교차할 수 있다.
+        f.solids[0].profile = vec![[0.0, 0.0], [0.7, 0.15], [1.0, 0.5], [0.7, 0.85], [0.0, 1.0]];
+        f.solids.truncate(2);
+        let half = volume(&f);
+        f.solids[1].void = false;
+        f.solids[1].op = SolidOp::Intersect;
+        let common = volume(&f);
+        f.solids.truncate(1);
+        let whole = volume(&f);
+        assert!(f.warnings(f.types.first()).is_empty());
+        assert!((half + common - whole).abs() < whole * 0.05, "{half} {common} {whole}");
+        assert!((half - common).abs() < whole * 0.05);
     }
 }

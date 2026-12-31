@@ -2618,6 +2618,11 @@ impl Project {
                 }
                 continue;
             }
+            if b.sliced {
+                let ring = b.outline.iter().flatten().map(|p| at(p[0], p[1])).collect();
+                out.push(base(ring));
+                continue;
+            }
             if let Some(section) = b.section.as_ref().filter(|x| x.valid() && solid.is_some_and(|s| !s.void)) {
                 for (bottom, top, z0, z1) in b.slices(section) {
                     let ring = |points: Vec<[f64; 2]>| points.into_iter().map(|p| at(p[0], p[1])).collect::<Vec<_>>();
