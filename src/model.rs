@@ -2694,7 +2694,7 @@ impl Project {
                     let center = DVec2::new(b.min[0] + b.max[0], b.min[1] + b.max[1]) / 2.0;
                     let radius = DVec2::new(b.max[0] - b.min[0], b.max[1] - b.min[1]) / 2.0;
                     let height = b.max[2] - b.min[2];
-                    let mut profile = solid.profile.clone();
+                    let mut profile = if b.profile.is_empty() { solid.profile.clone() } else { b.profile.clone() };
                     if chamfer >= 0.5 {
                         // 위·아래 테두리를 깎은 점으로 바꾼다.
                         let shrink = |ratio: f64, inset: f64| (ratio - inset / radius.x.max(0.5)).max(0.0);

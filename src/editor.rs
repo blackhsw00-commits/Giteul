@@ -48,7 +48,82 @@ fn percent_row(ui: &mut egui::Ui, point: &mut [f64; 2], range: std::ops::RangeIn
 
 /// 단면 점과 경로 점 편집. 윗면은 아랫면과 점의 수가 같게 유지한다.
 /// 단면을 화면에서 편집한다. 끌기: 점 이동, 두 번 클릭: 점 추가, 오른쪽 클릭: 점 삭제. 구속한 축은 움직이지 않는다.
-fn profile_canvas(ui: &mut egui::Ui, s: &mut Section) {
+/// 캔버스에서 고른 점. 구속을 추가하거나 함께 옮길 때 쓴다.
+fn picked_points(ui: &egui::Ui, key: egui::Id) -> Vec<usize> {
+    ui.data(|d| d.get_temp::<Vec<usize>>(key)).unwrap_or_default()
+}
+
+/// 구속 목록에서 가리킨 구속의 점
+fn hinted_points(ui: &egui::Ui, key: egui::Id) -> Vec<usize> {
+    ui.data(|d| d.get_temp::<Vec<usize>>(key.with("hint"))).unwrap_or_default()
+}
+
+fn draw_points(ui: &egui::Ui, painter: &egui::Painter, points: &[Pos2], key: egui::Id, locked: &[usize]) {
+    let (picked, hinted) = (picked_points(ui, key), hinted_points(ui, key));
+    let ink = ui.visuals().text_color();
+    let orange = Color32::from_rgb(255, 159, 10);
+    for (i, p) in points.iter().enumerate() {
+        if hinted.contains(&i) {
+            painter.circle_stroke(*p, 9.0, Stroke::new(2.0, Color32::from_rgb(70, 200, 110)));
+        }
+        if picked.contains(&i) {
+            painter.circle_stroke(*p, 6.5, Stroke::new(2.0, Color32::WHITE));
+        }
+        painter.circle_filled(*p, 4.0, if locked.contains(&i) { orange } else { crate::BLUE });
+        painter.text(*p + egui::vec2(7.0, -7.0), Align2::LEFT_BOTTOM, format!("P{i}"), FontId::proportional(11.0), ink);
+    }
+}
+
+/// 누르기와 끌기. Shift로 여러 점을 고르고, 고른 점 중 하나를 끌면 함께 움직인다.
+/// 돌려주는 값은 (옮길 점 번호, 이동량)이다.
+fn drag_points(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    points: &[Pos2],
+    key: egui::Id,
+    ratio: &dyn Fn(Pos2) -> [f64; 2],
+) -> Option<(Vec<usize>, [f64; 2])> {
+    let near = |p: Pos2| (0..points.len()).find(|&i| points[i].distance(p) < 10.0);
+    let mut picked = picked_points(ui, key);
+    picked.retain(|&i| i < points.len());
+    let shift = ui.input(|i| i.modifiers.shift);
+    let pointer = response.interact_pointer_pos();
+    if response.clicked() {
+        match pointer.and_then(near) {
+            Some(i) if shift && picked.contains(&i) => picked.retain(|&x| x != i),
+            Some(i) if shift => picked.push(i),
+            Some(i) => picked = vec![i],
+            None if !shift => picked.clear(),
+            None => {}
+        }
+    }
+    let drag = key.with("drag");
+    if response.drag_started() {
+        // 끌기가 시작된 곳(누른 위치)의 점을 잡는다.
+        let origin = ui.input(|input| input.pointer.press_origin());
+        if let Some((i, at)) = origin.and_then(|p| Some((near(p)?, p))) {
+            if !picked.contains(&i) {
+                picked = vec![i];
+            }
+            ui.data_mut(|d| d.insert_temp(drag, (i, ratio(at))));
+        }
+    }
+    let mut moved = None;
+    if let (true, Some((i, last)), Some(p)) = (response.dragged(), ui.data(|d| d.get_temp::<(usize, [f64; 2])>(drag)), pointer) {
+        let now = ratio(p);
+        if now != last {
+            ui.data_mut(|d| d.insert_temp(drag, (i, now)));
+            moved = Some((picked.clone(), [now[0] - last[0], now[1] - last[1]]));
+        }
+    }
+    if response.drag_stopped() {
+        ui.data_mut(|d| d.remove_temp::<(usize, [f64; 2])>(drag));
+    }
+    ui.data_mut(|d| d.insert_temp(key, picked));
+    moved
+}
+
+fn profile_canvas(ui: &mut egui::Ui, s: &mut Section, key: egui::Id) {
     const SIZE: f32 = 220.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::click_and_drag());
     let area = rect.shrink(10.0);
@@ -63,34 +138,20 @@ fn profile_canvas(ui: &mut egui::Ui, s: &mut Section) {
     painter.rect_stroke(area, 0.0, egui::Stroke::new(1.0, ink.gamma_multiply(0.25)), egui::StrokeKind::Inside);
     let points: Vec<egui::Pos2> = s.profile.iter().map(|p| screen(*p)).collect();
     painter.add(egui::Shape::closed_line(points.clone(), egui::Stroke::new(1.5, ink)));
-    for (i, p) in points.iter().enumerate() {
-        let locked = s.locks.iter().any(|l| l.0 == i);
-        painter.circle_filled(*p, 4.0, if locked { egui::Color32::from_rgb(255, 159, 10) } else { crate::BLUE });
-        painter.text(*p + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, i.to_string(), FontId::proportional(10.0), ink);
-    }
-    let near = |p: egui::Pos2| (0..points.len()).find(|&i| points[i].distance(p) < 10.0);
-    let id = response.id.with("drag");
-    let pointer = response.interact_pointer_pos();
-    if response.drag_started() {
-        // 끌기가 시작된 곳(누른 위치)의 점을 잡는다.
-        if let Some(i) = ui.input(|input| input.pointer.press_origin()).and_then(near) {
-            ui.data_mut(|d| d.insert_temp(id, i));
-        }
-    }
-    if let (true, Some(i), Some(p)) = (response.dragged(), ui.data(|d| d.get_temp::<usize>(id)), pointer) {
-        let locked: Vec<usize> = s.locks.iter().filter(|l| l.0 == i).map(|l| l.1).collect();
-        if let Some(point) = s.profile.get_mut(i) {
-            for (axis, value) in ratio(p).into_iter().enumerate() {
-                if !locked.contains(&axis) {
-                    point[axis] = value;
+    let locked: Vec<usize> = s.locks.iter().map(|l| l.0).collect();
+    draw_points(ui, &painter, &points, key, &locked);
+    if let Some((chosen, delta)) = drag_points(ui, &response, &points, key, &ratio) {
+        for i in chosen {
+            let held: Vec<usize> = s.locks.iter().filter(|l| l.0 == i).map(|l| l.1).collect();
+            if let Some(point) = s.profile.get_mut(i) {
+                for axis in (0..2).filter(|a| !held.contains(a)) {
+                    point[axis] = (point[axis] + delta[axis]).clamp(0.0, 1.0);
                 }
             }
         }
     }
-    if response.drag_stopped() {
-        ui.data_mut(|d| d.remove_temp::<usize>(id));
-    }
-    let Some(p) = pointer else { return };
+    let near = |p: egui::Pos2| (0..points.len()).find(|&i| points[i].distance(p) < 10.0);
+    let Some(p) = response.interact_pointer_pos() else { return };
     if response.double_clicked() && near(p).is_none() {
         // 가장 가까운 변에 끼워 넣는다.
         let distance = |i: usize| {
@@ -100,17 +161,32 @@ fn profile_canvas(ui: &mut egui::Ui, s: &mut Section) {
         };
         if let Some(edge) = (0..points.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b))) {
             s.insert_point(edge + 1, ratio(p));
+            ui.data_mut(|d| d.remove_temp::<Vec<usize>>(key));
         }
     }
     if response.secondary_clicked() {
         if let Some(i) = near(p) {
             s.remove_point(i);
+            ui.data_mut(|d| d.remove_temp::<Vec<usize>>(key));
         }
     }
 }
 
+/// 점을 넣거나 지운 위치. 구속의 점 번호를 맞추는 데 쓴다.
+enum PointEdit {
+    Inserted(usize),
+    Removed(usize),
+}
+
 /// 점 목록을 화면에서 편집한다. lo..hi는 가로·세로의 값 범위, editable이면 점을 더하고 지울 수 있다.
-fn point_canvas(ui: &mut egui::Ui, points: &mut Vec<[f64; 2]>, closed: bool, (lo, hi): (f64, f64), editable: bool) {
+fn point_canvas(
+    ui: &mut egui::Ui,
+    points: &mut Vec<[f64; 2]>,
+    closed: bool,
+    (lo, hi): (f64, f64),
+    editable: bool,
+    key: egui::Id,
+) -> Option<PointEdit> {
     const SIZE: f32 = 180.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), Sense::click_and_drag());
     let area = rect.shrink(10.0);
@@ -129,27 +205,16 @@ fn point_canvas(ui: &mut egui::Ui, points: &mut Vec<[f64; 2]>, closed: bool, (lo
     let line =
         if closed { Shape::closed_line(shown.clone(), Stroke::new(1.5, ink)) } else { Shape::line(shown.clone(), Stroke::new(1.5, ink)) };
     painter.add(line);
-    for (i, p) in shown.iter().enumerate() {
-        painter.circle_filled(*p, 4.0, crate::BLUE);
-        painter.text(*p + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, i.to_string(), FontId::proportional(10.0), ink);
+    draw_points(ui, &painter, &shown, key, &[]);
+    if let Some((chosen, delta)) = drag_points(ui, &response, &shown, key, &ratio) {
+        for i in chosen {
+            if let Some(point) = points.get_mut(i) {
+                *point = [(point[0] + delta[0]).clamp(lo, hi), (point[1] + delta[1]).clamp(lo, hi)];
+            }
+        }
     }
     let near = |p: Pos2| (0..shown.len()).find(|&i| shown[i].distance(p) < 10.0);
-    let id = response.id;
-    if response.drag_started() {
-        if let Some(i) = ui.input(|input| input.pointer.press_origin()).and_then(near) {
-            ui.data_mut(|d| d.insert_temp(id, i));
-        }
-    }
-    let pointer = response.interact_pointer_pos();
-    if let (true, Some(i), Some(p)) = (response.dragged(), ui.data(|d| d.get_temp::<usize>(id)), pointer) {
-        if let Some(point) = points.get_mut(i) {
-            *point = ratio(p);
-        }
-    }
-    if response.drag_stopped() {
-        ui.data_mut(|d| d.remove_temp::<usize>(id));
-    }
-    let Some(p) = pointer.filter(|_| editable) else { return };
+    let p = response.interact_pointer_pos().filter(|_| editable)?;
     if response.double_clicked() && near(p).is_none() {
         let count = shown.len();
         let edges = if closed { count } else { count.saturating_sub(1) };
@@ -160,12 +225,17 @@ fn point_canvas(ui: &mut egui::Ui, points: &mut Vec<[f64; 2]>, closed: bool, (lo
         };
         let at = (0..edges).min_by(|&a, &b| distance(a).total_cmp(&distance(b))).map_or(count, |e| e + 1);
         points.insert(at, ratio(p));
+        ui.data_mut(|d| d.remove_temp::<Vec<usize>>(key));
+        return Some(PointEdit::Inserted(at));
     }
     if response.secondary_clicked() && points.len() > if closed { 3 } else { 2 } {
         if let Some(i) = near(p) {
             points.remove(i);
+            ui.data_mut(|d| d.remove_temp::<Vec<usize>>(key));
+            return Some(PointEdit::Removed(i));
         }
     }
+    None
 }
 
 /// 윗면 단면, 스윕 경로의 직접 편집과 단면의 회전·뒤집기
@@ -185,54 +255,72 @@ fn shape_tools(ui: &mut egui::Ui, s: &mut Section) {
         if s.path.len() > 1 && ui.button(tr("Reverse Path", "경로 방향 반전")).clicked() {
             s.path.reverse();
         }
+        if s.path.len() > 1 {
+            ui.label(tr("Profile angle", "단면 각도"));
+            ui.add(egui::DragValue::new(&mut s.turn).range(-360.0..=360.0).suffix("°"));
+        }
     });
     if !s.top.is_empty() {
-        ui.collapsing(tr("Top Profile", "윗면 단면"), |ui| point_canvas(ui, &mut s.top, true, (0.0, 1.0), false));
+        ui.collapsing(tr("Top Profile", "윗면 단면"), |ui| {
+            point_canvas(ui, &mut s.top, true, (0.0, 1.0), false, egui::Id::unique("top points"));
+        });
     }
     if !s.path.is_empty() {
         if s.horizontal {
-            ui.collapsing(tr("Sweep Path (plan)", "스윕 경로 (평면)"), |ui| point_canvas(ui, &mut s.path, false, (0.0, 1.0), true));
+            ui.collapsing(tr("Sweep Path (plan)", "스윕 경로 (평면)"), |ui| {
+                point_canvas(ui, &mut s.path, false, (0.0, 1.0), true, egui::Id::unique("path points"));
+            });
         } else {
             ui.collapsing(tr("Sweep Path (shift by height)", "스윕 경로 (높이별 이동)"), |ui| {
-                point_canvas(ui, &mut s.path, false, (-1.0, 1.0), true)
+                point_canvas(ui, &mut s.path, false, (-1.0, 1.0), true, egui::Id::unique("path points"));
             });
         }
     }
 }
 
-/// 단면 구속 목록: 추가, 점 번호와 값 수정, 삭제
-fn constraint_list(ui: &mut egui::Ui, s: &mut Section) {
+/// 점 구속 목록: 추가, 점 번호와 값 수정, 삭제. 캔버스에서 고른 점이 있으면 그 점으로 추가한다.
+fn constraint_list(ui: &mut egui::Ui, list: &mut Vec<crate::constraint::Constraint>, count: usize, key: egui::Id) {
     use crate::constraint::Constraint as C;
-    let count = s.profile.len();
-    ui.label(tr("Constraints (point numbers start at 0)", "구속 (점 번호는 0부터)"));
+    let last = count.saturating_sub(1);
+    let picked = picked_points(ui, key);
+    ui.label(tr("Constraints (Shift-click points on the canvas first)", "구속 (캔버스에서 Shift-클릭으로 점을 먼저 선택)"));
     ui.menu_button(tr("Add Constraint", "구속 추가"), |ui| {
         let value = || "100".to_string();
-        for c in [
-            C::Horizontal(0, 1),
-            C::Vertical(0, count - 1),
-            C::Coincident(0, 1),
-            C::Distance(0, 1, value()),
-            C::Radius(0, 1, value()),
-            C::Angle(1, 0, count - 1, "90".into()),
-            C::Midpoint(1, 0, 2),
-            C::Symmetric(0, 1, 0),
-            C::Equal(0, 1, 1, 2),
+        for mut c in [
+            C::Horizontal(0, 1.min(last)),
+            C::Vertical(0, last),
+            C::Coincident(0, 1.min(last)),
+            C::Distance(0, 1.min(last), value()),
+            C::Radius(0, 1.min(last), value()),
+            C::Angle(1.min(last), 0, last, "90".into()),
+            C::Midpoint(1.min(last), 0, 2.min(last)),
+            C::Symmetric(0, 1.min(last), 0),
+            C::Equal(0, 1.min(last), 1.min(last), 2.min(last)),
+            C::Parallel(0, 1.min(last), 3.min(last), 2.min(last)),
+            C::Perpendicular(0, 1.min(last), 1.min(last), 2.min(last)),
             C::Offset(0, 0, "0".into()),
+            C::Edge(0, 0, value()),
+            C::LineDistance(0, 1.min(last), 2.min(last), value()),
         ] {
             if ui.button(c.label()).clicked() {
-                s.constraints.push(c);
+                let mut slots = c.points_mut();
+                if picked.len() >= slots.len() {
+                    slots.iter_mut().zip(&picked).for_each(|(slot, p)| **slot = *p);
+                }
+                list.push(c);
                 ui.close();
             }
         }
     });
     let mut remove = None;
-    for (i, c) in s.constraints.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+    let mut hint = Vec::new();
+    for (i, c) in list.iter_mut().enumerate() {
+        let row = ui.horizontal_wrapped(|ui| {
             ui.label(format!("#{} {}", i + 1, c.label()));
             for point in c.points_mut() {
-                ui.add(egui::DragValue::new(point).range(0..=count - 1).speed(0.05));
+                ui.add(egui::DragValue::new(point).range(0..=last).speed(0.05).prefix("P"));
             }
-            if let C::Symmetric(_, _, axis) | C::Offset(_, axis, _) = c {
+            if let C::Symmetric(_, _, axis) | C::Offset(_, axis, _) | C::Edge(_, axis, _) = c {
                 if ui.button(if *axis == 0 { "X" } else { "Y" }).clicked() {
                     *axis = 1 - (*axis).min(1);
                 }
@@ -244,9 +332,13 @@ fn constraint_list(ui: &mut egui::Ui, s: &mut Section) {
                 remove = Some(i);
             }
         });
+        if ui.rect_contains_pointer(row.response.rect) {
+            hint = c.points();
+        }
     }
+    ui.data_mut(|d| d.insert_temp(key.with("hint"), hint));
     if let Some(i) = remove {
-        s.constraints.remove(i);
+        list.remove(i);
     }
 }
 
@@ -266,11 +358,21 @@ fn section_editor(ui: &mut egui::Ui, s: &mut Section, planes: &[(u64, usize, Str
         tr("Profile (X %, Y %)", "단면 (X %, Y %)")
     };
     ui.collapsing(title, |ui| {
-        profile_canvas(ui, s);
-        ui.label(tr("Drag: move / Double-click: add / Right-click: remove", "끌기: 이동 / 두 번 클릭: 추가 / 오른쪽 클릭: 삭제"));
-        if !s.horizontal {
-            constraint_list(ui, s);
+        let key = egui::Id::unique("section points");
+        profile_canvas(ui, s, key);
+        ui.label(tr(
+            "Drag: move / Shift-click: multi-select / Double-click: add / Right-click: remove",
+            "끌기: 이동 / Shift-클릭: 다중 선택 / 두 번 클릭: 추가 / 오른쪽 클릭: 삭제",
+        ));
+        let picked = picked_points(ui, key);
+        if picked.len() > 1 && s.profile.len() > 3 && ui.button(tr("Remove selected points", "선택한 점 삭제")).clicked() {
+            let mut order = picked;
+            order.sort_unstable_by(|a, b| b.cmp(a));
+            order.into_iter().for_each(|i| s.remove_point(i));
+            ui.data_mut(|d| d.remove_temp::<Vec<usize>>(key));
         }
+        let count = s.profile.len();
+        constraint_list(ui, &mut s.constraints, count, key);
         for i in 0..s.profile.len() {
             percent_row(ui, &mut s.profile[i], 0.0..=100.0);
             if s.horizontal {
@@ -666,6 +768,8 @@ pub struct Editor {
     /// 0: 전체, 1: 3D, 2: 평면, 3: 정면, 4: 측면
     view: usize,
     selected: std::collections::BTreeSet<usize>,
+    /// 마지막으로 만들 수 있었던 미리보기. 입력이 잘못되면 이 형상을 보인다.
+    last_good: Option<Project>,
     message: String,
 }
 
@@ -685,6 +789,7 @@ impl Editor {
             new_plane_axis: 0,
             view: 0,
             selected: Default::default(),
+            last_good: None,
             message: String::new(),
         }
     }
@@ -966,7 +1071,20 @@ impl Editor {
                     }
                     let used = f.plane_in_use(f.planes[i].id);
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut f.planes[i].name).desired_width(110.0));
+                        // 이름은 입력을 마치면 다른 평면의 수식과 함께 바꾼다.
+                        let key = egui::Id::unique(("plane name", f.planes[i].id));
+                        let mut name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| f.planes[i].name.clone());
+                        let response = ui.add(egui::TextEdit::singleline(&mut name).desired_width(110.0));
+                        if response.has_focus() {
+                            ui.data_mut(|d| d.insert_temp(key, name));
+                        } else {
+                            if response.lost_focus() && name != f.planes[i].name {
+                                if let Err(e) = f.rename_plane(f.planes[i].id, &name) {
+                                    self.message = e;
+                                }
+                            }
+                            ui.data_mut(|d| d.remove_temp::<String>(key));
+                        }
                         ui.label("=");
                         ui.add(egui::TextEdit::singleline(&mut f.planes[i].expr).desired_width(130.0));
                         if ui
@@ -1089,6 +1207,7 @@ impl Editor {
                                     if ui.selectable_label(current == label, label).clicked() {
                                         s.profile = profile;
                                         s.section = None;
+                                        s.constraints.clear();
                                     }
                                 }
                                 for section in [
@@ -1102,6 +1221,7 @@ impl Editor {
                                     if ui.selectable_label(current == label, label).clicked() {
                                         s.profile.clear();
                                         s.section = Some(section);
+                                        s.constraints.clear();
                                     }
                                 }
                             });
@@ -1112,7 +1232,14 @@ impl Editor {
                         }
                         if !s.profile.is_empty() {
                             ui.collapsing(tr("Profile (radius %, height %)", "회전 단면 (반지름 %, 높이 %)"), |ui| {
-                                point_canvas(ui, &mut s.profile, false, (0.0, 1.0), true);
+                                let key = egui::Id::unique("revolve points");
+                                match point_canvas(ui, &mut s.profile, false, (0.0, 1.0), true, key) {
+                                    Some(PointEdit::Inserted(at)) => crate::constraint::point_inserted(&mut s.constraints, at),
+                                    Some(PointEdit::Removed(at)) => crate::constraint::point_removed(&mut s.constraints, at),
+                                    None => {}
+                                }
+                                let count = s.profile.len();
+                                constraint_list(ui, &mut s.constraints, count, key);
                                 for point in &mut s.profile {
                                     ui.horizontal(|ui| {
                                         for v in point.iter_mut() {
@@ -1128,9 +1255,12 @@ impl Editor {
                                         let n = s.profile.len();
                                         let (a, b) = (s.profile[n - 2], s.profile[n - 1]);
                                         s.profile.insert(n - 1, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                                        crate::constraint::point_inserted(&mut s.constraints, n - 1);
                                     }
                                     if s.profile.len() > 2 && ui.button(tr("Remove point", "점 삭제")).clicked() {
-                                        s.profile.remove(s.profile.len() - 2);
+                                        let at = s.profile.len() - 2;
+                                        s.profile.remove(at);
+                                        crate::constraint::point_removed(&mut s.constraints, at);
                                     }
                                 });
                             });
@@ -1228,15 +1358,15 @@ impl Editor {
     }
 
     /// 임시 프로젝트에 현재 유형 하나만 배치한다.
-    fn preview(&self) -> Project {
+    fn preview(&self) -> Result<Project, String> {
         let def = self.family.types.get(self.current);
+        self.family.blocks(def)?;
         let mut preview = Project::new();
-        if let Ok(first) = preview.load_family(&self.family) {
-            let type_id = def.and_then(|d| preview.types.iter().find(|t| t.source != 0 && t.name == d.name)).map_or(first, |t| t.id);
-            let level = preview.levels[0].id;
-            preview.add(type_id, Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
-        }
-        preview
+        let first = preview.load_family(&self.family)?;
+        let type_id = def.and_then(|d| preview.types.iter().find(|t| t.source != 0 && t.name == d.name)).map_or(first, |t| t.id);
+        let level = preview.levels[0].id;
+        preview.add(type_id, Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
+        Ok(preview)
     }
 
     fn views(&mut self, ui: &mut egui::Ui) {
@@ -1260,7 +1390,13 @@ impl Editor {
         ui.label(tr("3D preview (drag: orbit, wheel: zoom)", "3D 미리보기 (드래그: 회전, 휠: 확대)"));
         let (rect, response) = ui.allocate_exact_size(Vec2::new(full.x, height.max(100.0)), Sense::click_and_drag());
         ui.painter().rect_filled(rect, 0.0, theme::SKY);
-        let preview = self.preview();
+        let (preview, error) = match self.preview() {
+            Ok(p) => {
+                self.last_good = Some(p.clone());
+                (p, None)
+            }
+            Err(e) => (self.last_good.clone().unwrap_or_else(Project::new), Some(e)),
+        };
         if self.need_fit {
             self.cam.fit(&preview.prisms());
             self.need_fit = false;
@@ -1287,6 +1423,16 @@ impl Editor {
                 None,
             ),
         ));
+        if let Some(e) = error {
+            let text = trf!("Showing the last valid shape — {e}", "마지막 정상 형상 표시 중 — {e}");
+            ui.painter().text(
+                rect.left_top() + Vec2::splat(8.0),
+                Align2::LEFT_TOP,
+                text,
+                FontId::proportional(13.0),
+                Color32::from_rgb(255, 130, 110),
+            );
+        }
 
         if self.view == 1 {
             return;
@@ -1322,7 +1468,7 @@ impl Editor {
             )
         };
         // 실제 형상: 아랫면·윗면 윤곽과 세로 모서리를 투영한다.
-        for prism in self.preview().prisms() {
+        for prism in self.preview().ok().or_else(|| self.last_good.clone()).unwrap_or_else(Project::new).prisms() {
             let c = prism.material.map_or([0.6; 3], |m| m.color()).map(|c| (c * 255.0) as u8);
             let fill = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 60);
             let stroke = Stroke::new(1.0, crate::theme::ink());

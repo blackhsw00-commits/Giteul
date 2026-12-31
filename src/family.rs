@@ -319,6 +319,24 @@ pub struct Section {
     /// 단면 점 사이의 기하 구속. 수직 형상에만 적용한다.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<crate::constraint::Constraint>,
+    /// 단면을 상자 중심에서 돌리는 각도 (도). 점 좌표와 구속은 돌리기 전 값이다.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turn: f64,
+}
+
+/// 비율 좌표의 단면들을 실제 크기에서 돌린다. 상자를 벗어나면 중심 기준으로 줄여 넣는다.
+fn turn_rings(rings: [&mut Vec<[f64; 2]>; 2], size: [f64; 2], degrees: f64) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let mut reach = 0.5f64;
+    let [first, second] = rings;
+    for p in first.iter_mut().chain(second.iter_mut()) {
+        let (x, y) = ((p[0] - 0.5) * size[0], (p[1] - 0.5) * size[1]);
+        *p = [(x * cos - y * sin) / size[0], (x * sin + y * cos) / size[1]];
+        reach = reach.max(p[0].abs()).max(p[1].abs());
+    }
+    for p in first.iter_mut().chain(second.iter_mut()) {
+        *p = [0.5 + p[0] * 0.5 / reach, 0.5 + p[1] * 0.5 / reach];
+    }
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -363,9 +381,7 @@ impl Section {
         for l in self.locks.iter_mut().filter(|l| l.0 >= at) {
             l.0 += 1;
         }
-        for c in &mut self.constraints {
-            c.points_mut().into_iter().filter(|i| **i >= at).for_each(|i| *i += 1);
-        }
+        crate::constraint::point_inserted(&mut self.constraints, at);
     }
 
     pub fn remove_point(&mut self, at: usize) {
@@ -380,10 +396,7 @@ impl Section {
         for l in self.locks.iter_mut().filter(|l| l.0 > at) {
             l.0 -= 1;
         }
-        self.constraints.retain(|c| !c.points().contains(&at));
-        for c in &mut self.constraints {
-            c.points_mut().into_iter().filter(|i| **i > at).for_each(|i| *i -= 1);
-        }
+        crate::constraint::point_removed(&mut self.constraints, at);
     }
 
     /// 높이에 따라 단면이 변하지 않는지 (보이드로 자를 수 있다)
@@ -394,6 +407,7 @@ impl Section {
         self.profile.len() >= 3
             && (self.top.is_empty() || self.top.len() == self.profile.len())
             && self.path.len() != 1
+            && self.turn.is_finite()
             && (!self.horizontal || (self.path.len() >= 2 && self.width > 0.0 && self.width <= 10.0))
             && self.profile.iter().chain(&self.top).chain(&self.path).flatten().all(|v| v.is_finite() && v.abs() <= 10.0)
     }
@@ -410,6 +424,9 @@ pub struct Solid {
     /// 세로축 회전 형상의 단면 [반지름 비율, 높이 비율]. 비어 있으면 직육면체.
     #[serde(default)]
     pub profile: Vec<[f64; 2]>,
+    /// 회전 단면 점의 구속 (가로 = 반지름, 세로 = 높이)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<crate::constraint::Constraint>,
     /// 모서리 깎기 크기(mm)와 분할 수. 분할 1은 모따기, 2 이상은 둥근 모서리.
     #[serde(default)]
     pub chamfer: f64,
@@ -537,6 +554,8 @@ pub struct Block {
     pub outline: Option<Vec<[f64; 2]>>,
     /// 곡면 형상을 불리언 연산을 위해 높이별로 나눈 마디. outline을 그대로 세운다.
     pub sliced: bool,
+    /// 구속을 푼 회전 단면
+    pub profile: Vec<[f64; 2]>,
 }
 
 /// 단면 형상의 한 마디: 아랫면, 윗면, 아래·위 높이
@@ -921,7 +940,7 @@ impl Family {
         }
         for s in &self.solids {
             check(&s.name, &s.visible, None)?;
-            for c in s.section.iter().flat_map(|x| &x.constraints) {
+            for c in s.section.iter().flat_map(|x| &x.constraints).chain(&s.constraints) {
                 let mut c = c.clone();
                 let want = if matches!(c, crate::constraint::Constraint::Angle(..)) { Dim::ANGLE } else { Dim(1, 0) };
                 if let Some(expr) = c.expr() {
@@ -983,7 +1002,7 @@ impl Family {
         }
         self.planes.iter_mut().for_each(|p| fix(&mut p.expr));
         for s in &mut self.solids {
-            for c in s.section.iter_mut().flat_map(|x| &mut x.constraints) {
+            for c in s.section.iter_mut().flat_map(|x| &mut x.constraints).chain(&mut s.constraints) {
                 if let Some(expr) = c.expr() {
                     fix(expr);
                 }
@@ -1133,6 +1152,7 @@ impl Family {
                 cuts: Vec::new(),
                 outline: None,
                 sliced: false,
+                profile: s.profile.clone(),
             };
             for i in 0..3 {
                 let (a, c) = (get(s.min[i])?, get(s.max[i])?);
@@ -1152,17 +1172,44 @@ impl Family {
                     }
                 }
             }
-            if let Some(section) = b.section.as_mut().filter(|x| !x.horizontal && !x.constraints.is_empty()) {
-                let solved = self.solve_section(section, [b.max[0] - b.min[0], b.max[1] - b.min[1]], ty);
-                let solved = solved.map_err(|e| format!("{}: {e}", s.name))?;
-                if solved.profile.iter().flatten().any(|v| !(-0.001..=1.001).contains(v)) {
-                    return Err(trf!("{}: a constrained point leaves the solid bounds", "{}: 구속한 점이 형상 범위를 벗어납니다", s.name));
+            let (dx, dy, dz) = (b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
+            let outside = |p: &[[f64; 2]]| p.iter().flatten().any(|v| !(-0.001..=1.001).contains(v));
+            let leaves = || trf!("{}: a constrained point leaves the solid bounds", "{}: 구속한 점이 형상 범위를 벗어납니다", s.name);
+            let over = || trf!("{}: over-constrained (redundant constraints)", "{}: 과다 구속 (중복된 구속)", s.name);
+            if let Some(section) = b.section.as_mut().filter(|x| !x.constraints.is_empty()) {
+                // 수평 스윕 단면은 (폭 x 높이) 수직 단면이다.
+                let size = if section.horizontal { [section.width * dx, dz] } else { [dx, dy] };
+                let solved = self.solve_section(section, size, ty).map_err(|e| format!("{}: {e}", s.name))?;
+                if outside(&solved.profile) {
+                    return Err(leaves());
                 }
                 if !solved.redundant.is_empty() {
-                    warnings.push(trf!("{}: over-constrained (redundant constraints)", "{}: 과다 구속 (중복된 구속)", s.name));
+                    warnings.push(over());
                 }
                 section.profile = solved.profile;
             }
+            if let Some(section) = b.section.as_mut().filter(|x| x.turn != 0.0) {
+                let size = if section.horizontal { [section.width * dx, dz] } else { [dx, dy] };
+                let degrees = section.turn;
+                turn_rings([&mut section.profile, &mut section.top], [size[0].max(1e-6), size[1].max(1e-6)], degrees);
+            }
+            let mut revolved = s.clone();
+            if !s.profile.is_empty() && !s.constraints.is_empty() {
+                let solved = crate::constraint::solve(&s.profile, [dx / 2.0, dz], &[], &s.constraints, &mut |e| self.value_of(e, ty))
+                    .map_err(|e| format!("{}: {e}", s.name))?;
+                if outside(&solved.profile) {
+                    return Err(leaves());
+                }
+                if solved.profile.windows(2).any(|w| w[1][1] < w[0][1] - 1e-6) {
+                    return Err(trf!("{}: constrained profile heights cross", "{}: 구속한 단면의 높이 순서가 뒤집힙니다", s.name));
+                }
+                if !solved.redundant.is_empty() {
+                    warnings.push(over());
+                }
+                revolved.profile = solved.profile;
+                b.profile = revolved.profile.clone();
+            }
+            let s = &revolved;
             if !s.void && !s.profile.is_empty() {
                 b.outline = void_ring(s, &b);
             }
@@ -1279,6 +1326,7 @@ impl Family {
 
     pub fn add_solid(&mut self, name: &str, x: (u64, u64), y: (u64, u64), z: (u64, u64), void: bool, material: Material) {
         self.solids.push(Solid {
+            constraints: Vec::new(),
             name: name.into(),
             min: [x.0, y.0, z.0],
             max: [x.1, y.1, z.1],
@@ -1295,6 +1343,34 @@ impl Family {
     }
 
     /// 사용 중인 평면은 지우지 않는다.
+    /// 참조 평면의 이름을 바꾼다. 구속은 id로 연결되어 있고, 다른 평면의 수식에 쓴 이름은 함께 바꾼다.
+    pub fn rename_plane(&mut self, id: u64, new: &str) -> Result<(), String> {
+        let error = || tr("Invalid or duplicate reference plane name", "잘못되었거나 중복된 참조 평면 이름입니다").to_string();
+        let new = new.trim();
+        if new.is_empty() || self.planes.iter().any(|p| p.id != id && p.name == new) || self.params.iter().any(|p| p.name == new) {
+            return Err(error());
+        }
+        let old = self.planes.iter().find(|p| p.id == id).ok_or_else(error)?.name.clone();
+        let identifier = |t: &str| t.chars().next().is_some_and(char::is_alphabetic) && t.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let used = identifier(&old) && self.planes.iter().any(|p| crate::formula::rename(&p.expr, &old, "_") != p.expr);
+        if used && !identifier(new) {
+            return Err(tr(
+                "This name is used in formulas, so it cannot contain spaces or symbols",
+                "수식에서 쓰는 이름이므로 공백이나 기호를 넣을 수 없습니다",
+            )
+            .into());
+        }
+        for p in &mut self.planes {
+            if used {
+                p.expr = crate::formula::rename(&p.expr, &old, new);
+            }
+            if p.id == id {
+                p.name = new.to_string();
+            }
+        }
+        Ok(())
+    }
+
     pub fn plane_in_use(&self, id: u64) -> bool {
         if self.equal_spacing.iter().any(|c| c.contains(&id)) {
             return true;
@@ -1506,7 +1582,8 @@ impl Family {
                 !s.material_param.is_empty()
                     || !s.visible.is_empty()
                     || s.op != SolidOp::Add
-                    || s.section.as_ref().is_some_and(|x| !x.constraints.is_empty())
+                    || !s.constraints.is_empty()
+                    || s.section.as_ref().is_some_and(|x| !x.constraints.is_empty() || x.turn != 0.0)
             })
             || self.params.iter().any(|p| !matches!(p.kind, ParamKind::Length | ParamKind::Area | ParamKind::Volume | ParamKind::Number))
     }

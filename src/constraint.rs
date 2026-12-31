@@ -24,6 +24,14 @@ pub enum Constraint {
     Equal(usize, usize, usize, usize),
     /// 상자 중심에서 점까지의 치수 (축 0=X, 1=Y)
     Offset(usize, usize, String),
+    /// 두 변(a-b, c-d)이 평행
+    Parallel(usize, usize, usize, usize),
+    /// 두 변이 직각
+    Perpendicular(usize, usize, usize, usize),
+    /// 기준선(상자의 왼쪽 변 0, 아래 변 1)에서 점까지의 거리
+    Edge(usize, usize, String),
+    /// 두 점을 지나는 기준선(뒤의 두 점)에서 점까지의 거리
+    LineDistance(usize, usize, usize, String),
 }
 
 impl Constraint {
@@ -39,35 +47,48 @@ impl Constraint {
             Constraint::Symmetric(..) => tr("Symmetric", "대칭"),
             Constraint::Equal(..) => tr("Equal length", "같은 길이"),
             Constraint::Offset(..) => tr("From center", "중심에서 치수"),
+            Constraint::Parallel(..) => tr("Parallel", "평행"),
+            Constraint::Perpendicular(..) => tr("Perpendicular", "직각"),
+            Constraint::Edge(..) => tr("From edge", "변에서 거리"),
+            Constraint::LineDistance(..) => tr("Point to line", "점과 선 거리"),
         }
     }
 
     /// 사용하는 점 번호
     pub fn points(&self) -> Vec<usize> {
-        match *self {
-            Constraint::Horizontal(a, b) | Constraint::Vertical(a, b) | Constraint::Coincident(a, b) => vec![a, b],
-            Constraint::Distance(a, b, _) | Constraint::Radius(a, b, _) | Constraint::Symmetric(a, b, _) => vec![a, b],
-            Constraint::Angle(a, b, c, _) | Constraint::Midpoint(a, b, c) => vec![a, b, c],
-            Constraint::Equal(a, b, c, d) => vec![a, b, c, d],
-            Constraint::Offset(a, _, _) => vec![a],
-        }
+        self.clone().points_mut().into_iter().map(|i| *i).collect()
     }
 
     pub fn points_mut(&mut self) -> Vec<&mut usize> {
         match self {
             Constraint::Horizontal(a, b) | Constraint::Vertical(a, b) | Constraint::Coincident(a, b) => vec![a, b],
             Constraint::Distance(a, b, _) | Constraint::Radius(a, b, _) | Constraint::Symmetric(a, b, _) => vec![a, b],
-            Constraint::Angle(a, b, c, _) | Constraint::Midpoint(a, b, c) => vec![a, b, c],
-            Constraint::Equal(a, b, c, d) => vec![a, b, c, d],
-            Constraint::Offset(a, _, _) => vec![a],
+            Constraint::Angle(a, b, c, _) | Constraint::Midpoint(a, b, c) | Constraint::LineDistance(a, b, c, _) => vec![a, b, c],
+            Constraint::Equal(a, b, c, d) | Constraint::Parallel(a, b, c, d) | Constraint::Perpendicular(a, b, c, d) => vec![a, b, c, d],
+            Constraint::Offset(a, _, _) | Constraint::Edge(a, _, _) => vec![a],
+        }
+    }
+
+    /// 점 번호가 겹쳐 뜻이 없어지는지
+    fn degenerate(&self) -> bool {
+        match *self {
+            Constraint::Parallel(a, b, c, d) | Constraint::Perpendicular(a, b, c, d) => a == b || c == d,
+            Constraint::LineDistance(p, a, b, _) => a == b || p == a || p == b,
+            _ => {
+                let used = self.points();
+                used.len() > 1 && used[0] == used[1]
+            }
         }
     }
 
     pub fn expr(&mut self) -> Option<&mut String> {
         match self {
-            Constraint::Distance(_, _, v) | Constraint::Radius(_, _, v) | Constraint::Angle(_, _, _, v) | Constraint::Offset(_, _, v) => {
-                Some(v)
-            }
+            Constraint::Distance(_, _, v)
+            | Constraint::Radius(_, _, v)
+            | Constraint::Angle(_, _, _, v)
+            | Constraint::Offset(_, _, v)
+            | Constraint::Edge(_, _, v)
+            | Constraint::LineDistance(_, _, _, v) => Some(v),
             _ => None,
         }
     }
@@ -84,7 +105,15 @@ impl Equation<'_> {
     fn residuals(&self, p: &[[f64; 2]], size: [f64; 2], out: &mut Vec<f64>) {
         let sub = |a: usize, b: usize| [p[b][0] - p[a][0], p[b][1] - p[a][1]];
         let len = |a: usize, b: usize| sub(a, b)[0].hypot(sub(a, b)[1]);
+        let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
         match *self.c {
+            Constraint::Parallel(a, b, c, d) => out.push(cross(sub(a, b), sub(c, d)) / len(c, d).max(1.0)),
+            Constraint::Perpendicular(a, b, c, d) => {
+                let (u, v) = (sub(a, b), sub(c, d));
+                out.push((u[0] * v[0] + u[1] * v[1]) / len(c, d).max(1.0));
+            }
+            Constraint::Edge(a, axis, _) => out.push(p[a][axis.min(1)] - self.value),
+            Constraint::LineDistance(q, a, b, _) => out.push(cross(sub(a, b), sub(a, q)).abs() / len(a, b).max(1.0) - self.value),
             Constraint::Horizontal(a, b) => out.push(p[b][1] - p[a][1]),
             Constraint::Vertical(a, b) => out.push(p[b][0] - p[a][0]),
             Constraint::Coincident(a, b) => out.extend(sub(a, b)),
@@ -110,6 +139,21 @@ impl Equation<'_> {
                 out.push(p[a][axis] - size[axis] / 2.0 - self.value);
             }
         }
+    }
+}
+
+/// 점을 at에 끼웠을 때 구속의 점 번호를 옮긴다.
+pub fn point_inserted(list: &mut [Constraint], at: usize) {
+    for c in list {
+        c.points_mut().into_iter().filter(|i| **i >= at).for_each(|i| *i += 1);
+    }
+}
+
+/// 점 at을 지웠을 때: 그 점의 구속은 없애고 나머지 번호를 당긴다.
+pub fn point_removed(list: &mut Vec<Constraint>, at: usize) {
+    list.retain(|c| !c.points().contains(&at));
+    for c in list {
+        c.points_mut().into_iter().filter(|i| **i > at).for_each(|i| *i -= 1);
     }
 }
 
@@ -181,7 +225,7 @@ pub fn solve(
     let mut equations = Vec::new();
     for c in constraints {
         let used = c.points();
-        if used.iter().any(|&i| i >= profile.len()) || (used.len() > 1 && used[0] == used[1]) {
+        if used.iter().any(|&i| i >= profile.len()) || c.degenerate() {
             return Err(trf!("{}: invalid points", "{}: 점 번호 오류", c.label()));
         }
         let mut c2 = c.clone();
@@ -379,5 +423,99 @@ mod tests {
         assert_eq!(f.plane_positions(f.types.first()).unwrap()[&b], 450.0);
         f.planes.iter_mut().find(|p| p.id == a).unwrap().expr = "Shelf2".into();
         assert!(f.plane_positions(f.types.first()).is_err());
+    }
+
+    #[test]
+    fn parallel_perpendicular_and_line_distance() {
+        use Constraint::*;
+        let c = [
+            Horizontal(0, 1),
+            Parallel(0, 1, 3, 2),
+            Perpendicular(0, 1, 1, 2),
+            Edge(0, 1, "80".into()),
+            LineDistance(3, 0, 1, "500".into()),
+        ];
+        let s = run(&QUAD, &c).unwrap();
+        let mm: Vec<[f64; 2]> = s.profile.iter().map(|p| [p[0] * 1000.0, p[1] * 800.0]).collect();
+        assert!((mm[0][1] - 80.0).abs() < 0.1 && (mm[1][1] - 80.0).abs() < 0.1, "{mm:?}");
+        assert!((mm[3][1] - mm[2][1]).abs() < 0.1 && (mm[2][0] - mm[1][0]).abs() < 0.1);
+        assert!((mm[3][1] - 580.0).abs() < 0.2);
+        assert!(run(&QUAD, &[Parallel(0, 0, 1, 2)]).is_err());
+    }
+
+    #[test]
+    fn revolve_and_horizontal_sweep_profiles_accept_constraints() {
+        use crate::family::{Family, FamilyCategory, Section};
+        use Constraint::*;
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        f.ensure_type_ids();
+        let width = f.values(f.types.first()).unwrap()["Width"];
+        // 회전 단면: 반지름을 폭의 1/4로
+        f.solids[0].profile = vec![[1.0, 0.0], [1.0, 1.0]];
+        f.solids[0].constraints = vec![Edge(0, 0, "Width / 4".into()), Vertical(0, 1)];
+        f.validate().unwrap();
+        let block = f.blocks(f.types.first()).unwrap().remove(0);
+        assert!((block.profile[1][0] * width / 2.0 - width / 4.0).abs() < 0.1);
+        // 만족할 수 없으면 거부하고 저장된 점은 그대로 둔다.
+        let before = f.solids[0].profile.clone();
+        f.solids[0].constraints.push(Edge(0, 0, "Width".into()));
+        assert!(f.validate().is_err());
+        assert_eq!(f.solids[0].profile, before);
+        f.solids[0].profile = Vec::new();
+        f.solids[0].constraints = Vec::new();
+        // 수평 스윕 단면
+        let mut section = Section::horizontal_sweep();
+        section.constraints = vec![Edge(1, 0, "Width * 0.05".into())];
+        f.solids[0].section = Some(section);
+        f.validate().unwrap();
+        let block = f.blocks(f.types.first()).unwrap().remove(0);
+        let x = block.section.unwrap().profile[1][0];
+        assert!((x * 0.1 * width - width * 0.05).abs() < 0.1, "{x}");
+    }
+
+    #[test]
+    fn profile_rotation_is_continuous_and_stays_inside_the_box() {
+        use crate::family::{Family, FamilyCategory, Section};
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        f.ensure_type_ids();
+        f.solids[0].section = Some(Section::sweep());
+        let ring = |f: &Family| f.blocks(f.types.first()).unwrap().remove(0).section.unwrap().profile;
+        let flat = ring(&f);
+        f.solids[0].section.as_mut().unwrap().turn = 33.0;
+        f.validate().unwrap();
+        let turned = ring(&f);
+        assert!(turned != flat && turned.iter().flatten().all(|v| (-1e-9..=1.0 + 1e-9).contains(v)));
+        // 저장한 점은 바뀌지 않는다.
+        assert_eq!(f.solids[0].section.as_ref().unwrap().profile, flat);
+        f.solids[0].section.as_mut().unwrap().turn = 0.0;
+        assert_eq!(ring(&f), flat);
+    }
+
+    #[test]
+    fn renaming_planes_keeps_constraints_and_undo_restores_everything() {
+        use crate::family::{Family, FamilyCategory, Section};
+        use crate::model::History;
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        let a = f.add_plane(2, "Base", "100");
+        let b = f.add_plane(2, "Shelf", "Base + 50");
+        let mut section = Section::extrusion();
+        section.locks = vec![(0, 0, f.solids[0].min[0])];
+        f.solids[0].section = Some(section);
+        let locked = f.solids[0].section.clone();
+        f.rename_plane(a, "Ground").unwrap();
+        assert_eq!(f.plane_positions(None).unwrap()[&b], 150.0);
+        assert_eq!(f.solids[0].section, locked);
+        assert!(f.rename_plane(a, "Shelf").is_err() && f.rename_plane(a, "two words").is_err());
+        // 점 삭제와 구속 변경을 되돌리면 형상·구속이 함께 돌아온다.
+        let mut h: History<Family> = Default::default();
+        let before = f.clone();
+        h.run(&mut f, |f| {
+            let s = f.solids[0].section.as_mut().unwrap();
+            s.constraints.push(Constraint::Horizontal(0, 1));
+            s.remove_point(0);
+        });
+        assert_ne!(f, before);
+        h.undo(&mut f);
+        assert_eq!(f, before);
     }
 }
