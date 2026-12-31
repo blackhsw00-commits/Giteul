@@ -747,9 +747,9 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert_ne!(parts[0].1, parts[1].1);
         let mut view = crate::bcf::TopicView::capture(&p, &crate::view::Camera3D::new(), Default::default(), &[id], &[], vec![]);
-        assert_eq!(view.selected_part(&p), None);
+        assert_eq!(view.selected_parts(&p), None);
         view.selection = vec![guids[1].clone()];
-        assert_eq!(view.selected_part(&p), Some((id, paths[1].clone())));
+        assert_eq!(view.selected_parts(&p), Some((id, vec![paths[1].clone()])));
         assert_eq!(view.selected(&p), vec![id]);
         let before = crate::compare::from_project(&p);
         assert_eq!(before.len(), 3);

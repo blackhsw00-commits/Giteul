@@ -188,7 +188,14 @@ pub fn from_project(project: &Project) -> Vec<Object> {
             // 공유 구성요소의 변경은 그 구성요소 항목에서 보고한다.
             let separate: Vec<String> = project.parts(e.id).iter().filter(|p| p.nested.shared).map(|p| p.path.clone()).collect();
             for (path, v) in project.nested_values.get(&e.id).into_iter().flatten().filter(|(k, _)| !separate.contains(k)) {
-                properties.insert(format!("Part.{path}"), format!("{} {:?} {:?} {}", v.type_name, v.values, v.offset, v.turn));
+                let state = if v.removed {
+                    " removed"
+                } else if v.mirrored {
+                    " mirrored"
+                } else {
+                    ""
+                };
+                properties.insert(format!("Part.{path}"), format!("{} {:?} {:?} {}{state}", v.type_name, v.values, v.offset, v.turn));
             }
             if let Some(h) = project.hosting.get(&e.id) {
                 properties.insert("Host".into(), h.host.to_string());
@@ -220,6 +227,9 @@ pub fn from_project(project: &Project) -> Vec<Object> {
                 }
                 if v.offset != [0.0; 3] || v.turn != 0.0 {
                     properties.insert("Offset".into(), format!("{:?} {}", v.offset, v.turn));
+                }
+                if v.mirrored {
+                    properties.insert("Mirrored".into(), "true".into());
                 }
             }
             out.push(Object {

@@ -203,13 +203,8 @@ impl Project {
             if let Some(list) = self.nested_values.get_mut(&element) {
                 list.retain(|k, _| !under(k, &path));
             }
-            if is_copy(&path) {
-                if self.nested_values.get(&element).is_some_and(|l| l.is_empty()) {
-                    self.nested_values.remove(&element);
-                }
-            } else {
-                self.store_part(element, &path, PartValue { removed: true, ..Default::default() });
-            }
+            // 복사본도 삭제 표시를 남긴다. 같은 번호(IFC GUID)를 다른 객체에 다시 쓰지 않기 위해서다.
+            self.store_part(element, &path, PartValue { removed: true, ..Default::default() });
         }
         Ok(())
     }
@@ -217,7 +212,7 @@ impl Project {
     /// 삭제 표시한 구성요소를 되돌린다.
     pub fn restore_parts(&mut self, element: u64) {
         if let Some(list) = self.nested_values.get_mut(&element) {
-            list.retain(|_, v| !v.removed);
+            list.retain(|k, v| !v.removed || is_copy(k));
             if list.is_empty() {
                 self.nested_values.remove(&element);
             }
@@ -384,5 +379,39 @@ mod tests {
         for (x, old) in both.iter().zip(before) {
             assert!(close(p.part_pose(id, x).unwrap().origin, old + v(-250.0, 75.0)));
         }
+    }
+
+    #[test]
+    fn shared_copies_keep_their_ids_in_schedule_ifc_bcf_and_compare() {
+        let (mut p, id, path) = setup(true);
+        let guid = |path: &str| crate::ifc::part_element_guid(id, path);
+        let before = crate::compare::from_project(&p);
+        let new = p.copy_parts(id, std::slice::from_ref(&path), &[v(300.0, 0.0), v(600.0, 0.0)]).unwrap();
+        assert_eq!(new.len(), 2);
+        let ifc = crate::ifc::export(&p);
+        for part in std::iter::once(&path).chain(&new) {
+            assert_eq!(ifc.matches(&guid(part)).count(), 1, "{part}");
+        }
+        assert!(crate::compare::from_project(&p).len() == before.len() + 2);
+        // BCF 뷰포인트는 상위 객체가 아니라 고른 공유 구성요소들을 되살린다.
+        let mut view = crate::bcf::TopicView::capture(&p, &crate::view::Camera3D::new(), Default::default(), &[id], &[], vec![]);
+        view.selection = new.iter().map(|x| guid(x)).collect();
+        assert_eq!(view.selected_parts(&p), Some((id, new.clone())));
+        assert_eq!(view.selected(&p), vec![id]);
+        // 지운 복사본의 번호는 다시 쓰지 않는다.
+        p.delete_parts(id, &new[..1]).unwrap();
+        let next = p.copy_parts(id, std::slice::from_ref(&path), &[v(900.0, 0.0)]).unwrap();
+        assert!(!new.contains(&next[0]), "{next:?}");
+        p.restore_parts(id);
+        assert!(p.parts(id).iter().all(|x| x.path != new[0]));
+        // 공유 설정을 끄고 켜도 객체별 값이 남고 GUID가 같다.
+        p.move_parts(id, std::slice::from_ref(&path), v(10.0, 20.0), 0.0).unwrap();
+        let values = p.nested_values.clone();
+        let set = |p: &mut Project, on: bool| p.families.iter_mut().for_each(|f| f.family.nested.iter_mut().for_each(|n| n.shared = on));
+        set(&mut p, false);
+        assert!(!crate::ifc::export(&p).contains(&guid(&path)));
+        set(&mut p, true);
+        assert_eq!(p.nested_values, values);
+        assert!(crate::ifc::export(&p).contains(&guid(&path)));
     }
 }

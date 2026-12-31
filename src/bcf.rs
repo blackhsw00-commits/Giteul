@@ -366,19 +366,23 @@ impl TopicView {
     }
 
     pub fn selected(&self, project: &Project) -> Vec<u64> {
-        find(project, &self.selection, &self.linked)
+        let mut out = find(project, &self.selection, &self.linked);
+        // 한 객체의 공유 구성요소 여러 개는 상위 객체 하나로 고른다.
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|id| seen.insert(*id));
+        out
     }
 
-    /// 공유 구성요소 하나만 가리키는 뷰포인트면 (객체, 경로)
-    pub fn selected_part(&self, project: &Project) -> Option<(u64, String)> {
-        let [guid] = &self.selection[..] else { return None };
-        if !self.linked.is_empty() {
+    /// 뷰포인트가 가리키는 것이 모두 한 객체의 공유 구성요소면 (객체, 경로 목록)
+    pub fn selected_parts(&self, project: &Project) -> Option<(u64, Vec<String>)> {
+        if self.selection.is_empty() || !self.linked.is_empty() {
             return None;
         }
         project.elements.iter().find_map(|e| {
             let parts = project.parts(e.id);
-            let found = parts.iter().find(|p| p.nested.shared && crate::ifc::part_element_guid(e.id, &p.path) == *guid)?;
-            Some((e.id, found.path.clone()))
+            let find = |guid: &String| parts.iter().find(|p| p.nested.shared && crate::ifc::part_element_guid(e.id, &p.path) == *guid);
+            let paths: Option<Vec<String>> = self.selection.iter().map(|g| find(g).map(|p| p.path.clone())).collect();
+            paths.map(|paths| (e.id, paths))
         })
     }
 

@@ -72,9 +72,12 @@ impl App {
         let hidden: Vec<u64> = self.hidden.iter().copied().collect();
         let mut view = TopicView::capture(&self.project, &self.cam3, settings, selection, &hidden, self.shown_redlines());
         // 공유 구성요소를 고른 상태면 그 구성요소의 GUID를 기록한다.
-        if let Some((id, path)) = self.part.as_ref().filter(|p| selection == [p.0]) {
-            if self.project.parts(*id).iter().any(|p| p.path == *path && p.nested.shared) {
-                view.selection = vec![crate::ifc::part_element_guid(*id, path)];
+        if let Some(id) = self.part.as_ref().map(|p| p.0).filter(|id| selection == [*id]) {
+            let parts = self.project.parts(id);
+            let shared = |path: &str| parts.iter().any(|p| p.path == path && p.nested.shared);
+            // 고른 것이 모두 공유 구성요소일 때만 각각의 GUID를 쓴다. 섞여 있으면 상위 객체를 기록한다.
+            if self.part_paths().iter().all(|p| shared(p.1)) {
+                view.selection = self.part_paths().iter().map(|p| crate::ifc::part_element_guid(p.0, p.1)).collect();
             }
         }
         view
@@ -321,7 +324,9 @@ impl App {
         self.need_fit = false;
         self.hidden = view.hidden(&self.project).into_iter().collect();
         self.selection = view.selected(&self.project);
-        self.part = view.selected_part(&self.project);
+        let parts = view.selected_parts(&self.project);
+        self.part = parts.as_ref().map(|(id, paths)| (*id, paths[0].clone()));
+        self.part_more = parts.map_or_else(Vec::new, |(_, paths)| paths[1..].to_vec());
         let mut settings = self.project.view_settings.get("3d").copied().unwrap_or_default();
         if settings.section_box != view.view.settings.section_box {
             settings.section_box = view.view.settings.section_box;

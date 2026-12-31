@@ -377,7 +377,7 @@ impl App {
                 (p.path.clone(), p.depth, label)
             })
             .collect();
-        let removed = values.map_or(0, |v| v.values().filter(|x| x.removed).count());
+        let removed = values.map_or(0, |v| v.iter().filter(|(k, x)| x.removed && !crate::nested::is_copy(k)).count());
         if rows.is_empty() && removed == 0 {
             return;
         }
