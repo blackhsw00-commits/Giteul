@@ -315,6 +315,22 @@ pub struct Element {
     pub kind: Kind,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct ProjectInfo {
+    pub number: String,
+    pub client: String,
+    pub address: String,
+    pub author: String,
+    pub date: String,
+}
+
+impl ProjectInfo {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 fn is_default_phase(filter: &crate::phase::PhaseFilter) -> bool {
     *filter == Default::default()
 }
@@ -424,6 +440,9 @@ pub struct Project {
     /// 뷰 키별 객체 재지정: 색, 또는 None이면 영구 숨김
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub view_overrides: std::collections::BTreeMap<String, std::collections::BTreeMap<u64, Option<[u8; 3]>>>,
+    /// 프로젝트 정보. 시트 표제란에 쓴다.
+    #[serde(default, skip_serializing_if = "ProjectInfo::is_empty")]
+    pub info: ProjectInfo,
     /// 일람표와 물량표에 적용하는 공정 필터
     #[serde(default, skip_serializing_if = "is_default_phase")]
     pub schedule_phase: crate::phase::PhaseFilter,
@@ -1369,6 +1388,7 @@ impl Project {
             hidden_categories: vec![],
             phasing: Default::default(),
             view_filters: Default::default(),
+            info: Default::default(),
             schedule_phase: Default::default(),
             view_overrides: Default::default(),
         };

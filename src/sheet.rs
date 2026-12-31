@@ -472,7 +472,27 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
     let mut out = vec![Prim::Polygon(rect(DVec2::splat(10.0), size - DVec2::splat(10.0)), None)];
     // 표제란
     let block = DVec2::new(size.x - 110.0, 10.0);
-    out.push(Prim::Polygon(rect(block, DVec2::new(size.x - 10.0, 40.0)), None));
+    // 프로젝트 정보가 있으면 표제란을 위로 늘려 적는다.
+    let info = &p.info;
+    let rows: Vec<String> = [
+        ("Project No.", &info.number),
+        ("Client", &info.client),
+        ("Address", &info.address),
+        ("Drawn by", &info.author),
+        ("Date", &info.date),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.trim().is_empty())
+    .map(|(k, v)| format!("{k}: {}", v.trim()))
+    .collect();
+    let top = 40.0 + 5.0 * rows.len() as f64;
+    out.push(Prim::Polygon(rect(block, DVec2::new(size.x - 10.0, top)), None));
+    for (i, row) in rows.iter().enumerate() {
+        out.push(Prim::Text(DVec2::new(size.x - 60.0, top - 4.0 - 5.0 * i as f64), 2.5, row.clone()));
+    }
+    if !rows.is_empty() {
+        out.push(Prim::Line(DVec2::new(block.x, 38.0), DVec2::new(size.x - 10.0, 38.0), 0.13));
+    }
     for (y, h, text) in
         [(32.0, 5.0, format!("{}  {}", sheet.number, sheet.name)), (22.0, 3.5, p.name.clone()), (15.0, 3.0, "Giteul".to_string())]
     {
@@ -732,5 +752,17 @@ mod tests {
         assert!(((boxes[0].0 + boxes[0].1) / 2.0 - middle).length() < 1e-6);
         assert!(prims.iter().any(|q| matches!(q, Prim::Text(_, _, t) if t.contains("Generic"))));
         assert!(!pdf(&[(prims, s.size())]).is_empty());
+    }
+
+    #[test]
+    fn title_block_shows_project_information() {
+        let mut p = crate::link::tests::walls(1);
+        let s = Sheet { id: 1, number: "A1".into(), name: "s".into(), large: false, viewports: vec![] };
+        assert!(!serde_json::to_string(&p).unwrap().contains("\"info\""));
+        p.info.client = "Kim".into();
+        let (prims, _) = compose(&p, &s);
+        assert!(prims.iter().any(|q| matches!(q, Prim::Text(_, _, t) if t == "Client: Kim")));
+        let saved: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(saved.info, p.info);
     }
 }

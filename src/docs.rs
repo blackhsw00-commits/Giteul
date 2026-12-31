@@ -93,6 +93,22 @@ impl App {
             ui.selectable_value(&mut s.large, false, "A3");
             ui.selectable_value(&mut s.large, true, "A1");
         });
+        let mut info = self.project.info.clone();
+        ui.collapsing(tr("Project Information", "프로젝트 정보"), |ui| {
+            for (label, value) in [
+                (tr("Project number", "프로젝트 번호"), &mut info.number),
+                (tr("Client", "건축주"), &mut info.client),
+                (tr("Address", "주소"), &mut info.address),
+                (tr("Drawn by", "작성자"), &mut info.author),
+                (tr("Date", "날짜"), &mut info.date),
+            ] {
+                ui.label(label);
+                ui.text_edit_singleline(value);
+            }
+        });
+        if info != self.project.info {
+            self.edit(|p| p.info = info);
+        }
         ui.menu_button(tr("Add View", "뷰 추가"), |ui| {
             for v in views {
                 if ui.button(sheet::view_title(&self.project, v)).clicked() {
