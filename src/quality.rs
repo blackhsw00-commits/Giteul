@@ -648,6 +648,7 @@ fn family_problems(family: &Family) -> Vec<(Severity, String)> {
     if let Err(e) = family.validate_nested() {
         out.push((Severity::Error, e));
     }
+    out.extend(family.nested.iter().flat_map(|n| family.link_problems(n)).map(|e| (Severity::Warning, e)));
     let types = std::iter::once(None).chain(family.types.iter().map(Some));
     let mut messages = BTreeSet::new();
     for ty in types {

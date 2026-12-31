@@ -142,13 +142,20 @@ impl Project {
             .filter(|t| t.source == old)
             .map(|t| (t.id, next.types.iter().find(|n| n.source == source && n.name == t.name).map_or(first, |n| n.id)))
             .collect();
+        let definition = |list: &[crate::model::LoadedFamily], id: u64| list.iter().find(|f| f.id == id).map(|f| f.family.clone());
+        let (before, after) = (definition(&next.families, old), definition(&next.families, source));
         let mut changed = 0;
         for i in 0..next.elements.len() {
             if let Some(&(_, to)) = map.iter().find(|m| m.0 == next.elements[i].type_id) {
                 let id = next.elements[i].id;
                 next.elements[i].type_id = to;
                 next.instance_values.remove(&id);
-                next.nested_values.remove(&id);
+                if let (Some(values), Some(a), Some(b)) = (next.nested_values.remove(&id), &before, &after) {
+                    let moved = a.remap_parts(b, &values);
+                    if !moved.is_empty() {
+                        next.nested_values.insert(id, moved);
+                    }
+                }
                 changed += 1;
             }
         }

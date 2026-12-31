@@ -589,7 +589,10 @@ fn nested_editor(ui: &mut egui::Ui, f: &mut Family, current: usize) -> Result<()
                 }
                 let mut unlink = None;
                 for (k, (param, expr)) in n.links.iter_mut().enumerate() {
-                    ui.label(format!("{param} ="));
+                    let by_instance =
+                        f.params.iter().any(|p| f.is_instance(&p.name) && crate::formula::rename(expr, &p.name, "_") != *expr);
+                    let scope = if by_instance { tr("instance", "인스턴스") } else { tr("type", "유형") };
+                    ui.label(format!("{param} ({scope}) ="));
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(expr).desired_width(130.0));
                         if ui.small_button("×").clicked() {
@@ -623,6 +626,9 @@ fn nested_editor(ui: &mut egui::Ui, f: &mut Family, current: usize) -> Result<()
                     remove = Some(n.id);
                 }
             });
+            for problem in f.link_problems(&n) {
+                ui.colored_label(Color32::from_rgb(255, 170, 60), problem);
+            }
             if let Err(e) = f.place_nested(&n, &values, None) {
                 ui.colored_label(Color32::from_rgb(255, 130, 110), e);
             }
@@ -631,7 +637,14 @@ fn nested_editor(ui: &mut egui::Ui, f: &mut Family, current: usize) -> Result<()
     }
     if let Some(id) = replace {
         if let Some(path) = pick() {
-            result = Family::load(&path).and_then(|child| f.replace_child(id, child));
+            result = Family::load(&path).and_then(|child| f.replace_child(id, child)).and_then(|dropped| {
+                if dropped.is_empty() {
+                    Ok(())
+                } else {
+                    let list = dropped.join(", ");
+                    Err(trf!("Replaced. Links removed: {list}", "교체했습니다. 제거한 연결: {list}"))
+                }
+            });
         }
     }
     if let Some(id) = remove {
@@ -1270,6 +1283,7 @@ impl Editor {
                 &Default::default(),
                 &Default::default(),
                 &Default::default(),
+                None,
                 None,
             ),
         ));

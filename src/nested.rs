@@ -41,6 +41,39 @@ pub struct Nested {
 pub struct PartValue {
     pub type_name: String,
     pub values: BTreeMap<String, f64>,
+    /// 상위 패밀리 좌표에서 옮긴 거리 (mm). 상위 객체는 움직이지 않는다.
+    #[serde(skip_serializing_if = "is_zero_offset")]
+    pub offset: [f64; 3],
+    /// 추가 회전 (도)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turn: f64,
+}
+
+fn is_zero_offset(v: &[f64; 3]) -> bool {
+    *v == [0.0; 3]
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// 3D에서 객체를 다시 눌렀을 때 고를 하위 구성요소. current는 고른 경로, hit은 누른 형상의 경로.
+/// 한 번에 한 단계씩 내려가고, 다른 가지를 누르면 같은 단계의 구성요소를 고른다. 상위 형상이면 None.
+pub fn drill(current: Option<&str>, hit: Option<&str>) -> Option<String> {
+    let hit: Vec<&str> = hit?.split('/').collect();
+    let depth = match current {
+        None => 1,
+        Some(c) => {
+            let c: Vec<&str> = c.split('/').collect();
+            if hit.starts_with(&c) { c.len() + 1 } else { c.len() }
+        }
+    };
+    Some(hit[..depth.min(hit.len())].join("/"))
+}
+
+/// path가 root이거나 그 아래인지
+pub fn under(path: &str, root: &str) -> bool {
+    path.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// 계산한 배치
@@ -135,7 +168,7 @@ impl Family {
     }
 
     /// 배치 하나의 하위 패밀리를 다른 것으로 바꾼다. 위치와 연결(이름이 맞는 것)은 남긴다.
-    pub fn replace_child(&mut self, id: u64, mut child: Family) -> Result<(), String> {
+    pub fn replace_child(&mut self, id: u64, mut child: Family) -> Result<Vec<String>, String> {
         self.accept_child(&mut child)?;
         let Some(n) = self.nested.iter_mut().find(|n| n.id == id) else {
             return Err(tr("Nested family not found", "중첩 패밀리 없음").into());
@@ -144,13 +177,20 @@ impl Family {
         if !child.types.iter().any(|t| t.name == n.type_name) {
             n.type_name = child.types.first().map(|t| t.name.clone()).unwrap_or_default();
         }
-        n.links.retain(|l| child.params.iter().any(|p| p.name == l.0));
+        let mut dropped = Vec::new();
+        n.links.retain(|l| {
+            let keep = child.params.iter().any(|p| p.name == l.0);
+            if !keep {
+                dropped.push(format!("{} = {}", l.0, l.1));
+            }
+            keep
+        });
         match self.children.iter_mut().find(|c| c.uid == child.uid) {
             Some(old) => *old = child,
             None => self.children.push(child),
         }
         self.drop_unused_children();
-        Ok(())
+        Ok(dropped)
     }
 
     pub fn remove_nested(&mut self, id: u64) {
@@ -194,7 +234,7 @@ impl Family {
             None => def.values.push((name.to_string(), value)),
         };
         for (param, expr) in &n.links {
-            set(param, number(expr)?);
+            set(param, number(expr).map_err(|e| format!("{e} ({param} = {expr})"))?);
         }
         // 객체별 값은 연결하지 않은 인스턴스 매개변수에만 적용한다.
         for (name, value) in own.into_iter().flat_map(|o| &o.values) {
@@ -202,7 +242,57 @@ impl Family {
                 set(name, *value);
             }
         }
-        Ok(Some(Placed { child, def, x: number(&n.x)?, y: number(&n.y)?, z: number(&n.z)?, angle: number(&n.angle)?.to_radians() }))
+        let (offset, turn) = own.map_or(([0.0; 3], 0.0), |o| (o.offset, o.turn));
+        Ok(Some(Placed {
+            child,
+            def,
+            x: number(&n.x)? + offset[0],
+            y: number(&n.y)? + offset[1],
+            z: number(&n.z)? + offset[2],
+            angle: (number(&n.angle)? + turn).to_radians(),
+        }))
+    }
+
+    /// 적용되지 않거나 의심스러운 연결. 파일을 여는 것은 막지 않고 알려 준다.
+    pub fn link_problems(&self, n: &Nested) -> Vec<String> {
+        let Some(child) = self.child(&n.child) else {
+            return vec![trf!("{}: nested family is missing", "{}: 중첩 패밀리가 없습니다", n.name)];
+        };
+        let mut out = Vec::new();
+        for (param, expr) in &n.links {
+            let link = format!("{}: {param} = {expr}", n.name);
+            let Some(target) = child.params.iter().find(|p| p.name == *param) else {
+                out.push(format!("{link} — {}", tr("the nested family has no such parameter", "하위 패밀리에 없는 매개변수")));
+                continue;
+            };
+            if !target.formula.trim().is_empty() {
+                out.push(format!("{link} — {}", tr("the parameter is driven by its own formula", "자체 수식이 있는 매개변수")));
+            }
+            if target.kind.is_text() {
+                out.push(format!("{link} — {}", tr("text parameters cannot be linked", "문자 매개변수는 연결할 수 없음")));
+            }
+            let source = self.params.iter().find(|p| p.name == expr.trim());
+            if source.is_some_and(|s| s.kind.is_text() || s.kind.dim() != target.kind.dim()) {
+                out.push(format!("{link} — {}", tr("units do not match", "단위가 맞지 않음")));
+            }
+        }
+        out
+    }
+
+    /// 다른 패밀리로 바꿀 때 하위 구성요소의 객체별 값을 이름이 같은 배치로 옮긴다.
+    pub fn remap_parts(&self, to: &Family, values: &BTreeMap<String, PartValue>) -> BTreeMap<String, PartValue> {
+        let find = |path: &str| -> Option<String> {
+            let (mut old, mut new, mut out) = (self, to, String::new());
+            for id in path.split('/') {
+                let a = old.nested.iter().find(|n| n.id.to_string() == id)?;
+                let same = |n: &&Nested| n.name == a.name;
+                let b = new.nested.iter().find(|n| n.id == a.id && same(n)).or_else(|| new.nested.iter().find(same))?;
+                out = join(&out, b.id);
+                (old, new) = (old.child(&a.child)?, new.child(&b.child)?);
+            }
+            Some(out)
+        };
+        values.iter().filter_map(|(path, v)| Some((find(path)?, v.clone()))).collect()
     }
 
     /// 펼쳤을 때의 하위 구성요소 수
@@ -241,8 +331,7 @@ impl Family {
         let Ok(values) = self.values(def) else { return };
         for n in &self.nested {
             let path = join(path, n.id);
-            // 객체별 값은 공유 배치에만 적용한다. 공유를 끄면 값은 남지만 쓰지 않는다.
-            let value = own.filter(|_| n.shared).and_then(|o| o.get(&path));
+            let value = own.and_then(|o| o.get(&path));
             let Ok(Some(placed)) = self.place_nested(n, &values, value) else { continue };
             out.push(Part {
                 depth: path.matches('/').count(),
@@ -269,7 +358,7 @@ impl Project {
         out
     }
 
-    /// 공유 구성요소의 유형이나 값을 객체별로 정한다. None이면 상위 패밀리의 설정으로 되돌린다.
+    /// 하위 구성요소의 유형, 값, 이동을 객체별로 정한다. None이면 상위 패밀리의 설정으로 되돌린다.
     pub fn set_part_value(&mut self, element: u64, path: &str, value: Option<PartValue>) -> Result<(), String> {
         let error = || tr("This element has no editable parameter", "바꿀 수 있는 매개변수가 없는 객체입니다").to_string();
         if self.pinned.contains(&element) {
@@ -277,9 +366,9 @@ impl Project {
         }
         {
             let parts = self.parts(element);
-            let part = parts.iter().find(|p| p.path == path && p.nested.shared).ok_or_else(error)?;
+            let part = parts.iter().find(|p| p.path == path).ok_or_else(error)?;
             if let Some(v) = &value {
-                if v.values.values().any(|x| !x.is_finite()) {
+                if v.values.values().chain(&v.offset).chain([&v.turn]).any(|x| !x.is_finite() || x.abs() > 1e7) {
                     return Err(error());
                 }
                 let wanted = if v.type_name.is_empty() { &part.type_name } else { &v.type_name };
@@ -413,22 +502,23 @@ mod tests {
         let mut p = Project::new();
         let id = placed(&mut p, &f);
         let path = n.to_string();
-        // 공유가 아니면 객체별로 바꿀 수 없다.
+        // 공유가 아니어도 객체별 값을 줄 수 있고, 기본값이면 저장하지 않는다.
         assert!(!p.parts(id)[0].nested.shared);
-        assert!(p.set_part_value(id, &path, Some(PartValue::default())).is_err());
+        p.set_part_value(id, &path, Some(PartValue::default())).unwrap();
+        assert!(p.nested_values.is_empty());
         f.nested[0].shared = true;
         p.load_family(&f).unwrap();
         assert!(p.parts(id)[0].nested.shared);
         assert!(p.prisms().iter().any(|s| s.part.as_deref() == Some(path.as_str())));
         let before = volume(&p, id);
-        let value = PartValue { type_name: "Tall".into(), values: [("Width".to_string(), 200.0)].into() };
+        let value = PartValue { type_name: "Tall".into(), values: [("Width".to_string(), 200.0)].into(), ..Default::default() };
         p.set_part_value(id, &path, Some(value.clone())).unwrap();
         assert!(volume(&p, id) > before * 1.0);
-        // 공유를 끄면 상위 설정으로 보이고, 다시 켜면 객체별 값이 돌아온다.
+        // 공유 여부를 바꿔도 객체별 값은 그대로 적용된다.
         let changed = volume(&p, id);
         f.nested[0].shared = false;
         p.load_family(&f).unwrap();
-        assert!((volume(&p, id) - before).abs() < 1.0);
+        assert!((volume(&p, id) - changed).abs() < 1.0);
         f.nested[0].shared = true;
         p.load_family(&f).unwrap();
         assert!((volume(&p, id) - changed).abs() < 1.0);
@@ -443,5 +533,116 @@ mod tests {
         assert_eq!(ifc, crate::ifc::export(&p));
         p.delete(&[id]);
         assert!(p.nested_values.is_empty());
+    }
+
+    fn assembly() -> (Project, u64, String) {
+        let mut top = desk();
+        let n = top.insert_child(handle()).unwrap();
+        let mut mid = desk();
+        mid.name = "Unit".into();
+        mid.uid = String::new();
+        let outer = mid.insert_child(top).unwrap();
+        let mut p = Project::new();
+        let t = p.load_family(&mid).unwrap();
+        let level = p.levels[0].id;
+        let id = p.add(t, Kind::Component { level, offset: 0.0, position: DVec2::ZERO, angle: 0.0 });
+        (p, id, join(&outer.to_string(), n))
+    }
+
+    #[test]
+    fn repeated_clicks_drill_down_one_level() {
+        assert_eq!(drill(None, Some("3/5")), Some("3".into()));
+        assert_eq!(drill(Some("3"), Some("3/5")), Some("3/5".into()));
+        assert_eq!(drill(Some("3/5"), Some("3/5")), Some("3/5".into()));
+        assert_eq!(drill(Some("3/5"), Some("3/7")), Some("3/7".into()));
+        assert_eq!(drill(Some("3"), Some("4/1")), Some("4".into()));
+        assert_eq!(drill(Some("3"), None), None);
+        assert!(under("3/5", "3") && under("3", "3") && !under("31", "3"));
+    }
+
+    #[test]
+    fn a_nested_component_moves_without_moving_its_parent() {
+        let (mut p, id, path) = assembly();
+        let element = p.element(id).unwrap().clone();
+        let bounds = |p: &Project, root: &str, inside: bool| {
+            let mut out: Vec<(i64, i64)> = p
+                .prisms()
+                .iter()
+                .filter(|s| s.nest.as_deref().is_some_and(|n| under(n, root)) == inside)
+                .flat_map(|s| s.poly.iter().map(|q| (q.x.round() as i64, q.y.round() as i64)))
+                .collect();
+            out.sort();
+            out
+        };
+        let (before, rest) = (bounds(&p, &path, true), bounds(&p, &path, false));
+        assert!(!before.is_empty() && !rest.is_empty());
+        let value = PartValue { offset: [500.0, 0.0, 0.0], ..Default::default() };
+        p.set_part_value(id, &path, Some(value)).unwrap();
+        assert_eq!(p.element(id).unwrap(), &element);
+        assert_eq!(bounds(&p, &path, false), rest);
+        let moved: Vec<(i64, i64)> = before.iter().map(|v| (v.0 + 500, v.1)).collect();
+        assert_eq!(bounds(&p, &path, true), moved);
+        let file = std::env::temp_dir().join(format!("giteul-part-{}.gtl", std::process::id()));
+        p.save(&file).unwrap();
+        assert_eq!(Project::load(&file).unwrap(), p);
+        std::fs::remove_file(&file).unwrap();
+        assert!(p.set_part_value(id, "999", Some(PartValue::default())).is_err());
+        assert!(p.set_part_value(id, &path, Some(PartValue { turn: f64::NAN, ..Default::default() })).is_err());
+    }
+
+    #[test]
+    fn one_parent_parameter_drives_several_components_and_survives_changes() {
+        let mut top = desk();
+        let a = top.insert_child(handle()).unwrap();
+        let b = top.insert_child(handle()).unwrap();
+        for n in &mut top.nested {
+            n.links.push(("Height".into(), "Height / 2".into()));
+            n.x = "Width / 2".into();
+        }
+        let height = |f: &Family| {
+            let v = f.values(f.types.first()).unwrap();
+            f.nested
+                .iter()
+                .map(|n| f.place_nested(n, &v, None).unwrap().unwrap().def.values.iter().find(|x| x.0 == "Height").unwrap().1)
+                .collect::<Vec<_>>()
+        };
+        let set = |f: &mut Family, value: f64| {
+            f.params.iter_mut().find(|p| p.name == "Height").unwrap().value = value;
+            f.types[0].values.clear();
+        };
+        set(&mut top, 900.0);
+        assert_eq!(height(&top), vec![450.0, 450.0]);
+        // 하위 유형을 바꿔도 연결은 남는다.
+        top.nested.iter_mut().find(|n| n.id == a).unwrap().type_name = "Tall".into();
+        assert_eq!(height(&top), vec![450.0, 450.0]);
+        // 이름 변경은 연결 수식을 따라 고친다.
+        top.rename_param("Height", "Rise").unwrap();
+        assert_eq!(top.nested[0].links[0], ("Height".into(), "Rise / 2".into()));
+        // 상위 매개변수를 지우면 어느 연결인지 알려 주며 거부한다.
+        let mut broken = top.clone();
+        broken.params.retain(|p| p.name != "Rise");
+        broken.types.iter_mut().for_each(|t| t.values.retain(|v| v.0 != "Rise"));
+        assert!(broken.validate_nested().unwrap_err().contains("Height = Rise / 2"));
+        top.nested.iter_mut().find(|n| n.id == b).unwrap().links.push(("Missing".into(), "Rise".into()));
+        let n = top.nested.iter().find(|n| n.id == b).unwrap();
+        assert_eq!(top.link_problems(n).len(), 1);
+        let mut with_knob = handle();
+        with_knob.params.push(crate::family::Param { name: "Knob".into(), value: 1.0, ..Default::default() });
+        top.replace_child(a, with_knob).unwrap();
+        top.nested.iter_mut().find(|n| n.id == a).unwrap().links.push(("Knob".into(), "Rise".into()));
+        assert_eq!(top.replace_child(a, handle()).unwrap(), vec!["Knob = Rise".to_string()]);
+    }
+
+    #[test]
+    fn replacing_the_parent_family_keeps_values_of_matching_components() {
+        let (mut p, id, path) = assembly();
+        let value = PartValue { offset: [0.0, 100.0, 0.0], ..Default::default() };
+        p.set_part_value(id, &path, Some(value.clone())).unwrap();
+        let old = p.ty(p.element(id).unwrap().type_id).unwrap().source;
+        let mut next = p.families.iter().find(|f| f.id == old).unwrap().family.clone();
+        next.name = "Unit B".into();
+        next.uid = String::new();
+        p.replace_family(old, &next).unwrap();
+        assert_eq!(p.nested_values[&id][&path], value);
     }
 }

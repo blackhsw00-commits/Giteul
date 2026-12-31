@@ -921,6 +921,8 @@ pub struct Prism {
     pub tilt: Option<(DVec2, DVec2)>,
     /// 공유 중첩 패밀리의 형상이면 그 경로
     pub part: Option<String>,
+    /// 중첩 패밀리의 형상이면 가장 깊은 배치의 경로 (공유 여부와 무관)
+    pub nest: Option<String>,
 }
 
 /// 인접한 옆면의 각도가 이보다 작으면 곡면으로 보고 부드럽게 칠한다.
@@ -942,6 +944,7 @@ impl Prism {
             posts: None,
             tilt: None,
             part: None,
+            nest: None,
         }
     }
     pub fn top_poly(&self) -> &[DVec2] {
@@ -2561,12 +2564,13 @@ impl Project {
         self.block_prisms(owner, category, family, family.blocks(def).unwrap_or_default(), frame, out);
         for prism in &mut out[start..] {
             prism.part = part.map(str::to_string);
+            prism.nest = (!path.is_empty()).then(|| path.to_string());
         }
         let Ok(values) = family.values(def) else { return };
         let own = self.nested_values.get(&owner);
         for n in &family.nested {
             let path = crate::nested::join(path, n.id);
-            let value = own.filter(|_| n.shared).and_then(|o| o.get(&path));
+            let value = own.and_then(|o| o.get(&path));
             let Ok(Some(placed)) = family.place_nested(n, &values, value) else { continue };
             let (sin, cos) = placed.angle.sin_cos();
             let child = Frame { origin: origin + x * placed.x + y * placed.y, x: x * cos + y * sin, y: y * cos - x * sin, z: z + placed.z };

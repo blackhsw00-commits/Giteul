@@ -149,12 +149,17 @@ impl Camera3D {
 
     /// 가장 가까운 객체와 그 거리
     pub fn pick_hit(&self, r: Rect, p: Pos2, prisms: &[Prism]) -> Option<(f64, u64)> {
+        self.pick_prism(r, p, prisms).map(|(d, s)| (d, s.owner))
+    }
+
+    /// 가장 가까운 형상 조각과 그 거리
+    pub fn pick_prism<'a>(&self, r: Rect, p: Pos2, prisms: &'a [Prism]) -> Option<(f64, &'a Prism)> {
         let (origin, dir) = self.ray(r, p);
-        let mut best: Option<(f64, u64)> = None;
+        let mut best: Option<(f64, &Prism)> = None;
         for s in prisms {
             for (_, t) in s.triangles() {
                 if let Some(d) = ray_triangle(origin, dir, t).filter(|d| best.is_none_or(|b| *d < b.0)) {
-                    best = Some((d, s.owner));
+                    best = Some((d, s));
                 }
             }
         }
@@ -394,6 +399,7 @@ pub fn build_scene(
     line_colors: &std::collections::HashMap<u64, [f32; 3]>,
     line_weights: &std::collections::HashMap<u64, f32>,
     paint: Option<&Paint>,
+    part: Option<(u64, &str)>,
 ) -> Scene {
     let style = settings.style;
     let m = cam.matrix((rect.width() / rect.height()) as f64);
@@ -474,7 +480,11 @@ pub fn build_scene(
     let mut thick: Vec<(usize, usize, f32)> = Vec::new();
     for s in &prisms {
         let first_line = scene.lines.len();
-        let selected = selection.contains(&s.owner);
+        // 하위 구성요소를 고르면 그 형상만 강조한다.
+        let selected = match part.filter(|p| p.0 == s.owner) {
+            Some((_, root)) => s.nest.as_deref().is_some_and(|n| crate::nested::under(n, root)),
+            None => selection.contains(&s.owner),
+        };
         let marked = paint.and_then(|f| f.colors.get(&s.owner).copied());
         let phased = settings.phase.tint(project.phase_of(s.owner)).map(|c| c.map(|v| f32::from(v) / 255.0));
         let base = if let Some(color) = marked {
