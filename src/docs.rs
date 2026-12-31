@@ -157,6 +157,11 @@ impl App {
         for prim in &prims {
             match prim {
                 sheet::Prim::Pen([r, g, b], w) => (ink, weight) = (Color32::from_rgb(*r, *g, *b), *w),
+                sheet::Prim::Fill(v, [r, g, b]) => {
+                    for t in triangulate(v) {
+                        painter.add(Shape::convex_polygon(t.map(at).to_vec(), Color32::from_rgb(*r, *g, *b), Stroke::NONE));
+                    }
+                }
                 sheet::Prim::Polygon(v, fill) => {
                     let points: Vec<Pos2> = v.iter().map(|p| at(*p)).collect();
                     match fill {

@@ -10,6 +10,8 @@ pub enum Prim {
     Line(DVec2, DVec2, f64),
     /// 가운데 정렬 글자 (위치, 글자 높이 mm, 내용)
     Text(DVec2, f64, String),
+    /// 외곽선 없는 색 채움 (룸 색 채우기와 범례)
+    Fill(Vec<DVec2>, [u8; 3]),
     /// 이후 선과 외곽선의 색(RGB)과 두께 배율
     Pen([u8; 3], f64),
 }
@@ -59,9 +61,36 @@ fn cropped(prims: Vec<Prim>, crop: Option<[DVec2; 2]>) -> Vec<Prim> {
                 (t0 <= t1).then(|| Prim::Line(from + d * t0, from + d * t1, width))
             }
             Prim::Text(at, height, text) => inside(at).then_some(Prim::Text(at, height, text)),
+            Prim::Fill(points, color) => match cropped(vec![Prim::Polygon(points, None)], crop).pop() {
+                Some(Prim::Polygon(points, _)) => Some(Prim::Fill(points, color)),
+                _ => None,
+            },
             pen @ Prim::Pen(..) => Some(pen),
         })
         .collect()
+}
+
+/// 뷰에 보이지 않는 객체: 끈 분류, 공정 필터, 뷰 필터의 숨김
+fn view_hidden(p: &Project, key: &str) -> std::collections::HashSet<u64> {
+    let phase = p.view_settings.get(key).map(|v| v.phase).unwrap_or_default();
+    let mut hidden: std::collections::HashSet<u64> = p.elements.iter().filter(|e| p.hidden_in(key, e)).map(|e| e.id).collect();
+    hidden.extend(p.hidden_by_phase(phase));
+    hidden.extend(p.hidden_by_filters(key));
+    hidden
+}
+
+/// 뷰에서 객체의 선 색: 뷰 필터, 공정, 분류 설정 순
+fn view_colors<'a>(p: &'a Project, key: &str) -> impl Fn(u64) -> Option<[u8; 3]> + use<'a> {
+    let phase = p.view_settings.get(key).map(|v| v.phase).unwrap_or_default();
+    let graphics = p.graphics_of(key);
+    let filtered = p.filter_colors(key);
+    move |id| {
+        filtered
+            .get(&id)
+            .copied()
+            .or_else(|| phase.tint(p.phase_of(id)))
+            .or_else(|| p.element(id).and_then(|e| graphics.line(p.category_of(e)).color))
+    }
 }
 
 /// 모델 좌표를 뷰 평면의 좌표로 바꾼 그림. 먼 것부터 그린다.
@@ -89,12 +118,13 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
     let cut_z = z + p.plan_settings(level, variant).cut;
     let key = format!("plan{level}-{variant}");
     let graphics = p.graphics_of(&key);
+    let color = view_colors(p, &key);
     let pen = |id: u64| {
         let style = p.element(id).map(|e| graphics.line(p.category_of(e)));
-        Prim::Pen(style.and_then(|s| s.color).unwrap_or([0, 0, 0]), style.and_then(|s| s.weight).map_or(1.0, f64::from))
+        Prim::Pen(color(id).unwrap_or([0, 0, 0]), style.and_then(|s| s.weight).map_or(1.0, f64::from))
     };
-    // 뷰에서 끈 분류는 시트에도 그리지 않는다.
-    let hidden: std::collections::HashSet<u64> = p.elements.iter().filter(|e| p.hidden_in(&key, e)).map(|e| e.id).collect();
+    // 뷰에서 보이지 않는 객체는 시트에도 그리지 않는다.
+    let hidden = view_hidden(p, &key);
     let mut prisms: Vec<Prism> = p
         .prisms()
         .into_iter()
@@ -135,6 +165,17 @@ fn plan(p: &Project, level: u64, variant: u64) -> Vec<Prim> {
         // 그리드는 다른 선보다 연하게 긋는다.
         out.push(Prim::Pen([170, 170, 170], 1.0));
         out.extend(p.grid_lines(points, t.grid).into_iter().map(|[a, b]| Prim::Line(a, b, 0.09)));
+    }
+    // 룸 색 채우기는 바닥 위, 벽 아래에 옅게 칠한다.
+    if p.plan_settings(level, variant).color_fill {
+        let scheme = crate::annotate::color_scheme(p, level);
+        for r in p.rooms.iter().filter(|r| r.level == level && !hidden.contains(&r.id)) {
+            let Some(boundary) = crate::annotate::room_boundary(p, level, r.position) else { continue };
+            if let Some((_, color)) = scheme.iter().find(|s| s.0 == r.name) {
+                let pale = color.map(|v| (f64::from(v) * 0.35 + 255.0 * 0.65).round() as u8);
+                out.extend(triangulate(&boundary).into_iter().map(|t| Prim::Fill(t.to_vec(), pale)));
+            }
+        }
     }
     // 벽은 이음선이 없도록 전체 외곽을 칠한다. 개구부는 위에 다시 그린다.
     for e in &p.elements {
@@ -272,12 +313,13 @@ fn outline(edges: &[(DVec2, DVec2)]) -> Vec<(DVec2, DVec2)> {
 /// 면을 먼 것부터 흰색으로 덮어 가려진 선을 지운다. length가 있으면 단면.
 fn projected(p: &Project, key: &str, origin: DVec2, right: DVec2, length: Option<f64>) -> Vec<Prim> {
     let graphics = p.graphics_of(key);
-    let hidden: std::collections::HashSet<u64> = p.elements.iter().filter(|e| p.hidden_in(key, e)).map(|e| e.id).collect();
+    let hidden = view_hidden(p, key);
+    let color = view_colors(p, key);
     // 선 설정이 있는 분류만 따로 묶어 그 색·두께로 그린다.
     let style = |owner: u64| {
         let Some(e) = p.element(owner) else { return ([0u8; 3], 1000u64) };
         let line = graphics.line(p.category_of(e));
-        (line.color.unwrap_or([0, 0, 0]), line.weight.map_or(1000, |w| (w * 1000.0).round() as u64))
+        (color(owner).unwrap_or([0, 0, 0]), line.weight.map_or(1000, |w| (w * 1000.0).round() as u64))
     };
     // depth: 보는 방향으로 멀어지는 거리
     let forward = right.perp();
@@ -333,7 +375,7 @@ fn projected(p: &Project, key: &str, origin: DVec2, right: DVec2, length: Option
             match prim {
                 Prim::Polygon(v, _) => v.iter_mut().for_each(|q| q.x = q.x.clamp(0.0, length)),
                 Prim::Line(a, b, _) => (a.x, b.x) = (a.x.clamp(0.0, length), b.x.clamp(0.0, length)),
-                Prim::Text(..) | Prim::Pen(..) => {}
+                Prim::Text(..) | Prim::Pen(..) | Prim::Fill(..) => {}
             }
         }
     }
@@ -399,7 +441,7 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
             match &prim {
                 Prim::Line(a, b, _) => bottom = bottom.min(place(*a).y).min(place(*b).y),
                 Prim::Text(at, h, _) => bottom = bottom.min(place(*at).y - h),
-                Prim::Polygon(..) | Prim::Pen(..) => {}
+                Prim::Polygon(..) | Prim::Pen(..) | Prim::Fill(..) => {}
             }
             out.push(match prim {
                 Prim::Polygon(q, fill) => {
@@ -411,6 +453,7 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
                 }
                 Prim::Line(a, b, w) => Prim::Line(place(a), place(b), w),
                 Prim::Text(at, h, t) => Prim::Text(place(at), h, t),
+                Prim::Fill(q, color) => Prim::Fill(q.into_iter().map(place).collect(), color),
                 pen @ Prim::Pen(..) => pen,
             });
         }
@@ -419,6 +462,23 @@ pub fn compose(p: &Project, sheet: &Sheet) -> (Vec<Prim>, Vec<(DVec2, DVec2)>) {
             3.5,
             format!("{}  1:{:.0}", view_title(p, v.view), v.scale),
         ));
+        // 색 채우기 범례는 뷰 오른쪽에 둔다.
+        let plan = match v.view {
+            SheetView::Plan(level) => Some((level, 0)),
+            SheetView::PlanCopy(level, id) => Some((level, id)),
+            _ => None,
+        };
+        if let Some((level, _)) = plan.filter(|&(l, id)| p.plan_settings(l, id).color_fill) {
+            let mut at = DVec2::new(hi.x + 8.0, hi.y);
+            for (name, color) in crate::annotate::color_scheme(p, level) {
+                let pale = color.map(|v| (f64::from(v) * 0.35 + 255.0 * 0.65).round() as u8);
+                out.push(Prim::Fill(rect(at - DVec2::new(0.0, 4.0), at + DVec2::new(4.0, 0.0)), pale));
+                // 글자는 가운데 정렬이므로 폭의 절반만큼 옮긴다.
+                let half = name.chars().map(advance).sum::<f64>() * 3.0 * 0.7;
+                out.push(Prim::Text(at + DVec2::new(6.0 + half, -2.0), 3.0, name));
+                at.y -= 6.0;
+            }
+        }
         boxes.push((lo, hi));
     }
     (out, boxes)
@@ -436,6 +496,16 @@ fn page(prims: &[Prim]) -> String {
     let (mut ink, mut weight) = (String::from("0 G"), 1.0);
     for prim in prims {
         match prim {
+            Prim::Fill(v, rgb) => {
+                let Some(first) = v.first() else { continue };
+                let [r, g, b] = rgb.map(|v| v as f64 / 255.0);
+                c += &format!("{r:.2} {g:.2} {b:.2} rg {} m ", xy(*first));
+                for p in &v[1..] {
+                    c += &format!("{} l ", xy(*p));
+                }
+                // 글자 색은 검정으로 되돌린다.
+                c += "h f 0 g\n";
+            }
             Prim::Pen(rgb, w) => {
                 let [r, g, b] = rgb.map(|v| v as f64 / 255.0);
                 ink = if *rgb == [0, 0, 0] { "0 G".into() } else { format!("{r:.2} {g:.2} {b:.2} RG") };
@@ -571,5 +641,26 @@ mod tests {
         let file = pdf(&[(prims, sheet.size()), (korean, sheet.size())]);
         assert!(file.starts_with(b"%PDF") && file.ends_with(b"%%EOF\n"));
         std::fs::write(std::env::temp_dir().join("giteul_sheet.pdf"), file).unwrap();
+    }
+
+    #[test]
+    fn sheets_follow_filters_phasing_and_color_fill() {
+        let mut p = crate::link::tests::walls(2);
+        let ids: Vec<u64> = p.elements.iter().map(|e| e.id).collect();
+        let level = p.levels[0].id;
+        let key = format!("plan{level}-0");
+        let pens = |p: &Project| {
+            plan(p, level, 0).into_iter().filter_map(|q| if let Prim::Pen(c, _) = q { Some(c) } else { None }).collect::<Vec<_>>()
+        };
+        p.set_phase(&ids[..1], Some(crate::phase::Phase::Demolished));
+        assert!(pens(&p).contains(&[225, 80, 70]));
+        p.view_settings.entry(key.clone()).or_default().phase = crate::phase::PhaseFilter::Completed;
+        assert!(!pens(&p).contains(&[225, 80, 70]));
+        let id = p.take_id();
+        p.sets.push(crate::sets::SelectionSet { id, name: "s".into(), content: crate::sets::Content::Items(ids[1..].to_vec()) });
+        p.set_view_filter(&key, id, Some(crate::graphics::ViewFilter { set: id, color: Some([1, 2, 3]) }));
+        assert!(pens(&p).contains(&[1, 2, 3]));
+        p.set_view_filter(&key, id, Some(crate::graphics::ViewFilter { set: id, color: None }));
+        assert!(!plan(&p, level, 0).iter().any(|q| matches!(q, Prim::Polygon(_, Some(g)) if *g == 0.75)));
     }
 }
