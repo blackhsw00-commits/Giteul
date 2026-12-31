@@ -552,6 +552,9 @@ pub struct Family {
     /// 배치할 때 필요한 호스트
     #[serde(default, skip_serializing_if = "crate::host::HostType::is_free")]
     pub host: crate::host::HostType,
+    /// 경사 호스트 면에 놓을 때의 자세
+    #[serde(default, skip_serializing_if = "crate::host::HostAlign::is_vertical")]
+    pub host_align: crate::host::HostAlign,
     /// 등간격(EQ) 구속: 순서대로 놓인 평면 id
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equal_spacing: Vec<Vec<u64>>,
@@ -1497,6 +1500,7 @@ impl Family {
             planes: vec![],
             solids: vec![],
             types: vec![],
+            host_align: Default::default(),
             equal_spacing: vec![],
             host: Default::default(),
             uid: String::new(),
@@ -1683,6 +1687,7 @@ impl Family {
     pub fn uses_new_features(&self) -> bool {
         !self.nested.is_empty()
             || !self.host.is_free()
+            || !self.host_align.is_vertical()
             || !self.equal_spacing.is_empty()
             || self.solids.iter().any(|s| {
                 !s.material_param.is_empty()

@@ -3809,6 +3809,13 @@ impl App {
             if current.is_some() && ui.button(tr("Detach", "분리")).clicked() {
                 self.edit(|p| p.detach_host(id));
             }
+            // 호스트에서 떨어진 객체는 마지막 자세를 유지하며, 여기서 바로 세울 수 있다.
+            if current.is_none() && self.project.tilts.contains_key(&id) && ui.button(tr("Make Upright", "수직으로 세우기")).clicked()
+            {
+                self.edit(|p| {
+                    p.tilts.remove(&id);
+                });
+            }
         });
     }
 

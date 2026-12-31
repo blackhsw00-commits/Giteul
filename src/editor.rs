@@ -1068,6 +1068,23 @@ impl Editor {
                     }
                 });
             });
+            if f.host.needs_element() && f.host != crate::host::HostType::Wall {
+                use crate::host::HostAlign;
+                ui.horizontal(|ui| {
+                    ui.label(tr("On sloped host", "경사 호스트에서"));
+                    egui::ComboBox::from_id_salt("host align").selected_text(f.host_align.label()).show_ui(ui, |ui| {
+                        for a in HostAlign::ALL {
+                            let same = std::mem::discriminant(&a) == std::mem::discriminant(&f.host_align);
+                            if ui.selectable_label(same, a.label()).clicked() && !same {
+                                f.host_align = a;
+                            }
+                        }
+                    });
+                    if let HostAlign::Custom(degrees) = &mut f.host_align {
+                        ui.add(egui::DragValue::new(degrees).range(-80.0..=80.0).suffix("°"));
+                    }
+                });
+            }
         }
 
         ui.separator();

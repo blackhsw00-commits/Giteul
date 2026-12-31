@@ -359,6 +359,9 @@ pub struct Project {
     /// 객체 -> 인스턴스 매개변수 값
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub instance_values: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>,
+    /// 객체 -> 경사 호스트에 맞춘 자세
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tilts: std::collections::BTreeMap<u64, crate::host::Tilt>,
     /// 객체 -> 하위 구성요소 경로 -> 객체별 유형과 값
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_params: Vec<crate::params::ProjectParam>,
@@ -1379,6 +1382,7 @@ impl Project {
             elements: vec![],
             families: vec![],
             instance_values: Default::default(),
+            tilts: Default::default(),
             nested_values: Default::default(),
             project_params: Default::default(),
             instance_texts: Default::default(),
@@ -2293,7 +2297,12 @@ impl Project {
                         continue;
                     }
                     let dir = DVec2::from_angle(*angle);
-                    out.extend(self.family_prisms(e.id, t, *position, dir, dir.perp(), self.elevation(*level) + offset));
+                    let z = self.elevation(*level) + offset;
+                    let start = out.len();
+                    out.extend(self.family_prisms(e.id, t, *position, dir, dir.perp(), z));
+                    if let Some(tilt) = self.tilts.get(&e.id) {
+                        crate::host::tilt_prisms(&mut out[start..], position.extend(z + tilt.pivot), tilt.up);
+                    }
                 }
             }
         }
@@ -2892,6 +2901,7 @@ impl Project {
         self.elements.retain(|e| !ids.contains(&e.id) && !matches!(e.kind, Kind::Opening { host, .. } if ids.contains(&host)));
         let kept = &self.elements;
         self.instance_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
+        self.tilts.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.nested_values.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.instance_texts.retain(|id, _| kept.iter().any(|e| e.id == *id));
         self.hosting.retain(|id, h| kept.iter().any(|e| e.id == *id) && kept.iter().any(|e| e.id == h.host));
@@ -2943,6 +2953,11 @@ impl Project {
             s.gradient = (f(s.gradient) - f(DVec2::ZERO)).normalize_or_zero() * s.gradient.length();
         }
         let mirrored = (f(DVec2::X) - f(DVec2::ZERO)).perp_dot(f(DVec2::Y) - f(DVec2::ZERO)) < 0.0;
+        for (_, tilt) in self.tilts.iter_mut().filter(|t| ids.contains(t.0)) {
+            // 회전·대칭은 기울인 방향에도 적용한다.
+            let d = f(DVec2::new(tilt.up[0], tilt.up[1])) - f(DVec2::ZERO);
+            (tilt.up[0], tilt.up[1]) = (d.x, d.y);
+        }
         let mut moves = Vec::new();
         for e in &self.elements {
             if let Kind::Opening { host, along, .. } = e.kind {
@@ -3030,6 +3045,9 @@ impl Project {
             }
             if let Some(values) = self.instance_values.get(&e.id).cloned() {
                 self.instance_values.insert(map[&e.id], values);
+            }
+            if let Some(tilt) = self.tilts.get(&e.id).copied() {
+                self.tilts.insert(map[&e.id], tilt);
             }
             if let Some(mut h) = self.hosting.get(&e.id).cloned() {
                 h.host = map.get(&h.host).copied().unwrap_or(h.host);

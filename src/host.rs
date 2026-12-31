@@ -2,8 +2,8 @@
 //! 호스트가 바뀌면 다시 계산한다. 객체를 직접 옮기면 호스트 위에 다시 붙인다.
 
 use crate::i18n::{tr, trf};
-use crate::model::{Category, Kind, Project};
-use glam::DVec2;
+use crate::model::{Category, Kind, Prism, Project};
+use glam::{DQuat, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,6 +62,69 @@ impl HostType {
             HostType::Roof => category == Category::Roof,
             HostType::Face => category != Category::Door && category != Category::Window,
             _ => false,
+        }
+    }
+}
+
+/// 경사진 호스트 면에 놓을 때 패밀리를 세우는 방법
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum HostAlign {
+    /// 수직 유지 (기본)
+    #[default]
+    Vertical,
+    /// 호스트 면에 수직. 방향은 배치한 방향을 유지한다.
+    Perpendicular,
+    /// 호스트 면에 수직이며 +Y가 면의 오르막을 향한다.
+    FollowFace,
+    /// 수직에서 내리막 쪽으로 지정한 각도(도)만큼 기울인다.
+    Custom(f64),
+}
+
+impl HostAlign {
+    pub const ALL: [HostAlign; 4] = [HostAlign::Vertical, HostAlign::Perpendicular, HostAlign::FollowFace, HostAlign::Custom(15.0)];
+    pub fn is_vertical(&self) -> bool {
+        *self == HostAlign::Vertical
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            HostAlign::Vertical => tr("Stay vertical", "수직 유지"),
+            HostAlign::Perpendicular => tr("Perpendicular to face", "호스트 면에 수직"),
+            HostAlign::FollowFace => tr("Follow face direction", "호스트 면 방향 따르기"),
+            HostAlign::Custom(_) => tr("Custom angle", "사용자 지정 각도"),
+        }
+    }
+}
+
+/// 기울어진 객체의 자세. 호스트 면이 사라져도 남아 마지막 자세를 유지한다.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct Tilt {
+    /// 패밀리 Z축의 모델 방향 (단위 벡터, 항상 위쪽)
+    pub up: [f64; 3],
+    /// 면에 닿는 점의 높이 (객체 원점 기준)
+    pub pivot: f64,
+}
+
+/// center를 중심으로 형상의 Z축을 up 방향으로 돌린다. 높이 90° 미만이면 기울인 각기둥으로 정확히 표현된다.
+pub fn tilt_prisms(prisms: &mut [Prism], center: DVec3, up: [f64; 3]) {
+    let up = DVec3::from_array(up).normalize_or(DVec3::Z);
+    if up.z < 0.05 {
+        return;
+    }
+    let turn = DQuat::from_rotation_arc(DVec3::Z, up);
+    let gradient = DVec2::new(-up.x / up.z, -up.y / up.z);
+    let origin = center.truncate();
+    let place = |p: DVec2, z: f64| center + turn * (p.extend(z) - center);
+    for s in prisms {
+        let bottom: Vec<DVec3> = s.poly.iter().map(|p| place(*p, s.z0 + s.lift(*p))).collect();
+        let top: Vec<DVec3> = s.top_poly().iter().map(|p| place(*p, s.z1 + s.lift(*p))).collect();
+        let (Some(low), Some(high)) = (bottom.first(), top.first()) else { continue };
+        let level = |q: &DVec3| q.z - gradient.dot(q.truncate() - origin);
+        (s.z0, s.z1) = (level(low), level(high));
+        s.poly = bottom.iter().map(|q| q.truncate()).collect();
+        s.top = Some(top.iter().map(|q| q.truncate()).collect());
+        s.tilt = Some((origin, gradient));
+        if let Some(normals) = &mut s.normals {
+            normals.iter_mut().flatten().for_each(|n| n.iter_mut().for_each(|v| *v = turn * *v));
         }
     }
 }
@@ -138,13 +201,59 @@ impl Project {
 
     /// 점 위에 있는 호스트 면의 높이 (위, 아래). 경사 지붕·기울인 바닥은 그 점에서의 면 높이다.
     fn surface(&self, host: u64, at: DVec2) -> Option<(f64, f64)> {
-        self.prisms().iter().filter(|s| s.owner == host).flat_map(|s| s.triangles()).filter_map(|(_, t)| height_at(t, at)).fold(
-            None,
-            |found, z| {
-                let (top, bottom) = found.unwrap_or((z, z));
-                Some((f64::max(top, z), f64::min(bottom, z)))
-            },
-        )
+        self.surface_hits(host, at).iter().map(|x| x.0).fold(None, |found, z| {
+            let (top, bottom) = found.unwrap_or((z, z));
+            Some((f64::max(top, z), f64::min(bottom, z)))
+        })
+    }
+
+    /// 점을 지나는 수직선과 만나는 호스트 면: (높이, 위를 향하게 한 법선)
+    fn surface_hits(&self, host: u64, at: DVec2) -> Vec<(f64, DVec3)> {
+        let hit = |t: [DVec3; 3]| {
+            let z = height_at(t, at)?;
+            let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or(DVec3::Z);
+            // 뒤집힌 면도 같은 자세가 되도록 위를 향하게 한다.
+            Some((z, if n.z < 0.0 { -n } else { n }))
+        };
+        self.prisms().iter().filter(|s| s.owner == host).flat_map(|s| s.triangles()).filter_map(|(_, t)| hit(t)).collect()
+    }
+
+    /// 호스트 면에 닿는 점의 법선. 천장은 아랫면, 그 밖은 윗면
+    fn face_up(&self, host: u64, at: DVec2, ceiling: bool) -> Option<DVec3> {
+        let hits = self.surface_hits(host, at);
+        let order = |a: &&(f64, DVec3), b: &&(f64, DVec3)| a.0.total_cmp(&b.0);
+        if ceiling { hits.iter().min_by(order) } else { hits.iter().max_by(order) }.map(|x| x.1)
+    }
+
+    /// 객체의 정렬 방법
+    fn host_align(&self, element: u64) -> HostAlign {
+        let ty = self.element(element).and_then(|e| self.ty(e.type_id));
+        ty.and_then(|t| self.families.iter().find(|f| f.id == t.source)).map_or_else(Default::default, |f| f.family.host_align)
+    }
+
+    /// 배치 방향(yaw)의 기준 각도. 면 방향 따르기는 오르막, 그 밖은 호스트 첫 변이다.
+    fn yaw_base(&self, element: u64, host: u64, at: DVec2, base: f64) -> f64 {
+        if self.host_align(element) != HostAlign::FollowFace {
+            return base;
+        }
+        let ceiling = self.host_type(element) == HostType::Ceiling;
+        let slope = self.face_up(host, at, ceiling).map(|n| n.truncate()).filter(|d| d.length() > 1e-6);
+        slope.map_or(base, |d| (-d).to_angle() - std::f64::consts::FRAC_PI_2)
+    }
+
+    /// 호스트 면의 법선과 정렬 방법으로 객체의 Z축을 정한다.
+    fn aligned_up(&self, element: u64, normal: DVec3) -> DVec3 {
+        match self.host_align(element) {
+            HostAlign::Vertical => DVec3::Z,
+            HostAlign::Perpendicular | HostAlign::FollowFace => normal,
+            HostAlign::Custom(degrees) => {
+                let Some(down) = normal.truncate().try_normalize().filter(|_| normal.truncate().length() > 1e-6) else {
+                    return DVec3::Z;
+                };
+                let (sin, cos) = degrees.clamp(-80.0, 80.0).to_radians().sin_cos();
+                (down * sin).extend(cos)
+            }
+        }
     }
 
     /// 호스트 범위를 벗어난 호스트 기반 객체
@@ -205,7 +314,8 @@ impl Project {
             let anchor = self.anchor(host).unwrap_or_default();
             let axis = self.frame(host);
             let d = DVec2::from_angle(-axis.0).rotate(position - anchor);
-            Hosting { host, u: d.x, v: d.y, turn: angle - axis.0, axis: Some(axis), ..Default::default() }
+            let turn = if self.host_align(element) == HostAlign::FollowFace { 0.0 } else { angle - axis.0 };
+            Hosting { host, u: d.x, v: d.y, turn, axis: Some(axis), ..Default::default() }
         };
         self.hosting.insert(element, h);
         self.place_on_host(element);
@@ -222,6 +332,7 @@ impl Project {
         let kind = self.host_type(element);
         let Some(Kind::Component { level, .. }) = self.element(element).map(|e| e.kind.clone()) else { return };
         let (min_y, min_z, max_z) = self.family_extent(element);
+        let mut tilt = None;
         let (level, position, z, angle) = if kind == HostType::Wall {
             let (Some(shape), Some((z0, _))) = (self.wall_shape(h.host), self.wall_z(h.host)) else { return };
             let base = match self.element(h.host).map(|e| &e.kind) {
@@ -241,8 +352,15 @@ impl Project {
                 // 호스트 범위를 벗어나면 마지막 위치에 둔다.
                 return;
             };
-            let z = if kind == HostType::Ceiling { bottom - max_z } else { top - min_z };
-            (level, at, z, h.turn + base)
+            let ceiling = kind == HostType::Ceiling;
+            let z = if ceiling { bottom - max_z } else { top - min_z };
+            let up = self.face_up(h.host, at, ceiling).map_or(DVec3::Z, |n| self.aligned_up(element, n));
+            tilt = (up.z < 1.0 - 1e-9).then(|| Tilt { up: up.to_array(), pivot: if ceiling { max_z } else { min_z } });
+            (level, at, z, h.turn + self.yaw_base(element, h.host, at, base))
+        };
+        match tilt {
+            Some(t) => self.tilts.insert(element, t),
+            None => self.tilts.remove(&element),
         };
         let offset = z - self.elevation(level);
         h.at = position;
@@ -268,6 +386,9 @@ impl Project {
                 continue;
             };
             if self.element(h.host).is_none() || !kind.needs_element() {
+                if !kind.needs_element() {
+                    self.tilts.remove(&id);
+                }
                 self.hosting.remove(&id);
                 continue;
             }
@@ -276,7 +397,7 @@ impl Project {
                 let now = self.frame(h.host);
                 let (old, length) = h.axis.unwrap_or((0.0, f64::NAN));
                 // 회전·이동이 아니라 모양을 고친 것이면 객체의 모델상 방향을 유지한다.
-                if h.axis != Some(now) && !((length - now.1).abs() < 0.5) {
+                if h.axis != Some(now) && !((length - now.1).abs() < 0.5) && self.host_align(id) != HostAlign::FollowFace {
                     let world = DVec2::from_angle(old).rotate(DVec2::new(h.u, h.v));
                     let local = DVec2::from_angle(-now.0).rotate(world);
                     (h.u, h.v, h.turn) = (local.x, local.y, h.turn + old - now.0);
@@ -300,7 +421,8 @@ impl Project {
                 } else {
                     let base = h.axis.map_or(0.0, |a| a.0);
                     let d = DVec2::from_angle(-base).rotate(position - self.anchor(h.host).unwrap_or_default());
-                    (next.u, next.v, next.turn) = (d.x, d.y, angle - base);
+                    let yaw = self.yaw_base(id, h.host, position, base);
+                    (next.u, next.v, next.turn) = (d.x, d.y, angle - yaw);
                 }
                 self.hosting.insert(id, next);
             }
@@ -466,6 +588,96 @@ mod tests {
         assert!(p.off_host().is_empty());
         p.apply_edit(|p| p.move_joined(&[id], v(20000.0, 0.0)));
         assert_eq!(p.off_host(), vec![id]);
+    }
+
+    fn roof_setup(kind: HostType, align: HostAlign) -> (Project, u64, u64) {
+        let mut f = Family::template(FamilyCategory::GenericModel);
+        f.host = kind;
+        f.host_align = align;
+        f.ensure_type_ids();
+        let mut p = Project::new();
+        let t = p.load_family(&f).unwrap();
+        let level = p.levels[0].id;
+        let id = p.add(t, Kind::Component { level, offset: 0.0, position: v(4000.0, 1500.0), angle: 0.0 });
+        let t = p.types.iter().find(|t| t.category == Category::Roof).unwrap().id;
+        let points = vec![v(0.0, 0.0), v(8000.0, 0.0), v(8000.0, 6000.0), v(0.0, 6000.0)];
+        let roof = p.add(t, Kind::Roof { level, offset: 3000.0, points, slope: 30.0, gables: vec![] });
+        p.attach_host(id, roof).unwrap();
+        (p, id, roof)
+    }
+
+    fn up(p: &Project, id: u64) -> DVec3 {
+        p.tilts.get(&id).map_or(DVec3::Z, |t| DVec3::from_array(t.up))
+    }
+
+    fn turn_roof(p: &mut Project, roof: u64, degrees: f64) {
+        let r = DVec2::from_angle(degrees.to_radians());
+        let center = v(4000.0, 3000.0);
+        p.transform(&[roof], |q| center + r.rotate(q - center));
+        p.sync_hosts();
+    }
+
+    #[test]
+    fn perpendicular_families_follow_the_face_normal_and_host_rotation() {
+        let (p, id, roof) = roof_setup(HostType::Roof, HostAlign::Perpendicular);
+        let normal = up(&p, id);
+        assert!((normal.z - 30f64.to_radians().cos()).abs() < 1e-6, "{normal}");
+        // 바닥면 꼭짓점이 모두 지붕면에 닿고 부피는 그대로다.
+        let prisms: Vec<_> = p.prisms().into_iter().filter(|s| s.owner == id).collect();
+        let (at, ..) = position(&p, id);
+        let contact = p.surface(roof, at).unwrap().0;
+        for s in &prisms {
+            for q in &s.poly {
+                let point = q.extend(s.z0 + s.lift(*q));
+                assert!(normal.dot(point - at.extend(contact)).abs() < 0.5, "{point}");
+            }
+        }
+        let upright = roof_setup(HostType::Roof, HostAlign::Vertical);
+        let volume = |p: &Project, id: u64| p.prisms().iter().filter(|s| s.owner == id).map(Prism::volume).sum::<f64>();
+        assert!((volume(&p, id) - volume(&upright.0, upright.1)).abs() < 1.0);
+        assert!(upright.0.tilts.is_empty());
+        // 호스트를 돌리면 방향이 갱신되고, 저장 후에도 같다.
+        let mut turned = p.clone();
+        turn_roof(&mut turned, roof, 90.0);
+        let expected = DVec2::from_angle(std::f64::consts::FRAC_PI_2).rotate(normal.truncate());
+        assert!(up(&turned, id).truncate().distance(expected) < 1e-6, "{} {expected}", up(&turned, id));
+        let mut saved: Project = serde_json::from_str(&serde_json::to_string(&turned).unwrap()).unwrap();
+        saved.sync_hosts();
+        assert_eq!(saved.tilts, turned.tilts);
+        // 복사하면 자세도 따라간다.
+        let copy = saved.duplicate(&[id])[0];
+        assert_eq!(up(&saved, copy), up(&saved, id));
+    }
+
+    #[test]
+    fn face_direction_and_custom_angle_alignment() {
+        let (p, id, roof) = roof_setup(HostType::Face, HostAlign::FollowFace);
+        let (_, _, angle) = position(&p, id);
+        // +Y가 오르막을 향한다.
+        let uphill = DVec2::from_angle(angle + std::f64::consts::FRAC_PI_2);
+        assert!(uphill.dot(-up(&p, id).truncate().normalize()) > 0.999, "{uphill}");
+        let mut turned = p.clone();
+        turn_roof(&mut turned, roof, 90.0);
+        let delta = (position(&turned, id).2 - angle).to_degrees().rem_euclid(360.0);
+        assert!((delta - 90.0).abs() < 0.01, "{delta}");
+        let (c, id, _) = roof_setup(HostType::Roof, HostAlign::Custom(10.0));
+        assert!((up(&c, id).z - 10f64.to_radians().cos()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_vanished_face_keeps_the_last_pose() {
+        let (mut p, id, roof) = roof_setup(HostType::Face, HostAlign::Perpendicular);
+        let tilt = p.tilts[&id];
+        let before = position(&p, id);
+        p.delete(&[roof]);
+        p.sync_hosts();
+        assert!(p.hosting.is_empty());
+        assert_eq!((p.tilts[&id], position(&p, id)), (tilt, before));
+        p.delete(&[id]);
+        assert!(p.tilts.is_empty());
+        // 예전 파일에는 자세 항목이 없다.
+        let text = serde_json::to_string(&Project::new()).unwrap();
+        assert!(!text.contains("tilts") && serde_json::from_str::<Project>(&text).unwrap().tilts.is_empty());
     }
 
     #[test]
